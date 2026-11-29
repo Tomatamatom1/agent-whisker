@@ -1,0 +1,89 @@
+// Public core entry point for documents, sessions, and the evidence journal; other packages must use this boundary.
+// Expose no backup, restore, rewrite, salvage, feed exchange, signing or redaction.
+export { atomicTempTarget, writeFileAtomic } from "./atomic-file.ts";
+export { pruneBlobs } from "./blobs.ts";
+export type { CatalogResult, LibraryOverview } from "./catalog.ts";
+export {
+  EXTRACT_ENV,
+  EXTRACT_MAX_ITEM_BYTES,
+  EXTRACT_MAX_MEDIA,
+  EXTRACT_MAX_TOTAL_BYTES,
+  extractConfigured,
+  extractFromFiles,
+  extractFromLibrary,
+  probeExtract,
+  validateExtractFields,
+} from "./clairic.ts";
+export type { CompactFile, CompactResult } from "./compact.ts";
+export { POPPLER_NEEDED, pdftotextMaker } from "./convert.ts";
+export { fsyncDir, isErrno, SQLITE_BUSY, sqliteErrcode } from "./db.ts";
+export { StoreError } from "./errors.ts";
+export { checkNotExcluded, holdsExcludeMarker } from "./exclude.ts";
+export { EXTRACTOR_PROGRAMS, INGEST_EXTENSIONS } from "./extractors.ts";
+export { isoTime, oneLine } from "./format.ts";
+export type { GrepQuery, GrepResult } from "./grep.ts";
+export { GREP_DEFAULT_LIMIT, GREP_MAX_CONTEXT } from "./grep.ts";
+export type { Host } from "./host.ts";
+export { envValue, findProgram, resolveHome, systemHost } from "./host.ts";
+export type { Tier } from "./ids.ts";
+export { tierOfId } from "./ids.ts";
+export type { IndexStatus, SyncIndexResult } from "./index-db.ts";
+export type { IngestStatus } from "./ingest-file.ts";
+export type { ReadSectionResult } from "./library-read.ts";
+export { nudgePath, nudgeStore } from "./nudge.ts";
+export type { IndexSnapshot } from "./observers.ts";
+export type { ResolvedProject } from "./project.ts";
+export { reclassifyDocumentKinds } from "./reclassify.ts";
+export { probeStore, rebuildDerived } from "./recovery.ts";
+export { DOC_KINDS, type DocKind } from "./reducers/library.ts";
+export type {
+  HitLocation,
+  LibraryHit,
+  LibrarySearchResult,
+  PendingLibrarySearch,
+} from "./rerank.ts";
+export { finishLibrarySearch, probeRerank, RERANK_ENV, startLibrarySearch } from "./rerank.ts";
+export type { HitContext, SearchQuery, SearchResult } from "./search.ts";
+export { SEARCH_MAX_LIMIT, SEARCH_MAX_QUERIES } from "./search.ts";
+export type { Harness, SessionRoots } from "./session-files.ts";
+export {
+  AGENTS_ENV,
+  type AgentsSetting,
+  agentsSetting,
+  followSessionFile,
+  HARNESS_NAMES,
+  HARNESSES,
+  harnessHome,
+  sessionRoots,
+  sessionSource,
+  unreadSessions,
+} from "./session-files.ts";
+export type {
+  SessionGrepQuery,
+  SessionGrepResult,
+} from "./session-grep.ts";
+export type {
+  HarnessStatus,
+  SessionHit,
+  SessionItem,
+  SessionReadResult,
+  SessionSearchQuery,
+  SessionSearchResult,
+  SessionStatus,
+  SessionSummary,
+  SyncSessionsResult,
+} from "./sessions.ts";
+export { SESSION_READ_DEFAULT_BYTES } from "./sessions-read.ts";
+export { SESSION_MAX_QUERIES } from "./sessions-search.ts";
+export type {
+  DocumentAt,
+  DocumentRef,
+  DocumentSource,
+  SourceMark,
+} from "./sources.ts";
+export { markSource, onDiskPath, sourceMarks } from "./sources.ts";
+export type { OpenStoreOptions, Store, StoreIdentity } from "./store.ts";
+export { initCreatesStore, initStore, openStore } from "./store.ts";
+export { CJK_WEAK_COVERAGE, cjkCoverage, queryRuns, queryWords } from "./tokenize.ts";
+
+export { isPlainObject } from "./validation.ts";

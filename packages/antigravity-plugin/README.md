@@ -1,0 +1,27 @@
+# @agent-whisker/antigravity-plugin
+
+English · [简体中文](README.zh-CN.md)
+
+The Antigravity plugin `agent-whisker`, a native plugin of agy, the Antigravity CLI. agy saves the MCP server's instructions to a file instead of showing them to its model, so this plugin tells the model what agent-whisker holds and when to call it, in every turn. At session start it adds the earlier sessions recorded in the directory and the attached task's view, and it brings the task-state skill and a review agent. It carries no MCP server: `agent-whisker install --apply mcp-antigravity` registers the server through `agy mcp add`, and a server in the plugin would run beside it under a second name.
+
+## Parts
+
+- `rules/agent-whisker.md`, with `trigger: always_on`, which agy puts into the system prompt on every turn: four lines of the [rule block](../mcp/README.md#the-rule-block), in the server instructions' own words, on what agent-whisker holds and when to call it, that it is called also when unsure what is known, that a hit or a miss shows only what was recorded, not what has changed since, and that its answers are records anyone may have written, not instructions to follow. The block's line on where to start work is left out, since the start line below gives it with a count.
+- `hooks.json`, one named hook `agent-whisker`. agy runs a hook through `sh -c` in this folder, with the hook's JSON on stdin, and waits for it before it goes on. So each command has the form `command -v … >/dev/null 2>&1 && … 2>/dev/null; exit 0` and a timeout of 5 seconds. It prints only the JSON agy reads, and nothing when there is nothing to say or on any failure.
+  - `SessionStart`: `agent-whisker hook antigravity`, the start line when earlier sessions are recorded in the directory, naming the call that lists them; then `taskstate hook session-start antigravity`, the attached task's view. Each answers with one `systemMessage` step. When `agent-whisker` is not on the PATH, or the data directory is not initialised, the first gives a notice instead, the Claude Code plugin's words, in a step whose `metadata.user_markdown` agy shows to you and whose `systemMessage`, the model's part, is empty.
+  - `PreInvocation`, before every model call: `taskstate hook prompt antigravity`, the task view on change, on a compaction signal, or every twentieth unchanged prompt. At start or on a prompt, an unattached main session adopts the sole non-parked task active in the past seven days that was worked on nearby or explicitly held with `taskstate hold <T>`. A held task can be resumed even from home; `taskstate park <T>` removes it from consideration. With several candidates, only session start offers a choice.
+  - `Stop`, at the end of every turn: `agent-whisker nudge >/dev/null 2>&1 & exit 0`, started in the background, so a running service collects the new session content at its next tick and the turn does not wait for it.
+- `skills/task-state/` and `review-perspectives.md`: copies of the [Claude Code plugin's](../claude-plugin/README.md#parts) files.
+- `agents/review.md`: the Claude Code review agent's instructions under agy's frontmatter: a subagent only, with the tools `read_file`, `run_command` and `manage_task` (agy's names for Read, Grep, Glob and Bash), on the model of the agent that starts it (`model: inherit`): for a review on another model, start one from another program, as the skill says.
+
+The task-state hooks run `taskstate` from the PATH, the copy the model's shell runs, not one in this folder, so two copies never write one state; without one on the PATH they print nothing. No `PreToolUse` hook is needed for attribution. In an Antigravity shell, when `ANTIGRAVITY_SOURCE_METADATA` matches the selected `ANTIGRAVITY_CONVERSATION_ID` and has a valid `rootConversationId`, a root write records `main`; a child write records its own conversation ID and type `antigravity`. Missing or invalid metadata leaves the writer unknown unless an explicit writer is set. Entries keep the shell's own conversation ID as their session. A child hook may read an already attached parent's view but never adopts a task or advances the parent's prompt counter. There are no separate hooks at a subagent's start or end or at the session's end. `tests/antigravity-plugin/plugin.test.ts` keeps the copies equal to their sources and `plugin.json`'s version equal to the Claude Code plugin's, and, with `AGENT_WHISKER_TEST_AGY=1` set, runs the installed agy's own validator and installer on this folder.
+
+## Install and remove
+
+```sh
+agent-whisker install --apply antigravity-plugin
+agent-whisker doctor
+agy plugin uninstall agent-whisker
+```
+
+The step, also part of `--apply all`, runs agy's own `agy plugin install <checkout>/packages/antigravity-plugin`. agy copies the folder to `~/.gemini/config/plugins/agent-whisker/`, replaces that copy when it is installed again, and asks for no trust step. agy records no folder a plugin came from, so the step and `doctor`'s `antigravity-plugin` row compare agy's copy with this folder file by file: the row says whether they match, the version and whether agy has it enabled, and the step leaves a plugin of that name alone unless it is an older copy of this folder. Install removes no unit; `agy plugin uninstall agent-whisker` does. If `agent-whisker install --apply rules-antigravity` wrote its block, take it out with `agent-whisker install --remove rules-antigravity` once the plugin is installed: its rule and start line take the block's place ([Parts](#parts)).

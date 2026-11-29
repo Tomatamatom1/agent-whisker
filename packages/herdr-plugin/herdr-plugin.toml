@@ -1,0 +1,15 @@
+# Herdr plugin manifest: nudge the service on idle and check it at startup.
+# No memory-approval panel; commands never read event contents.
+id = "agent-whisker"
+name = "agent-whisker"
+version = "0.1.0"
+# Minimum supported Herdr version; this plugin only registers events and startup hooks.
+min_herdr_version = "0.9.0"
+platforms = ["macos", "linux"]
+
+[[events]]                       # Nudge session indexing when the agent becomes idle or finishes.
+on = "pane.agent_status_changed"
+command = ["agent-whisker", "nudge", "--from-herdr"]
+
+[[startup]]                      # Check the service; ask launchd to start it if stopped.
+command = ["agent-whisker", "service", "ensure"]

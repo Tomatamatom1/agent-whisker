@@ -1,0 +1,15 @@
+{"timestamp": "2026-03-14T12:00:00.000Z", "type": "session_meta", "payload": {"id": "2c0e2d3c-0000-4000-8000-000000000002", "session_id": "2c0e2d3c-0000-4000-8000-000000000002", "timestamp": "2026-03-14T12:00:00.000Z", "cwd": "/Users/me/garden/tomatoes", "originator": "codex_cli_rs", "cli_version": "0.170.0", "source": "cli", "base_instructions": {"text": "pangolin base instructions"}}}
+{"timestamp": "2026-03-14T12:00:01.000Z", "type": "response_item", "payload": {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "pangolin developer rules"}]}}
+{"timestamp": "2026-03-14T12:00:02.000Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "# AGENTS.md instructions for /Users/me/garden\n\nAlways water the flamingo beds first."}]}}
+{"timestamp": "2026-03-14T12:00:03.000Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "<environment_context>\n  <cwd>/Users/me/garden/tomatoes</cwd>\n  <shell>flamingo</shell>\n</environment_context>"}]}}
+{"timestamp": "2026-03-14T12:00:04.000Z", "type": "turn_context", "payload": {"cwd": "/Users/me/garden/tomatoes", "model": "some-model", "approval_policy": "on-request"}}
+{"timestamp": "2026-03-14T12:00:10.000Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Why are the leaves of my tomato plants curling upward?"}]}}
+{"timestamp": "2026-03-14T12:00:10.000Z", "type": "event_msg", "payload": {"type": "user_message", "message": "Why are the leaves of my tomato plants curling upward?"}}
+{"timestamp": "2026-03-14T12:00:20.000Z", "type": "response_item", "payload": {"type": "reasoning", "summary": [{"type": "summary_text", "text": "narwhal reasoning about heat"}], "encrypted_content": "xyz"}}
+{"timestamp": "2026-03-14T12:00:30.000Z", "type": "response_item", "payload": {"type": "function_call", "name": "shell", "arguments": "{\"command\":[\"cat\",\"garden/watering-log.txt\"]}", "call_id": "call_1"}}
+{"timestamp": "2026-03-14T12:00:31.000Z", "type": "response_item", "payload": {"type": "function_call_output", "call_id": "call_1", "output": "axolotl watered twice daily"}}
+{"timestamp": "2026-03-14T12:01:00.000Z", "type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Leaf curl is usually heat stress; water deeply in the morning and add mulch around the stems."}]}}
+{"timestamp": "2026-03-14T12:01:10.000Z", "type": "response_item", "payload": {"type": "custom_tool_call", "name": "apply_patch", "input": "*** Begin Patch\n*** Update File: garden/plan.md\n+mulch the tomato beds\n*** End Patch", "call_id": "call_2", "status": "completed"}}
+{"timestamp": "2026-03-14T12:01:11.000Z", "type": "response_item", "payload": {"type": "custom_tool_call_output", "call_id": "call_2", "output": "Success. The wombat file was updated."}}
+{"timestamp": "2026-03-14T12:01:12.000Z", "type": "mystery_line", "payload": {}}
+{"timestamp": "2026-03-14T12:01:13.000Z", "type": "token_usage_record", "payload": {"total": 10}}

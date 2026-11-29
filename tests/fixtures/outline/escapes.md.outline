@@ -1,0 +1,1 @@
+{"format":1,"bytes":43,"sections":[{"level":1,"title":"say \"hi\" \\ there","start":0,"end":43},{"level":2,"title":"a\tb","start":19,"end":26},{"level":2,"title":"c\u0001\u0000d","start":26,"end":34},{"level":2,"title":"e f","start":34,"end":43}]}

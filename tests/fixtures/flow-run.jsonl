@@ -1,0 +1,15 @@
+{"type":"system","subtype":"init","cwd":"/synthetic/work/tidewater","session_id":"00000000-0000-4000-8000-0000000000aa","tools":["Read","ToolSearch","mcp__agent-whisker__library_search","mcp__agent-whisker__library_read","mcp__agent-whisker__session_search"],"mcp_servers":[{"name":"agent-whisker","status":"connected"}],"model":"synthetic-model"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01","name":"ToolSearch","input":{"query":"select:mcp__agent-whisker__library_search"}}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01","content":[{"type":"text","text":"Loaded 1 tool."}]}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Searching the library."},{"type":"tool_use","id":"toolu_02","name":"mcp__agent-whisker__library_search","input":{"query":"nitrogen leaching"}}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_02","content":"InvalidArgument: a synthetic refusal","is_error":true}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_03","name":"mcp__agent-whisker__library_search","input":{"queries":["nitrogen leaching","nitrate"],"group":"document"}}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_03","content":[{"type":"text","text":"{\"documents\":[{\"doc\":\"do_synthetic01\",\"title\":\"A synthetic paper\"}],\"next\":\"c1\"}"}]}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_04","name":"mcp__agent-whisker__library_read","input":{"doc":"do_synthetic01","section":3}}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_04","content":[{"type":"text","text":"{\"doc\":\"do_synthetic01\",\"text\":\"Synthetic section text.\"}"}]}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_05","name":"Read","input":{"file_path":"/synthetic/home/notes/a.md"}}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_05","content":"File does not exist.","is_error":true}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_06","name":"mcp__agent-whisker__session_search","input":{"queries":["batch size"],"role":"dialogue"}}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_06","content":[{"type":"text","text":"{\"hits\":[]}"}]}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"A synthetic answer."}]}}
+{"type":"result","subtype":"success","is_error":false,"num_turns":7,"result":"A synthetic answer.","usage":{"input_tokens":100,"cache_read_input_tokens":2000,"cache_creation_input_tokens":300,"output_tokens":45}}

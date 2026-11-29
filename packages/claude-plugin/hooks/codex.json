@@ -1,0 +1,95 @@
+{
+  "description": "agent-whisker in Codex: agent-whisker hook codex at session start, or a notice to the person when agent-whisker is not on the PATH or its data directory is not initialised; taskstate hook for the task state's view and for shell calls that run taskstate, agent-whisker nudge in the background when a turn or a subagent ends and before the session closes; every command exits 0, and is silent on any failure and, but for that notice, without its program",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if command -v agent-whisker >/dev/null 2>&1; then agent-whisker hook codex 2>/dev/null; else printf '%s\\n' '{\"systemMessage\":\"agent-whisker: the agent-whisker command is not on the PATH Codex started with; the plugin gives no start line and no nudge until it is (agent-whisker install --apply wrapper writes it to ~/.local/bin)\"}'; fi; exit 0",
+            "commandWindows": "agent-whisker hook codex",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "command -v taskstate >/dev/null 2>&1 && taskstate hook session-start codex 2>/dev/null; exit 0",
+            "commandWindows": "taskstate hook session-start codex",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v taskstate >/dev/null 2>&1 && taskstate hook prompt codex 2>/dev/null; exit 0",
+            "commandWindows": "taskstate hook prompt codex",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v taskstate >/dev/null 2>&1 && taskstate hook subagent-start codex 2>/dev/null; exit 0",
+            "commandWindows": "taskstate hook subagent-start codex",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^Bash$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "i=$(cat); case \"$i\" in *taskstate*) command -v taskstate >/dev/null 2>&1 && printf %s \"$i\" | taskstate hook pre-bash codex 2>/dev/null;; esac; exit 0",
+            "commandWindows": "taskstate hook pre-bash codex",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "async": true,
+            "command": "agent-whisker nudge >/dev/null 2>&1; exit 0",
+            "commandWindows": "agent-whisker nudge"
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "async": true,
+            "command": "agent-whisker nudge >/dev/null 2>&1; exit 0",
+            "commandWindows": "agent-whisker nudge"
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "agent-whisker nudge >/dev/null 2>&1; exit 0",
+            "commandWindows": "agent-whisker nudge"
+          }
+        ]
+      }
+    ]
+  }
+}

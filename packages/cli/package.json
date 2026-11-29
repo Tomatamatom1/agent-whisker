@@ -1,0 +1,16 @@
+{
+  "name": "@agent-whisker/cli",
+  "version": "0.1.0",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@agent-whisker/core": "workspace:*",
+    "@agent-whisker/mcp": "workspace:*",
+    "@agent-whisker/service": "workspace:*",
+    "yaml": "2.9.1"
+  }
+}

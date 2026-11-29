@@ -1,0 +1,48 @@
+step antigravity-plugin: applied failed ok pending
+step claude-plugin: applied failed ok pending
+step codex-plugin: applied failed ok pending
+step dsh-plugin: applied ok pending
+step dsh-skill: applied failed ok pending
+step frameworks: ok
+step herdr-mod: applied failed ok pending
+step herdr-pi: applied ok pending
+step herdr-plugin: applied ok pending
+step init: applied ok pending
+step mcp-antigravity: applied ok pending
+step mcp-claude: applied failed ok pending
+step mcp-codex: applied failed ok pending
+step mcp-dsh: applied ok pending
+step mcp-pi: applied failed ok pending
+step node: manual ok
+step pi-package: applied failed ok pending
+step rules-antigravity: ok pending
+step rules-claude: manual ok
+step rules-codex: ok pending
+step rules-dsh: ok pending
+step rules-pi: ok pending
+step service: applied ok pending
+step sessions: ok
+step wrapper: applied failed ok pending
+doctor antigravity-plugin: ok warn
+doctor claude-plugin: ok warn
+doctor cli: ok
+doctor codex-plugin: ok warn
+doctor convert: ok warn
+doctor dsh-plugin: ok warn
+doctor frameworks: ok
+doctor herdr-mod: ok warn
+doctor hook-node: ok warn
+doctor mcp-antigravity: ok warn
+doctor mcp-claude: ok warn
+doctor mcp-codex: ok warn
+doctor mcp-dsh: ok warn
+doctor mcp-pi: ok warn
+doctor pi: fail ok warn
+doctor pi-package: ok warn
+doctor rerank: ok
+doctor rules: ok warn
+doctor service: ok warn
+doctor sessions: ok
+doctor ssh: ok warn
+doctor store: ok warn
+doctor wrapper: fail ok warn

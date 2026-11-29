@@ -1,0 +1,80 @@
+{
+  "description": "agent-whisker task state: inject the attached task's view, and name the calling agent in Bash calls that run taskstate; never writes state.jsonl, silent when there is nothing to say. At session start, and at the start of an Explore subagent: agent-whisker hook claude, one pointer line on the sessions recorded in this directory, or nothing; at session start, a notice to the person when agent-whisker is not on the PATH or its data directory is not initialised. At a prompt, unless AGENT_WHISKER_PROMPT_POINTER is off: agent-whisker hook claude, one line when earlier sessions hold two of the prompt's rare words together, or nothing. When a turn, a subagent or a session ends: agent-whisker nudge in the background, silent, so the service collects the new session content at its next tick",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v node >/dev/null 2>&1 && \"${CLAUDE_PLUGIN_ROOT}\"/bin/taskstate hook session-start 2>/dev/null; exit 0",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "if command -v agent-whisker >/dev/null 2>&1; then agent-whisker hook claude 2>/dev/null; else printf '%s\\n' '{\"systemMessage\":\"agent-whisker: the agent-whisker command is not on the PATH Claude Code started with; the plugin gives no start line and no nudge until it is (agent-whisker install --apply wrapper writes it to ~/.local/bin)\"}'; fi; exit 0",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v node >/dev/null 2>&1 && \"${CLAUDE_PLUGIN_ROOT}\"/bin/taskstate hook prompt 2>/dev/null; exit 0",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "v=${AGENT_WHISKER_PROMPT_POINTER-}; v=${v#\"${v%%[![:space:]]*}\"}; v=${v%\"${v##*[![:space:]]}\"}; case $v in [Oo][Ff][Ff]) exit 0 ;; esac; command -v agent-whisker >/dev/null 2>&1 && agent-whisker hook claude 2>/dev/null; exit 0",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v node >/dev/null 2>&1 && \"${CLAUDE_PLUGIN_ROOT}\"/bin/taskstate hook subagent-start 2>/dev/null; exit 0",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "^Explore$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v agent-whisker >/dev/null 2>&1 && agent-whisker hook claude 2>/dev/null; exit 0",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Bash(taskstate *)",
+            "command": "command -v node >/dev/null 2>&1 && \"${CLAUDE_PLUGIN_ROOT}\"/bin/taskstate hook pre-bash 2>/dev/null; exit 0",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "async": true, "command": "agent-whisker nudge >/dev/null 2>&1; exit 0" }] }
+    ],
+    "SubagentStop": [
+      { "hooks": [{ "type": "command", "async": true, "command": "agent-whisker nudge >/dev/null 2>&1; exit 0" }] }
+    ],
+    "SessionEnd": [
+      { "hooks": [{ "type": "command", "async": true, "command": "agent-whisker nudge >/dev/null 2>&1; exit 0" }] }
+    ]
+  }
+}

@@ -1,0 +1,308 @@
+{
+  "format": 2,
+  "note": "Frozen by tests/core/make-vectors.ts. Do not edit by hand; see that script before regenerating.",
+  "events": [
+    {
+      "seq": 1,
+      "name": "doc.put, no evidence",
+      "scope": "project:p_EBESExQVFhcYGRobHB0eHw",
+      "tier": "open",
+      "stream": "library",
+      "actor": "human",
+      "entry": "cli",
+      "kind": "doc.put",
+      "subject": "do_tjbBeMiLvyS9zqr-UBJPwg",
+      "payloadValue": {
+        "docKind": "note",
+        "title": "A note"
+      },
+      "evidenceValue": null,
+      "payload": "{\"docKind\":\"note\",\"title\":\"A note\"}",
+      "evidence": null
+    },
+    {
+      "seq": 2,
+      "name": "doc.meta with Chinese text and evidence",
+      "scope": "project:p_EBESExQVFhcYGRobHB0eHw",
+      "tier": "open",
+      "stream": "library",
+      "actor": "agent:pi",
+      "entry": "pi",
+      "kind": "doc.meta",
+      "subject": "do_tjbBeMiLvyS9zqr-UBJPwg",
+      "payloadValue": {
+        "meta": {
+          "分类": "偏好",
+          "摘要": "用户喜欢简洁的中文回答"
+        }
+      },
+      "evidenceValue": {
+        "quote": "以后回答简短一点",
+        "turn": 12
+      },
+      "payload": "{\"meta\":{\"分类\":\"偏好\",\"摘要\":\"用户喜欢简洁的中文回答\"}}",
+      "evidence": "{\"quote\":\"以后回答简短一点\",\"turn\":12}"
+    },
+    {
+      "seq": 3,
+      "name": "doc.version with requires (given unsorted and with a duplicate)",
+      "scope": "project:p_EBESExQVFhcYGRobHB0eHw",
+      "tier": "open",
+      "stream": "library",
+      "actor": "system:indexer",
+      "entry": "cli",
+      "kind": "doc.version",
+      "subject": "do_tjbBeMiLvyS9zqr-UBJPwg",
+      "payloadValue": {
+        "version": "a036ee585572ba1e3d0c6642c5990c1ab642350b01f84ffaab82a715a33103ba",
+        "sourceHash": "613be5f90573ccd36d4ee200804810b4a6b2b1441f6f832504879a2f7956168e",
+        "textHash": "613be5f90573ccd36d4ee200804810b4a6b2b1441f6f832504879a2f7956168e",
+        "outlineHash": "0fa098c6c63b8a6d493f2438102ffe636f59133c4ae22c4dd2640db5880830fd",
+        "extractor": "markdown@1",
+        "bytes": 15
+      },
+      "requires": [
+        "0fa098c6c63b8a6d493f2438102ffe636f59133c4ae22c4dd2640db5880830fd",
+        "613be5f90573ccd36d4ee200804810b4a6b2b1441f6f832504879a2f7956168e",
+        "613be5f90573ccd36d4ee200804810b4a6b2b1441f6f832504879a2f7956168e"
+      ],
+      "evidenceValue": null,
+      "payload": "{\"version\":\"a036ee585572ba1e3d0c6642c5990c1ab642350b01f84ffaab82a715a33103ba\",\"sourceHash\":\"613be5f90573ccd36d4ee200804810b4a6b2b1441f6f832504879a2f7956168e\",\"textHash\":\"613be5f90573ccd36d4ee200804810b4a6b2b1441f6f832504879a2f7956168e\",\"outlineHash\":\"0fa098c6c63b8a6d493f2438102ffe636f59133c4ae22c4dd2640db5880830fd\",\"extractor\":\"markdown@1\",\"bytes\":15,\"requires\":[\"0fa098c6c63b8a6d493f2438102ffe636f59133c4ae22c4dd2640db5880830fd\",\"613be5f90573ccd36d4ee200804810b4a6b2b1441f6f832504879a2f7956168e\"]}",
+      "evidence": null
+    },
+    {
+      "seq": 4,
+      "name": "doc.locate of a project path",
+      "scope": "project:p_EBESExQVFhcYGRobHB0eHw",
+      "tier": "open",
+      "stream": "library",
+      "actor": "human",
+      "entry": "cli",
+      "kind": "doc.locate",
+      "subject": "do_tjbBeMiLvyS9zqr-UBJPwg",
+      "payloadValue": {
+        "location": {
+          "device": "",
+          "path": "notes/a.md"
+        }
+      },
+      "evidenceValue": null,
+      "payload": "{\"location\":{\"device\":\"\",\"path\":\"notes/a.md\"}}",
+      "evidence": null
+    },
+    {
+      "seq": 5,
+      "name": "doc.unlocate closing the doc.locate by its seq",
+      "scope": "project:p_EBESExQVFhcYGRobHB0eHw",
+      "tier": "open",
+      "stream": "library",
+      "actor": "human",
+      "entry": "cli",
+      "kind": "doc.unlocate",
+      "subject": "do_tjbBeMiLvyS9zqr-UBJPwg",
+      "payloadValue": {
+        "location": {
+          "device": "",
+          "path": "notes/a.md"
+        },
+        "closes": [
+          4
+        ]
+      },
+      "evidenceValue": null,
+      "payload": "{\"location\":{\"device\":\"\",\"path\":\"notes/a.md\"},\"closes\":[4]}",
+      "evidence": null
+    },
+    {
+      "seq": 6,
+      "name": "doc.delete with evidence",
+      "scope": "project:p_EBESExQVFhcYGRobHB0eHw",
+      "tier": "open",
+      "stream": "library",
+      "actor": "human",
+      "entry": "cli",
+      "kind": "doc.delete",
+      "subject": "do_tjbBeMiLvyS9zqr-UBJPwg",
+      "payloadValue": {},
+      "evidenceValue": {
+        "reason": "a duplicate"
+      },
+      "payload": "{}",
+      "evidence": "{\"reason\":\"a duplicate\"}"
+    },
+    {
+      "seq": 7,
+      "name": "trace event with U+0000, an emoji and Chinese",
+      "scope": "user",
+      "tier": "sensitive",
+      "stream": "trace",
+      "actor": "agent:pi",
+      "entry": "pi",
+      "kind": "tool.call",
+      "subject": "turn-7",
+      "payloadValue": {
+        "tool": "bash",
+        "args": {
+          "cmd": "printf 'a\u0000b'"
+        },
+        "note": "含 NUL 和表情 😀"
+      },
+      "evidenceValue": null,
+      "payload": "{\"tool\":\"bash\",\"args\":{\"cmd\":\"printf 'a\\u0000b'\"},\"note\":\"含 NUL 和表情 😀\"}",
+      "evidence": null
+    },
+    {
+      "seq": 8,
+      "name": "trace event with numbers in the payload",
+      "scope": "user",
+      "tier": "sensitive",
+      "stream": "trace",
+      "actor": "system:recorder",
+      "entry": "pi",
+      "kind": "tool.result",
+      "subject": "turn-7",
+      "payloadValue": {
+        "ok": true,
+        "n": [
+          0,
+          -1.5,
+          1e+21,
+          1e-7
+        ],
+        "empty": {},
+        "none": null
+      },
+      "evidenceValue": {
+        "stdout": "a\nb\tc"
+      },
+      "payload": "{\"ok\":true,\"n\":[0,-1.5,1e+21,1e-7],\"empty\":{},\"none\":null}",
+      "evidence": "{\"stdout\":\"a\\nb\\tc\"}"
+    }
+  ],
+  "docIds": [
+    {
+      "scope": "project:p_EBESExQVFhcYGRobHB0eHw",
+      "tier": "open",
+      "path": "notes/a.md",
+      "docId": "do_tjbBeMiLvyS9zqr-UBJPwg"
+    },
+    {
+      "scope": "project:p_EBESExQVFhcYGRobHB0eHw",
+      "tier": "sensitive",
+      "path": "notes/a.md",
+      "docId": "ds_yUNJqDAhr8oc-Ygtm6DatA"
+    }
+  ],
+  "docVersions": [
+    {
+      "sourceHash": "613be5f90573ccd36d4ee200804810b4a6b2b1441f6f832504879a2f7956168e",
+      "textHash": "613be5f90573ccd36d4ee200804810b4a6b2b1441f6f832504879a2f7956168e",
+      "outlineHash": "0fa098c6c63b8a6d493f2438102ffe636f59133c4ae22c4dd2640db5880830fd",
+      "extractor": "markdown@1",
+      "version": "a036ee585572ba1e3d0c6642c5990c1ab642350b01f84ffaab82a715a33103ba"
+    },
+    {
+      "sourceHash": "613be5f90573ccd36d4ee200804810b4a6b2b1441f6f832504879a2f7956168e",
+      "textHash": "613be5f90573ccd36d4ee200804810b4a6b2b1441f6f832504879a2f7956168e",
+      "outlineHash": "0fa098c6c63b8a6d493f2438102ffe636f59133c4ae22c4dd2640db5880830fd",
+      "extractor": "text@1",
+      "version": "938afe45a41a0ae5e34ada2d44a140a32424246880f65ef9989703d03283b05e"
+    },
+    {
+      "sourceHash": "2f51beb0b0be0225423bb9183353bf369006feb16a567619fa541b51c2e71a96",
+      "textHash": "a20758305f24aa08fdd593d564de930e95c652027327bd291c5559db3d03f76c",
+      "outlineHash": "68ee3b0771b561fd8950f04fbce4310345536c767b6048b31d59f0c726284678",
+      "extractor": "text@1",
+      "version": "acfbefc71b2a193f6188658f223177a29820bcf64e2585f4ac50edb9f8d2ac64"
+    }
+  ],
+  "encodeJson": {
+    "accepted": [
+      {
+        "input": "{}",
+        "text": "{}"
+      },
+      {
+        "input": "{\"a\":1,\"b\":[true,false,null],\"c\":{\"d\":\"e\"}}",
+        "text": "{\"a\":1,\"b\":[true,false,null],\"c\":{\"d\":\"e\"}}"
+      },
+      {
+        "input": "{ \"spaced\" : [ 1 , 2 ] ,\n \"x\" : { } }",
+        "text": "{\"spaced\":[1,2],\"x\":{}}"
+      },
+      {
+        "input": "{\"n\":[1.0,1E21,1e-7,-0.5,123456789012345680000,5e-324,1.7976931348623157e308]}",
+        "text": "{\"n\":[1,1e+21,1e-7,-0.5,123456789012345680000,5e-324,1.7976931348623157e+308]}"
+      },
+      {
+        "input": "{\"中文\":\"你好，世界\",\"emoji\":\"😀\",\"esc\":\"\\\" \\\\ \\/ \\b \\f \\n \\r \\t \\u0000 \\u001f \\u2028 \\u00e9\"}",
+        "text": "{\"中文\":\"你好，世界\",\"emoji\":\"😀\",\"esc\":\"\\\" \\\\ / \\b \\f \\n \\r \\t \\u0000 \\u001f   é\"}"
+      },
+      {
+        "input": "{\"b\":1,\"2\":2,\"a\":3,\"1\":4}",
+        "text": "{\"1\":4,\"2\":2,\"b\":1,\"a\":3}"
+      },
+      {
+        "input": "{\"__proto__\":{\"x\":1},\"constructor\":\"c\"}",
+        "text": "{\"__proto__\":{\"x\":1},\"constructor\":\"c\"}"
+      },
+      {
+        "input": "{\"a\":\"12\"}",
+        "maxBytes": 10,
+        "text": "{\"a\":\"12\"}"
+      },
+      {
+        "input": "{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}",
+        "text": "{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}"
+      }
+    ],
+    "refused": [
+      {
+        "input": "[1]",
+        "why": "the top level is an array"
+      },
+      {
+        "input": "null",
+        "why": "the top level is null"
+      },
+      {
+        "input": "\"text\"",
+        "why": "the top level is a string"
+      },
+      {
+        "input": "3",
+        "why": "the top level is a number"
+      },
+      {
+        "input": "{\"a\":-0}",
+        "why": "negative zero"
+      },
+      {
+        "input": "{\"a\":[1,-0.0]}",
+        "why": "negative zero inside an array"
+      },
+      {
+        "input": "{\"a\":\"x\\ud800\"}",
+        "why": "a lone surrogate in a value"
+      },
+      {
+        "input": "{\"\\udc00\":1}",
+        "why": "a lone surrogate in a key"
+      },
+      {
+        "input": "{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}",
+        "why": "nested 65 levels"
+      },
+      {
+        "input": "{\"a\":[[[]]]}",
+        "maxBytes": 11,
+        "why": "longer than maxBytes"
+      },
+      {
+        "input": "{\"a\":\"中\"}",
+        "maxBytes": 10,
+        "why": "longer than maxBytes in UTF-8 bytes, not in characters"
+      }
+    ]
+  }
+}

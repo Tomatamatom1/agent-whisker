@@ -1,0 +1,529 @@
+[
+  {
+    "name": "library_search",
+    "description": "Find library passages. Survey with group: \"document\" or rerank: false. Top 3 hits include context; context.in points to hits[in].text.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "queries": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 8,
+          "description": "1-8 keyword phrasings for one question (query both languages in bilingual libraries; <=1024B each)."
+        },
+        "question": {
+          "type": "string",
+          "description": "Natural-language question for reranking only; defaults to queries[0]."
+        },
+        "group": {
+          "type": "string",
+          "enum": [
+            "document"
+          ],
+          "description": "Return matching documents."
+        },
+        "rerank": {
+          "type": "boolean",
+          "description": "false skips reranking and its cutoff."
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "project",
+            "user",
+            "all"
+          ],
+          "description": "Default: project + user; never other registered projects (run from that project's directory)."
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "note",
+            "paper",
+            "web",
+            "skill"
+          ],
+          "description": "Kind; books/standards without Abstract+References are notes."
+        },
+        "folder": {
+          "type": "string",
+          "description": "Folder key from by_folder or ~/path."
+        },
+        "max_excerpt_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "UTF-8 bytes per hit; 0 for locators only, no max."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50,
+          "description": "Max hits; default 8 passages or 20 documents."
+        }
+      },
+      "required": [
+        "queries"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "library_read",
+    "description": "Open a library hit by chunk, PDF page or section; default: start at top. Read only what you need. Chunk reads give [first, last] and chunk_count.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "doc": {
+          "type": "string",
+          "description": "Document ID from search, grep or catalog."
+        },
+        "version": {
+          "type": "string",
+          "description": "Pin the version in docs[doc]; default current."
+        },
+        "chunk": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Zero-based chunk index."
+        },
+        "page": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "One-based PDF page."
+        },
+        "section": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Zero-based outline index."
+        },
+        "from": {
+          "type": "string",
+          "description": "Pass returned 'next' cursor to continue reading."
+        },
+        "before": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Preceding units; default 0, no max."
+        },
+        "after": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Following units; default 0, no max."
+        },
+        "max_bytes": {
+          "type": "integer",
+          "description": "UTF-8 budget; default 16384, no max."
+        },
+        "outline": {
+          "type": "boolean",
+          "description": "Add the outline; alone, return only the outline."
+        }
+      },
+      "required": [
+        "doc"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "library_catalog",
+    "description": "Browse library titles or count documents without searching their text.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "note",
+            "paper",
+            "web",
+            "skill"
+          ],
+          "description": "Filter by document kind."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Page size; default 50, no max."
+        },
+        "after": {
+          "type": "string",
+          "description": "Pass returned 'next' cursor to list further."
+        },
+        "title": {
+          "type": "string",
+          "description": "Title substring, ignoring case."
+        },
+        "folder": {
+          "type": "string",
+          "description": "Folder key from by_folder or ~/path."
+        },
+        "count_by": {
+          "type": "string",
+          "enum": [
+            "kind",
+            "folder",
+            "both"
+          ],
+          "description": "Count groups instead of listing rows."
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "doc",
+              "title",
+              "source",
+              "kind",
+              "bytes"
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 5,
+          "uniqueItems": true,
+          "description": "Column list; doc always included."
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "session_search",
+    "description": "Find work and decisions in retained Claude Code, Codex, pi, Antigravity and DeepSeek Harness sessions. Omit queries to list recent sessions.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "queries": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 0,
+          "maxItems": 8,
+          "description": "Keyword phrasings, up to 1024 bytes each."
+        },
+        "harness": {
+          "type": "string",
+          "enum": [
+            "claude",
+            "codex",
+            "pi",
+            "antigravity",
+            "dsh"
+          ],
+          "description": "Filter by agent program."
+        },
+        "cwd": {
+          "type": "string",
+          "description": "Absolute directory and descendants."
+        },
+        "since": {
+          "type": "string",
+          "description": "Start: local YYYY-MM-DD or ISO timestamp."
+        },
+        "until": {
+          "type": "string",
+          "description": "End: local YYYY-MM-DD or ISO timestamp."
+        },
+        "after": {
+          "type": "string",
+          "description": "Pass returned 'next' cursor to list further."
+        },
+        "parent": {
+          "type": "string",
+          "description": "Children of this session ID."
+        },
+        "session": {
+          "type": "string",
+          "description": "One session; no 3-hit cap."
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "dialogue",
+            "user",
+            "assistant",
+            "tool",
+            "all"
+          ],
+          "description": "Default: user + assistant; all includes tools."
+        },
+        "subagents": {
+          "type": "boolean",
+          "description": "Include child sessions; off unless parent is set."
+        },
+        "group": {
+          "type": "string",
+          "enum": [
+            "session"
+          ],
+          "description": "Collect hits under each session."
+        },
+        "project": {
+          "type": "boolean",
+          "description": "Registered project of the server root/cwd."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Hits or sessions; default 8, no max."
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "session_read",
+    "description": "Read around a session hit or from the tail. Read only what you need. Check entries and bytes before a whole read.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Session ID, unique native ID or child alias."
+        },
+        "at": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Center entry (0-based; default 0)."
+        },
+        "from": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Pass returned 'next' cursor to continue reading."
+        },
+        "tail": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Last N entries matching role."
+        },
+        "before": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Entries preceding at; default 2, no max."
+        },
+        "after": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Entries after at (default 8) or from (fill byte budget); no max."
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "dialogue",
+            "user",
+            "assistant",
+            "tool",
+            "all"
+          ],
+          "description": "Default all; at is always included."
+        },
+        "whole": {
+          "type": "boolean",
+          "description": "Read all entries; set max_bytes to page through them."
+        },
+        "results": {
+          "type": "boolean",
+          "description": "Include tool output when the source file matches; default false."
+        },
+        "max_bytes": {
+          "type": "integer",
+          "description": "UTF-8 budget; default 24576, no max."
+        }
+      },
+      "required": [
+        "session"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "library_grep",
+    "description": "Locate and count exact matches for a regular expression or literal text in library documents, including PDFs.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pattern": {
+          "type": "string",
+          "description": "Regex pattern (spaces match any whitespace; set fixed: true for literal text)."
+        },
+        "fixed": {
+          "type": "boolean",
+          "description": "Match literal text."
+        },
+        "ignore_case": {
+          "type": "boolean",
+          "description": "Ignore case; default smart case."
+        },
+        "word": {
+          "type": "boolean",
+          "description": "Match whole words."
+        },
+        "path": {
+          "type": "string",
+          "description": "Source/folder key, absolute or ~/ path."
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "note",
+            "paper",
+            "web",
+            "skill"
+          ],
+          "description": "Filter by document kind."
+        },
+        "list": {
+          "type": "string",
+          "enum": [
+            "lines",
+            "documents"
+          ],
+          "description": "documents: counts only."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Rows to list; default 100, no max."
+        },
+        "per_document": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Line limit per document."
+        },
+        "context": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20,
+          "description": "Lines around each match."
+        }
+      },
+      "required": [
+        "pattern"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "session_grep",
+    "description": "Locate and count exact matches for a regular expression or literal text in session history, including tools and subagents.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pattern": {
+          "type": "string",
+          "description": "Regex pattern (spaces match any whitespace; set fixed: true for literal text)."
+        },
+        "fixed": {
+          "type": "boolean",
+          "description": "Match literal text."
+        },
+        "ignore_case": {
+          "type": "boolean",
+          "description": "Ignore case; default smart case."
+        },
+        "word": {
+          "type": "boolean",
+          "description": "Match whole words."
+        },
+        "session": {
+          "type": "string",
+          "description": "Search one session."
+        },
+        "parent": {
+          "type": "string",
+          "description": "Search this parent's children."
+        },
+        "harness": {
+          "type": "string",
+          "enum": [
+            "claude",
+            "codex",
+            "pi",
+            "antigravity",
+            "dsh"
+          ],
+          "description": "Filter by agent program."
+        },
+        "cwd": {
+          "type": "string",
+          "description": "Absolute directory and descendants."
+        },
+        "project": {
+          "type": "boolean",
+          "description": "Use the server directory's registered project."
+        },
+        "since": {
+          "type": "string",
+          "description": "Start: local YYYY-MM-DD or ISO timestamp."
+        },
+        "until": {
+          "type": "string",
+          "description": "End: local YYYY-MM-DD or ISO timestamp."
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "dialogue",
+            "user",
+            "assistant",
+            "tool",
+            "all"
+          ],
+          "description": "Default: all roles."
+        },
+        "subagents": {
+          "type": "boolean",
+          "description": "Include child sessions; default true."
+        },
+        "list": {
+          "type": "string",
+          "enum": [
+            "entries",
+            "sessions"
+          ],
+          "description": "sessions: counts only."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Rows to list; default 100, no max."
+        },
+        "per_session": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Entry limit per session."
+        }
+      },
+      "required": [
+        "pattern"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    }
+  }
+]

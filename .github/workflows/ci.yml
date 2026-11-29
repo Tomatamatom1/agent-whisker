@@ -1,0 +1,103 @@
+name: CI
+
+on:
+  pull_request:
+    # ready_for_review starts the run a draft was skipping (see the job's condition).
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A newer push to a pull request cancels the run of its older head: only the newest head is merged. Runs on main are
+# never cancelled, so every merge commit has its own result.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    # A draft pull request is work in progress (often a specification awaiting a decision): it runs when marked ready.
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    # GitHub's Ubuntu runner, except in a private repository for its own branches, where the repository variable
+    # CI_RUNS_ON, when set, names the runner as JSON, for example ["self-hosted","macOS","ARM64"]. A public repository,
+    # and a pull request from a fork anywhere, always get ubuntu-latest, so a fork's code never reaches a runner of
+    # the maintainers' own, whatever the variables say.
+    runs-on: ${{ github.event.repository.private && !github.event.pull_request.head.repo.fork && fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    name: check (node ${{ matrix.node }})
+    strategy:
+      fail-fast: false
+      # Both supported Node lines (engines in package.json): pinned is .node-version, 24 the newest 24.x. Node 24 runs
+      # on pushes to main only: a private repository's runner may run one job at a time, and a second job on every
+      # pull request would double each one's wait; a break on 24 shows on the run of the merge that brought it.
+      matrix:
+        node: ${{ fromJSON(github.event_name == 'push' && '["pinned", "24"]' || '["pinned"]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: ${{ matrix.node == 'pinned' && '.node-version' || '' }}
+          node-version: ${{ matrix.node != 'pinned' && matrix.node || '' }}
+          # A runner's tool cache may hold an older 24.x, below the 24.22.1 the range starts at.
+          check-latest: ${{ matrix.node != 'pinned' }}
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          cache: true
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run check
+      # The content eval kit's own tests (evals/content/README.md#tests): Python's standard library, stubs and a loopback
+      # server, no network; a few seconds. -B writes no bytecode into the checkout.
+      - run: python3 -I -B -m unittest discover -s evals/content/tools -p 'test_*.py'
+      # Without the pi package on the runner, the check reuses the map's rows with a warning: it shows that
+      # docs/code-map.md matches its anchors, not that pi still has those lines.
+      - run: node scripts/code-map.ts --check
+
+  check-windows:
+    # Windows: the whole suite on Node's pinned version. Only in a public repository, whose hosted minutes are free
+    # (a private one would pay for them, and its own runner is not a Windows machine); a test that cannot apply on
+    # Windows is skipped there with its reason. Always GitHub's hosted runner, never CI_RUNS_ON.
+    if: ${{ !github.event.repository.private && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    runs-on: windows-latest
+    timeout-minutes: 25
+    # Git for Windows' bash, as the suite expects on Windows; the default there is PowerShell.
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          cache: true
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run check
+        env:
+          AGENT_WHISKER_RERANK: "off"
+
+  check-macos:
+    if: ${{ !github.event.repository.private && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          cache: true
+      - run: brew install poppler qpdf
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run check
+        env:
+          AGENT_WHISKER_RERANK: "off"

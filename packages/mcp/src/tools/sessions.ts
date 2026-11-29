@@ -1,0 +1,730 @@
+// The session tools on an open handle (session_search, session_read and session_grep) and their answers. Session
+// tools are not project-scoped: the call's working directory narrows the sessions only when project: true asks for it.
+// session_search's defaults are this layer's (dialogue entries of main sessions), not core's or the CLI's, and a note
+// names the argument that lifts a default which left entries out. session_read fits its answer to max_bytes by
+// dropping whole units farthest from where the read is centred, never the centre's own (shapeRead).
+import {
+  AGENTS_ENV,
+  GREP_DEFAULT_LIMIT,
+  HARNESS_NAMES,
+  HARNESSES,
+  type Harness,
+  isoTime,
+  SESSION_READ_DEFAULT_BYTES,
+  type SessionGrepResult,
+  type SessionHit,
+  type SessionReadResult,
+  type SessionSearchQuery,
+  type SessionSummary,
+  type Store,
+} from "@agent-whisker/core";
+import { boundedCount, ignoredNote, movedNote, nativeGrep, raisedNote, takenLimit } from "./arguments.ts";
+import {
+  documentsLine,
+  type LibraryDocuments,
+  libraryDocuments,
+  NAMED_DOCUMENTS,
+  namedPaths,
+} from "./document-sessions.ts";
+import { GREP_DEADLINE_MS, grepCutNote, stoppedNote } from "./grep.ts";
+import { libraryLine } from "./other-store.ts";
+import { noticeOf, type ShownItem, shapeItem } from "./session-entries.ts";
+import { counted, joinNotes, listed, noteField } from "./text.ts";
+
+/**
+ * Extra session_search hint when core has no usable index (none built, one of another tokenizer revision, or no
+ * completed sync): who builds it. Whether the service runs is not looked up, so the hint promises no time.
+ */
+const NO_SESSION_INDEX_HINT =
+  "No usable session index yet; the agent-whisker background service builds it while it runs (or run: agent-whisker sessions sync).";
+
+/**
+ * Execute session_search/session_read after schema type/range checks. Core validates date syntax
+ * and IDs (InvalidArgument/NoSuchSession become isError). Times are ISO 8601 UTC. session_search without role
+ * searches user and assistant entries (role "all": every kind), and without subagents leaves subagent sessions out
+ * unless parent is given; core and the CLI keep their own defaults (every kind, subagents included). Search with
+ * queries returns `{ synced, note?, sessions, hits: [{ session, time, who, origin?, child?, error?, at, text, matched?,
+ * chars? }], more?, library_search? }` with excerpts, sessions stating each hit's session once with its span and the
+ * entries of it the search read beyond its hits (sessionsOf), then the sessions core found by their title alone
+ * (titled, with titleMatch), and the hits in core's order; group: "session" gives groups in place of both, a titled
+ * session as a group without hits. origin and child are core's (a task notification, whose text is what it reports,
+ * and the subagent session it reports; or origin "summary", a program's own summary); who: "result" with error is a
+ * kept tool result; matched, chars, more and the session's more say what the answer left out; library_search, what
+ * that tool finds for the same queries in the library of cwd
+ * (libraryLine), is left out when session or parent keeps the search to sessions the caller chose. note, after what
+ * was ignored or moved, has one sentence on a miss (missNote), on entries holding every word that a default left out
+ * (outsideNote, from core's counts asked with countOutside while a default applied), on CJK-only queries that matched
+ * scattered characters, and on an index older than STALE_INDEX_MS by now, the host's clock (staleNote).
+ * Without queries: `{ synced, sessions: [{ session, harness, cwd, title, first, last, entries, subagent? }], next? }`;
+ * pass next as after. synced is the last completed catch-up time, or null plus a note if unbuilt.
+ * subagent appears only when true; parent only when uniquely resolved. session_search with session searches that one
+ * session (core lifts the per-session cap) and, like parent, lifts the main-sessions default. Read returns
+ * `{ session, harness, cwd, title, entries, bytes, from, to, items: [{ at?, who, origin?, child?, error?, time, text,
+ * cut?, bytes?, reduced? }], truncated?, note?, next?, library_read? }`, where library_read is the library documents
+ * among the files its items name (libraryDocuments, looked up last, then documentsLine), bytes the UTF-8 size of the
+ * session's retained entry text (core reads it when asked with size), and an item's the size of its whole text when
+ * the budget shortened it
+ * (shapeItem). Tool results use who: result, after their own call without at, or with at when the result was kept
+ * as an entry (with results, its whole text from the source, in its own place), and error: true when the source marks
+ * them as failed; read with results, reduced: true marks a tool entry whose step its program has since reduced.
+ * shapeRead keeps the entire text within max_bytes (default 24 KB, or the minimum core raised it to) and adds note to a
+ * truncated answer; whole: true without max_bytes has no budget, so nothing is dropped and the
+ * answer has neither truncated nor next; beside max_bytes it reads forward within it, from from when given. A cut
+ * answer around at still holds at.
+ * tail reads the last entries; a cut tail keeps the end and has no next. Core reads by the first given of whole, from,
+ * at and tail; the read is shaped around the locator it used, and the note first names what it ignored, raised or
+ * moved (an at or from past the last entry).
+ * session_search with project: true outside a registered project keeps the sessions recorded in cwd or below it, and
+ * its note says so, as it names an after a search with queries ignored, an explicit role or group a listing ignored,
+ * subagents: false beside parent (whose children are subagent sessions, so it lists them), max_results beside limit
+ * and a limit moved to 1. session_read names an outline: true it ignored.
+ */
+export function runSessionTool(
+  store: Store,
+  name: "session_search" | "session_read",
+  args: Record<string, unknown>,
+  cwd: string,
+  now: number,
+  homeDir: string,
+  off: readonly string[],
+): unknown {
+  if (name === "session_read") {
+    const result = store.readSession({
+      session: args.session as string,
+      ...(args.at === undefined ? {} : { at: args.at as number }),
+      ...(args.from === undefined ? {} : { from: args.from as number }),
+      ...(args.tail === undefined ? {} : { tail: args.tail as number }),
+      ...(args.before === undefined ? {} : { before: args.before as number }),
+      ...(args.after === undefined ? {} : { after: args.after as number }),
+      ...(args.role === undefined || args.role === "all" ? {} : { role: args.role as SessionSearchQuery["role"] }),
+      ...(args.whole === undefined ? {} : { whole: args.whole as boolean }),
+      size: true,
+      ...(args.results === undefined ? {} : { results: args.results as boolean }),
+      ...(args.max_bytes === undefined ? {} : { maxBytes: args.max_bytes as number }),
+    });
+    // The locator core used: the one given that it did not ignore (whole: false names none; whole: true is always
+    // used, and beside max_bytes it reads within that budget, from from when given).
+    const used = (field: string) => args[field] !== undefined && !(result.ignored ?? []).includes(field);
+    const whole = args.whole === true;
+    const paged = whole && args.max_bytes !== undefined;
+    const moved = used("from") ? "from" : "at";
+    // The files the items name, then the call's last access to the store: which of them are library documents.
+    const paths = result.items.map((item) => namedPaths(item.text, result.cwd, homeDir));
+    const documents = libraryDocuments(store, paths, result.cwd, cwd, homeDir);
+    return shapeRead(
+      result,
+      whole && !paged
+        ? Number.POSITIVE_INFINITY
+        : (result.raisedMaxBytes ?? (args.max_bytes as number | undefined) ?? SESSION_READ_DEFAULT_BYTES),
+      {
+        centre:
+          whole || used("from")
+            ? "first"
+            : used("at")
+              ? (result.movedTo ?? (args.at as number))
+              : used("tail")
+                ? "last"
+                : 0,
+        toolCalls: args.role === undefined || args.role === "all",
+        paged,
+        paths,
+        documents,
+        adjusted: joinNotes(
+          // outline is in no schema here: a caller that joins it to a library read joins it to this one too.
+          ignoredNote("session_read", [...(result.ignored ?? []), ...(args.outline === true ? ["outline"] : [])]),
+          raisedNote(args.max_bytes, result.raisedMaxBytes),
+          movedNote(moved, args[moved], result.movedTo),
+        ),
+      },
+    );
+  }
+  // Defaults of this layer, not of core or the CLI: dialogue entries (role: "all" lifts it) and, unless parent asks
+  // for children or session names one, main sessions only. Most hits were tool calls and subagent sessions, and no
+  // call ever narrowed them; a session named on purpose is searched whether or not it is a subagent's.
+  // A listing has no entries to filter, so core gets no role there; an explicit role, all included, is named instead.
+  const role = (args.role ?? "dialogue") as NonNullable<SessionSearchQuery["role"]> | "all";
+  const listing = ((args.queries as string[] | undefined) ?? []).length === 0;
+  const mainOnly = args.subagents === undefined && args.parent === undefined && args.session === undefined;
+  const asked = takenLimit(name, args);
+  // A parent's children are subagent sessions, so subagents: false beside parent would leave nothing: it is ignored.
+  const children = args.parent !== undefined;
+  const found = store.searchSessions({
+    ...(args.parent === undefined ? {} : { parent: args.parent as string }),
+    ...(args.session === undefined ? {} : { session: args.session as string }),
+    ...(args.queries === undefined ? {} : { queries: args.queries as string[] }),
+    ...(args.harness === undefined ? {} : { harness: args.harness as Harness }),
+    ...(args.cwd === undefined ? {} : { cwd: args.cwd as string }),
+    ...(args.since === undefined ? {} : { since: args.since as string }),
+    ...(args.until === undefined ? {} : { until: args.until as string }),
+    ...(args.after === undefined ? {} : { after: args.after as string }),
+    ...(role === "all" || listing ? {} : { role }),
+    subagents: children || ((args.subagents as boolean | undefined) ?? !mainOnly),
+    ...(args.group === "session" ? { group: "session" } : {}),
+    ...(args.project === true ? { projectCwd: cwd } : {}),
+    ...(asked.limit === undefined ? {} : { limit: asked.limit }),
+    // What a default left out is worth a count; what the caller chose to leave out is not.
+    ...(!listing && (args.role === undefined || mainOnly) ? { countOutside: true } : {}),
+  });
+  // The call's last access to the store, as in library_search.
+  const line =
+    listing || args.session !== undefined || args.parent !== undefined
+      ? {}
+      : { library_search: libraryLine(store, args.queries as string[], cwd) };
+  const synced = found.syncedMs === null ? null : isoTime(found.syncedMs);
+  const searched = found.mode === "sessions" ? null : found;
+  const empty = searched !== null && (searched.mode === "hits" ? searched.hits : searched.groups).length === 0;
+  // Only what a default left out is named, by the argument that lifts that default.
+  const outside = {
+    tools: args.role === undefined ? (searched?.outside?.otherRoles ?? 0) : 0,
+    subagents: mainOnly ? (searched?.outside?.subagents ?? 0) : 0,
+    both: args.role === undefined && mainOnly ? (searched?.outside?.both ?? 0) : 0,
+  };
+  const note = noteField(
+    joinNotes(
+      ignoredNote(
+        "session_search",
+        [
+          ...(found.ignored ?? []),
+          ...(listing && args.role !== undefined ? ["role"] : []),
+          ...(listing && args.group !== undefined ? ["group"] : []),
+          ...(children && args.subagents === false ? ["subagents"] : []),
+          ...asked.ignored,
+        ],
+        asked.because,
+      ),
+      asked.moved,
+      found.noProject ? noProjectNote(cwd) : null,
+      found.off !== undefined
+        ? offNote(found.off)
+        : found.syncedMs === null
+          ? NO_SESSION_INDEX_HINT
+          : searched === null
+            ? null
+            : empty
+              ? missNote(args, outside, off)
+              : outsideNote(outside),
+      searched?.weakCjk === undefined
+        ? null
+        : `queries [${searched.weakCjk.join(", ")}] matched few of their CJK words in these hits; if the sessions are mostly in another language, add keyword queries in that language.`,
+      found.syncedMs === null ? null : staleNote(now - found.syncedMs),
+    ),
+  );
+  if (found.mode === "sessions") {
+    return {
+      synced,
+      ...note,
+      ...(found.next === undefined ? {} : { next: found.next }),
+      sessions: found.sessions.map(listedOf),
+    };
+  }
+  const more = found.more === undefined ? {} : { more: found.more };
+  // Sessions found by their title alone come after those of the hits, marked, with no hit of their own.
+  const titled = (found.titled ?? []).map(listedOf);
+  if (found.mode === "groups") {
+    return {
+      synced,
+      ...note,
+      groups: [
+        ...found.groups.map(({ hits, subagent, firstMs, lastMs, entries, ...session }) => ({
+          ...session,
+          ...spanOf({ firstMs, lastMs, entries }),
+          ...(subagent ? { subagent: true } : {}),
+          ...cappedOf(found.capped, session.session),
+          hits: hits.map(shapeHit),
+        })),
+        ...titled.map((session) => ({ ...session, hits: [] })),
+      ],
+      ...more,
+      ...line,
+    };
+  }
+  return {
+    synced,
+    ...note,
+    sessions: [...sessionsOf(found.hits, found.capped), ...titled],
+    hits: found.hits.map((hit) => ({ session: hit.session, ...shapeHit(hit) })),
+    ...more,
+    ...line,
+  };
+}
+
+/** The sentence of a session tool whose project: true matched no registered project at cwd (core's noProject). */
+function noProjectNote(cwd: string): string {
+  return `No registered project matches ${cwd}; searched the sessions recorded in it or below it.`;
+}
+
+/** The sentence of a session tool whose harness names a program that is off (core's off). */
+function offNote(harness: Harness): string {
+  return `${HARNESS_NAMES[harness]} is off for agent-whisker on this machine (${AGENTS_ENV}), so its sessions are not searched.`;
+}
+
+/**
+ * session_grep's sentence when it searched no session and no filter narrowed it: no session of the agent programs
+ * this server works with is retained. Who collects them, as NO_SESSION_INDEX_HINT says who builds the index.
+ */
+const NO_SESSIONS_HINT =
+  "No session has been collected on this machine yet; the agent-whisker background service collects them while it runs (or run: agent-whisker sessions sync).";
+
+/**
+ * Execute session_grep after schema checks: core's grepSessions with this tool's arguments, which keep core's defaults
+ * (every role, subagent sessions included; role "all" is no role), project: true as the server's directory, and
+ * subagents: false beside parent ignored, as session_search ignores it. Returns `{ searched, searched_sessions,
+ * matched, entries, returned, note?, sessions }`, core's counts and the sessions listed, each as `{ session, harness,
+ * cwd, title, time, entries, subagent?, matches }` (time of its last entry, entries its count of matching entries,
+ * subagent only when true, as session_search marks one) with its matches as `{ at, who, time, text }`, at being what
+ * session_read takes. Core gets deadlineMs GREP_DEADLINE_MS. The names of coding agents' own search tool are read
+ * as nativeGrep and takenLimit say; -C, -A and -B are ignored. note names what was ignored or moved (per_session is
+ * ignored in a listing of sessions), a search that stopped at its deadline (stoppedNote), a cut listing (grepCutNote), a
+ * project: true no registered project matched, a harness that is off, and NO_SESSIONS_HINT when no session was
+ * searched and no filter narrowed the search.
+ */
+export function runSessionGrep(store: Store, args: Record<string, unknown>, cwd: string): unknown {
+  const asked = takenLimit("session_grep", args);
+  const native = nativeGrep("session_grep", args);
+  const listSessions = native.listing;
+  // A listing of sessions has no entries to bound: per_session is ignored there, and said so. An entry is listed by
+  // its matching line alone, so the context names of coding agents' own search tool are ignored, and said so.
+  const unused = [
+    ...(listSessions && args.per_session !== undefined ? ["per_session"] : []),
+    ...["-C", "-A", "-B"].filter((field) => args[field] !== undefined),
+  ];
+  const perSession = boundedCount(
+    "session_grep",
+    "per_session",
+    (listSessions ? undefined : args.per_session) as number | undefined,
+  );
+  const role = args.role as NonNullable<SessionSearchQuery["role"]> | "all" | undefined;
+  const children = args.parent !== undefined;
+  const narrowed =
+    ["session", "parent", "harness", "cwd", "since", "until"].some((field) => args[field] !== undefined) ||
+    args.project === true ||
+    (role !== undefined && role !== "all") ||
+    args.subagents === false;
+  const found: SessionGrepResult = store.grepSessions({
+    pattern: args.pattern as string,
+    ...(args.fixed === undefined ? {} : { fixed: args.fixed as boolean }),
+    ...(native.ignoreCase === undefined ? {} : { ignoreCase: native.ignoreCase }),
+    ...(args.word === undefined ? {} : { word: args.word as boolean }),
+    ...(args.session === undefined ? {} : { session: args.session as string }),
+    ...(args.parent === undefined ? {} : { parent: args.parent as string }),
+    ...(args.harness === undefined ? {} : { harness: args.harness as Harness }),
+    ...(args.cwd === undefined ? {} : { cwd: args.cwd as string }),
+    ...(args.project === true ? { projectCwd: cwd } : {}),
+    ...(args.since === undefined ? {} : { since: args.since as string }),
+    ...(args.until === undefined ? {} : { until: args.until as string }),
+    ...(role === undefined || role === "all" ? {} : { role }),
+    ...(args.subagents === undefined || children ? {} : { subagents: args.subagents as boolean }),
+    ...(listSessions ? { list: "sessions" as const } : {}),
+    ...(asked.limit === undefined ? {} : { limit: asked.limit }),
+    ...(perSession.value === undefined ? {} : { perSession: perSession.value }),
+    deadlineMs: GREP_DEADLINE_MS,
+  });
+  const note = joinNotes(
+    ignoredNote(
+      "session_grep",
+      [...(children && args.subagents === false ? ["subagents"] : []), ...unused, ...asked.ignored, ...native.ignored],
+      asked.because,
+    ),
+    asked.moved,
+    perSession.moved,
+    found.stopped ? stoppedNote("entries", "session, harness, cwd, project, since, until or role") : null,
+    grepCutNote(
+      listSessions ? found.sessions.length : found.returned,
+      listSessions ? found.matched : found.entries,
+      listSessions ? "sessions" : "entries",
+      asked.limit ?? GREP_DEFAULT_LIMIT,
+      perSession.value === undefined ? null : `${perSession.value} a session: raise per_session`,
+      "session, harness, cwd, project, since, until or role",
+    ),
+    found.noProject ? noProjectNote(cwd) : null,
+    found.off === undefined ? null : offNote(found.off),
+    found.searchedSessions === 0 && !narrowed ? NO_SESSIONS_HINT : null,
+  );
+  return {
+    searched: found.searched,
+    searched_sessions: found.searchedSessions,
+    matched: found.matched,
+    entries: found.entries,
+    returned: found.returned,
+    ...noteField(note),
+    sessions: found.sessions.map((s) => ({
+      session: s.session,
+      harness: s.harness,
+      cwd: s.cwd,
+      title: s.title,
+      time: isoTime(s.lastMs),
+      entries: s.entries,
+      ...(s.subagent ? { subagent: true } : {}),
+      matches: s.matches.map((match) => ({
+        at: match.at,
+        who: match.role,
+        time: isoTime(match.timeMs),
+        text: match.text,
+      })),
+    })),
+  };
+}
+
+/**
+ * A listed session as answers give it: `{ session, harness, cwd, title, titleMatch?, first, last, entries, subagent?,
+ * parent?, sourceGone? }`, titleMatch on a session a search found by its title alone. Pure.
+ */
+function listedOf(s: SessionSummary): Record<string, unknown> {
+  return {
+    session: s.session,
+    harness: s.harness,
+    cwd: s.cwd,
+    title: s.title,
+    ...(s.titleMatch ? { titleMatch: true } : {}),
+    ...spanOf(s),
+    ...(s.subagent ? { subagent: true } : {}),
+    ...(s.parent === undefined ? {} : { parent: s.parent }),
+    ...(s.sourceGone ? { sourceGone: true } : {}),
+  };
+}
+
+/** `{ first, last, entries }` of a session, as a listing gives them: its first and last entry time and its size. Pure. */
+function spanOf(s: { firstMs: number; lastMs: number; entries: number }) {
+  return { first: isoTime(s.firstMs), last: isoTime(s.lastMs), entries: s.entries };
+}
+
+/** `{ more }`: how many more of this session's entries the search read than it shows (core's capped), when any. Pure. */
+function cappedOf(capped: Record<string, number> | undefined, session: string): { more?: number } {
+  const more = capped?.[session];
+  return more === undefined ? {} : { more };
+}
+
+/**
+ * The sessions of these hits, each once, in the order of its first hit: `{ session, harness, cwd, title, first, last,
+ * entries, subagent?, parent?, sourceGone?, more? }`, a listed session's fields, and more, how many more of its entries
+ * the search read than it shows (core's capped). A hit names its session by that id, the one session_read takes, so a
+ * caller opens a hit without looking it up here. Pure.
+ */
+function sessionsOf(
+  hits: readonly SessionHit[],
+  capped: Record<string, number> | undefined,
+): Record<string, unknown>[] {
+  const seen = new Map<string, Record<string, unknown>>();
+  for (const hit of hits) {
+    if (seen.has(hit.session)) continue;
+    seen.set(hit.session, {
+      session: hit.session,
+      harness: hit.harness,
+      cwd: hit.cwd,
+      title: hit.title,
+      ...spanOf(hit),
+      ...(hit.subagent ? { subagent: true } : {}),
+      ...(hit.parent === undefined ? {} : { parent: hit.parent }),
+      ...(hit.sourceGone ? { sourceGone: true } : {}),
+      ...cappedOf(capped, hit.session),
+    });
+  }
+  return [...seen.values()];
+}
+
+/**
+ * Shape one hit's entry fields as { time, who, origin?, child?, error?, at, text, matched?, chars? }: who is core's
+ * role (result for a kept tool result), origin and child are core's (a task notification, or a program's summary),
+ * error marks a kept failed result, matched (the query words a partial hit holds) and chars (the entry's length when
+ * text is an excerpt of it) present only when core gave them.
+ */
+function shapeHit(
+  hit: Pick<SessionHit, "timeMs" | "role" | "origin" | "child" | "error" | "at" | "excerpt" | "matched" | "chars">,
+) {
+  return {
+    time: isoTime(hit.timeMs),
+    who: hit.role,
+    ...noticeOf(hit),
+    ...(hit.error ? { error: true as const } : {}),
+    at: hit.at,
+    text: hit.excerpt,
+    ...(hit.matched === undefined ? {} : { matched: hit.matched }),
+    ...(hit.chars === undefined ? {} : { chars: hit.chars }),
+  };
+}
+
+/**
+ * The one sentence on a session_search with queries that found no hit: which kinds of entry of which sessions of
+ * which agents were searched, within which filters;
+ * that of tool output at most failures and web lookups are kept (which, and since when, differs by agent and by when a
+ * session was collected), and a miss proves nothing; and every argument that widens the search, with the counts of
+ * entries holding every word that a default left out (outside; tool entries are calls and kept results; both, the tool
+ * entries of subagent sessions, which only both arguments add), so the caller can tell whether widening is worth a
+ * call. The agents come from core's source table (HARNESS_NAMES), those off (the agent list) left out. Pure.
+ */
+function missNote(
+  args: Record<string, unknown>,
+  outside: { tools: number; subagents: number; both: number },
+  off: readonly string[],
+): string {
+  const role = args.role as string | undefined;
+  const kinds =
+    role === undefined || role === "dialogue"
+      ? "user or assistant entry"
+      : role === "all"
+        ? "entry"
+        : role === "tool"
+          ? "tool entry"
+          : `${role} entry`;
+  const names = HARNESSES.filter((id) => (args.harness === undefined || args.harness === id) && !off.includes(id)).map(
+    (id) => HARNESS_NAMES[id],
+  );
+  const programs = listed(names, "or");
+  const included = args.session === undefined && args.parent === undefined && args.subagents === true;
+  const scope =
+    args.session !== undefined
+      ? args.parent === undefined
+        ? "that session"
+        : "that session among the subagent sessions of that parent"
+      : args.parent !== undefined
+        ? "the subagent sessions of that parent"
+        : included
+          ? `any ${programs} session, main or subagent`
+          : `a main ${programs} session`;
+  const filtered = ["cwd", "project", "since", "until"].some((field) => args[field] !== undefined);
+  const subject = `No ${kinds} of ${scope}${filtered ? `${included ? "," : ""} within the filters given` : ""}${included ? "," : ""}`;
+  const holds = (n: number) => `${n === 1 ? "holds" : "hold"} every word of a query`;
+  const other =
+    role === undefined || role === "dialogue"
+      ? "tool entries"
+      : role === "tool"
+        ? "user and assistant entries"
+        : role === "user"
+          ? "assistant and tool entries"
+          : "user and tool entries";
+  const ways = [
+    "other word forms (whole words match, without stemming)",
+    ...(role === "all"
+      ? []
+      : [
+          `role: "all" (${outside.tools > 0 ? `${counted(outside.tools, "tool entry", "tool entries")} ${holds(outside.tools)}` : other})`,
+        ]),
+    ...(args.session !== undefined || args.parent !== undefined || args.subagents === true
+      ? []
+      : [
+          `subagents: true (${
+            outside.subagents > 0
+              ? `${counted(outside.subagents, "subagent-session entry", "subagent-session entries")} ${holds(outside.subagents)}`
+              : "subagent sessions"
+          })`,
+        ]),
+    ...(outside.both > 0
+      ? [
+          `role: "all" with subagents: true (${counted(outside.both, "tool entry of a subagent session", "tool entries of subagent sessions")} ${holds(outside.both)})`,
+        ]
+      : []),
+  ];
+  return `${subject} holds any of these words; of tool output at most failures and web lookups are kept, and a miss does not prove absence: widen with ${listed(ways, "or")}.`;
+}
+
+/**
+ * The sentence on a session_search with hits whose defaults left out entries holding every word of a query (outside,
+ * counted by core only while the hits do not already fill limit with such entries), each count with the arguments
+ * that add it; null when they left none out. Pure.
+ */
+function outsideNote(outside: { tools: number; subagents: number; both: number }): string | null {
+  const parts = [
+    ...(outside.tools > 0 ? [`${counted(outside.tools, "tool entry", "tool entries")} (role: "all")`] : []),
+    ...(outside.subagents > 0
+      ? [`${counted(outside.subagents, "subagent-session entry", "subagent-session entries")} (subagents: true)`]
+      : []),
+    ...(outside.both > 0
+      ? [
+          `${counted(outside.both, "tool entry of a subagent session", "tool entries of subagent sessions")} (role: "all" with subagents: true)`,
+        ]
+      : []),
+  ];
+  if (parts.length === 0) return null;
+  const single = outside.tools + outside.subagents + outside.both === 1;
+  return `Outside this search, ${listed(parts, "and")} ${single ? "holds" : "hold"} every word of a query.`;
+}
+
+/**
+ * Age of the session index at which an answer says so: five minutes. The background service catches the index up in
+ * every round, at least once a minute while it runs (packages/service, DEFAULT_IDLE_MS) and sooner when a client
+ * nudges it, so an index five rounds behind means the service is not running or its rounds fail.
+ */
+const STALE_INDEX_MS = 5 * 60_000;
+
+/**
+ * The sentence saying the session index is old enough to miss what the sessions recorded since, with the age of its
+ * last completed catch-up in whole minutes, hours or days; null below STALE_INDEX_MS, including an index synced after
+ * the host's clock. It says may: a read refreshes the session it reads in the index, without a catch-up. Pure.
+ */
+function staleNote(ageMs: number): string | null {
+  if (!(ageMs >= STALE_INDEX_MS)) return null;
+  const minutes = Math.floor(ageMs / 60_000);
+  const age =
+    minutes < 120
+      ? `${minutes} minutes`
+      : minutes < 48 * 60
+        ? `${Math.floor(minutes / 60)} hours`
+        : `${Math.floor(minutes / 1440)} days`;
+  return `The session index was last caught up ${age} ago, so entries written since then may be missing from this answer; the background service renews it about every minute while it runs.`;
+}
+
+/**
+ * Notes on a session_read answer the byte budget cut, saying how to get the rest: entries left out after to come by
+ * reading on from next, entries left out before from (around at, or the earliest of a tail) by raising max_bytes, and
+ * the rest of a whole: true beside max_bytes also by leaving out max_bytes. A note is data in the answer rather than
+ * tool-description text, so it costs context only when a cut happens. The dialogue hint is added only while tool calls
+ * can be in the answer (role omitted or all): a long session's tool calls are what usually fill the budget.
+ * ITEM_CUT_NOTE comes on an answer with an item the budget shortened (cut: true, with bytes): it names the one call
+ * that shows such an item whole, since the share a neighbour gets would need a far larger max_bytes. RETAINED_CUT_NOTE
+ * comes on one with a user or assistant item cut when its session was kept that core could not read whole from its
+ * source (cut: "retained"), so that the caller does not look for the rest in the session file; a tool call so cut is
+ * left to results. REDUCED_NOTE comes on an answer with an item marked reduced: it says that neither another read nor
+ * the source file holds more.
+ */
+const READ_CUT_NOTE = "The byte budget cut this answer: pass next as from to read on, or raise max_bytes.";
+const WHOLE_CUT_NOTE =
+  "The whole session did not fit in max_bytes: pass next as from to read on, or leave out max_bytes to get all of it in one answer.";
+const ITEM_CUT_NOTE =
+  "Items with cut: true are shortened: at with max_bytes of at least an item's bytes shows it whole (a tool output: at its call, with results).";
+const RETAINED_CUT_NOTE =
+  'Messages with cut: "retained" were cut when the session was kept; no read can show more of them now.';
+const REDUCED_NOTE =
+  "Items with reduced: true belong to steps their program has since reduced: the source no longer holds their arguments or output, so what is shown is all there is.";
+const BEFORE_CUT_NOTE = "The byte budget left out entries before from: raise max_bytes to get them.";
+const AROUND_CUT_NOTE =
+  "The byte budget left out entries before from and after to: raise max_bytes to get them, or pass next as from to read on.";
+const TAIL_CUT_NOTE = "The byte budget left out the earliest entries of this tail: raise max_bytes to get them.";
+const DIALOGUE_HINT = ' role: "dialogue" leaves out tool calls.';
+/** The sentence of an answer core could not refresh (its notRefreshed). */
+const NOT_REFRESHED_NOTE =
+  "The session was not refreshed: another process was writing the retained sessions, so this is the retained copy; a later read includes the newest entries.";
+
+/** The note on a read around an at that names a hidden entry (core's hiddenAt): after read.adjusted, before a cut note. */
+const hiddenNote = (at: number) => `Entry ${at} is not shown (a local command); the nearest shown entries follow.`;
+
+/**
+ * Shape session_read for serialization within maxBytes, the budget also given to core (infinite for whole without
+ * max_bytes). Core's budget counts shorter keys/timestamps; if this form is too large, remove whole units (an entry
+ * and the tool results after it, as core keeps them) farthest from read.centre first, the later one on a tie, and
+ * never the centre's: a unit before it sets from to the first entry kept, one after it sets next to its entry.
+ * read.centre is the at of an at read, or the first or last unit for a forward read or a tail. next appears whenever
+ * an entry follows the answer, also when the window ended before the session did. A truncated answer carries note
+ * (READ_CUT_NOTE, or WHOLE_CUT_NOTE for read.paged, a whole: true beside max_bytes; BEFORE_CUT_NOTE, AROUND_CUT_NOTE
+ * or TAIL_CUT_NOTE by the sides cut; plus DIALOGUE_HINT when read.toolCalls), after read.adjusted, the sentences on
+ * ignored, raised or moved arguments, which every answer carries when given, after NOT_REFRESHED_NOTE when core could
+ * not refresh the session (notRefreshed), and after hiddenNote when core gave hiddenAt; ITEM_CUT_NOTE comes when an item shown is cut: true, RETAINED_CUT_NOTE when a message shown is cut:
+ * "retained", and REDUCED_NOTE when one is reduced: true. The answer ends with library_read, the library documents
+ * among the files the items it holds name (documentsLine of read.paths, the files of result.items by position, and
+ * read.documents), whose sentence comes in note after those. Once only the centre's unit is left and the answer is
+ * still larger, the line's documents go from its end; the unit is not cut further, so an answer holding only the entry
+ * at names can stay larger than maxBytes. The loops are bounded by the unit count and NAMED_DOCUMENTS.
+ */
+function shapeRead(
+  result: SessionReadResult,
+  maxBytes: number,
+  read: {
+    centre: number | "first" | "last";
+    toolCalls: boolean;
+    paged: boolean;
+    adjusted: string | undefined;
+    paths: readonly (readonly string[])[];
+    documents: LibraryDocuments;
+  },
+): unknown {
+  const units: ShownItem[][] = [];
+  const pathsOf = new Map<ShownItem, readonly string[]>();
+  result.items.forEach((entry, position) => {
+    const item = shapeItem(entry);
+    pathsOf.set(item, read.paths[position] ?? []);
+    const unit = units.at(-1);
+    if (item.at === undefined && unit !== undefined) unit.push(item);
+    else units.push([item]);
+  });
+  const centre = read.centre;
+  const index = typeof centre === "number" ? units.findIndex(([entry]) => (entry?.at ?? -1) >= centre) : -1;
+  const middle = centre === "first" ? 0 : index === -1 ? units.length - 1 : index;
+  let first = 0;
+  let last = units.length - 1;
+  let { before, after } = result.leftOut;
+  let from = result.from;
+  let next = result.next;
+  /** Documents the library_read line lists; fewer once only the centre's unit is left and the answer is too large. */
+  let listed = NAMED_DOCUMENTS;
+  const build = () => {
+    const items = units.slice(first, last + 1).flat();
+    const onward = read.paged ? WHOLE_CUT_NOTE : READ_CUT_NOTE;
+    const cut =
+      centre === "last" ? TAIL_CUT_NOTE : before && after ? AROUND_CUT_NOTE : before ? BEFORE_CUT_NOTE : onward;
+    const library = documentsLine(items, pathsOf, read.documents, listed);
+    return {
+      session: result.session,
+      harness: result.harness,
+      cwd: result.cwd,
+      title: result.title,
+      entries: result.entries,
+      bytes: result.bytes,
+      from,
+      to: Math.min(result.to, lastAt(items) ?? result.to),
+      ...(result.subagent ? { subagent: true } : {}),
+      ...(result.parent === undefined ? {} : { parent: result.parent }),
+      ...(result.sourceGone ? { sourceGone: true } : {}),
+      ...(result.resultsUnavailable === undefined ? {} : { resultsUnavailable: result.resultsUnavailable }),
+      items,
+      ...(before || after ? { truncated: true } : {}),
+      ...noteField(
+        joinNotes(
+          read.adjusted,
+          result.notRefreshed ? NOT_REFRESHED_NOTE : null,
+          result.hiddenAt === undefined ? null : hiddenNote(result.hiddenAt),
+          before || after ? `${cut}${read.toolCalls ? DIALOGUE_HINT : ""}` : null,
+          items.some((item) => item.cut === true) ? ITEM_CUT_NOTE : null,
+          items.some((item) => item.cut === "retained" && (item.who === "user" || item.who === "assistant"))
+            ? RETAINED_CUT_NOTE
+            : null,
+          items.some((item) => item.reduced === true) ? REDUCED_NOTE : null,
+          library.note,
+        ),
+      ),
+      ...(next === null ? {} : { next }),
+      ...(library.line === undefined ? {} : { library_read: library.line }),
+    };
+  };
+  let shaped = build();
+  // Precompute serialized item bytes per unit so large windows trim in O(U) before exact envelope fitting.
+  const unitBytes = units.map((unit) => Math.max(0, Buffer.byteLength(JSON.stringify(unit)) - 2));
+  let itemsBytes = unitBytes.reduce((sum, n) => sum + n, 0) + Math.max(0, last - first);
+  const dropOne = () => {
+    if (middle - first > last - middle) {
+      itemsBytes -= (unitBytes[first] ?? 0) + (last > first ? 1 : 0);
+      first++;
+      before = true;
+      from = units[first]?.[0]?.at ?? from;
+    } else {
+      itemsBytes -= (unitBytes[last] ?? 0) + (last > first ? 1 : 0);
+      next = units[last]?.[0]?.at ?? next;
+      last--;
+      after = true;
+    }
+  };
+  let pretrimmed = false;
+  while (last > first && itemsBytes > maxBytes) {
+    dropOne();
+    pretrimmed = true;
+  }
+  if (pretrimmed) shaped = build();
+  while (last > first && Buffer.byteLength(JSON.stringify(shaped)) > maxBytes) {
+    dropOne();
+    shaped = build();
+  }
+  // Only the centre's unit is left: its documents go from the line's end, metadata that never takes an answer past
+  // max_bytes, at most NAMED_DOCUMENTS rounds. The unit itself is never cut further, which is what bounds an answer.
+  while (listed > 0 && Buffer.byteLength(JSON.stringify(shaped)) > maxBytes) {
+    listed = Math.max(0, Math.min(listed, shaped.library_read?.length ?? 0) - 1);
+    shaped = build();
+  }
+  return shaped;
+}
+
+/** Index of the last entry (not tool result), or null if absent. */
+function lastAt(items: readonly { at?: number }[]): number | null {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const at = items[i]?.at;
+    if (at !== undefined) return at;
+  }
+  return null;
+}

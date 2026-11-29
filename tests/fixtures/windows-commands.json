@@ -1,0 +1,145 @@
+[
+  {
+    "name": "plain words",
+    "program": "C:\\Users\\me\\AppData\\Roaming\\npm\\pi.cmd",
+    "args": [
+      "list",
+      "--json"
+    ],
+    "line": "\"C:\\Users\\me\\AppData\\Roaming\\npm\\pi.cmd\" \"list\" \"--json\""
+  },
+  {
+    "name": "no arguments",
+    "program": "C:\\Users\\me\\AppData\\Roaming\\npm\\pi.cmd",
+    "args": [],
+    "line": "\"C:\\Users\\me\\AppData\\Roaming\\npm\\pi.cmd\""
+  },
+  {
+    "name": "empty string",
+    "program": "C:\\Users\\me\\AppData\\Roaming\\npm\\pi.cmd",
+    "args": [
+      ""
+    ],
+    "line": "\"C:\\Users\\me\\AppData\\Roaming\\npm\\pi.cmd\" \"\""
+  },
+  {
+    "name": "spaces",
+    "program": "C:\\Users\\me\\AppData\\Roaming\\npm\\pi.cmd",
+    "args": [
+      "a b",
+      "C:\\Program Files (x86)\\x y"
+    ],
+    "line": "\"C:\\Users\\me\\AppData\\Roaming\\npm\\pi.cmd\" \"a b\" \"C:\\Program Files (x86)\\x y\""
+  },
+  {
+    "name": "shell metacharacters",
+    "program": "C:\\Users\\me\\AppData\\Roaming\\npm\\pi.cmd",
+    "args": [
+      "a&b",
+      "a|b",
+      "a<b>c",
+      "a^b",
+      "(x)",
+      "it's"
+    ],
+    "line": "\"C:\\Users\\me\\AppData\\Roaming\\npm\\pi.cmd\" \"a&b\" \"a|b\" \"a<b>c\" \"a^b\" \"(x)\" \"it's\""
+  },
+  {
+    "name": "bang is literal under /v:off",
+    "program": "C:\\Users\\me\\AppData\\Roaming\\npm\\pi.cmd",
+    "args": [
+      "!bang!"
+    ],
+    "line": "\"C:\\Users\\me\\AppData\\Roaming\\npm\\pi.cmd\" \"!bang!\""
+  },
+  {
+    "name": "trailing backslash is doubled",
+    "program": "C:\\Users\\me\\AppData\\Roaming\\npm\\pi.cmd",
+    "args": [
+      "trailing\\",
+      "two\\\\"
+    ],
+    "line": "\"C:\\Users\\me\\AppData\\Roaming\\npm\\pi.cmd\" \"trailing\\\\\" \"two\\\\\\\\\""
+  },
+  {
+    "name": "non-ASCII",
+    "program": "C:\\Users\\me\\AppData\\Roaming\\npm\\pi.cmd",
+    "args": [
+      "非ASCII 名前"
+    ],
+    "line": "\"C:\\Users\\me\\AppData\\Roaming\\npm\\pi.cmd\" \"非ASCII 名前\""
+  },
+  {
+    "name": "equals and semicolon",
+    "program": "C:\\Users\\me\\AppData\\Roaming\\npm\\pi.cmd",
+    "args": [
+      "--key=v;w"
+    ],
+    "line": "\"C:\\Users\\me\\AppData\\Roaming\\npm\\pi.cmd\" \"--key=v;w\""
+  },
+  {
+    "name": "refused: a percent sign",
+    "program": "C:\\Users\\me\\AppData\\Roaming\\npm\\pi.cmd",
+    "args": [
+      "a",
+      "%MADE_UP_VAR%"
+    ],
+    "refusedArgument": 2
+  },
+  {
+    "name": "refused: a double quote",
+    "program": "C:\\Users\\me\\AppData\\Roaming\\npm\\pi.cmd",
+    "args": [
+      "a\"b & echo injected"
+    ],
+    "refusedArgument": 1
+  },
+  {
+    "name": "refused: a newline",
+    "program": "C:\\Users\\me\\AppData\\Roaming\\npm\\pi.cmd",
+    "args": [
+      "x\ny"
+    ],
+    "refusedArgument": 1
+  },
+  {
+    "name": "refused: a carriage return",
+    "program": "C:\\Users\\me\\AppData\\Roaming\\npm\\pi.cmd",
+    "args": [
+      "x\ry"
+    ],
+    "refusedArgument": 1
+  },
+  {
+    "name": "refused: a control character",
+    "program": "C:\\Users\\me\\AppData\\Roaming\\npm\\pi.cmd",
+    "args": [
+      "x\u0001y"
+    ],
+    "refusedArgument": 1
+  },
+  {
+    "name": "refused: a tab",
+    "program": "C:\\Users\\me\\AppData\\Roaming\\npm\\pi.cmd",
+    "args": [
+      "x\ty"
+    ],
+    "refusedArgument": 1
+  },
+  {
+    "name": "refused: DEL",
+    "program": "C:\\Users\\me\\AppData\\Roaming\\npm\\pi.cmd",
+    "args": [
+      "xy"
+    ],
+    "refusedArgument": 1
+  },
+  {
+    "name": "refused: the program path holds a percent sign",
+    "program": "C:\\Users\\50%\\pi.cmd",
+    "args": [
+      "x"
+    ],
+    "refusedArgument": 0
+  }
+]

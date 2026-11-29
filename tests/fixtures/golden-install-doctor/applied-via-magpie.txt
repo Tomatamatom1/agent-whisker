@@ -1,0 +1,182 @@
+### install --dry-run
+exit 0
+stdout 4391 bytes
+ok      node               the login shell runs node 26.13.1 (<ROOT>/sys/node-26/bin/node)
+ok      frameworks         claude <ROOT>/sys/bin/claude, codex <ROOT>/sys/bin/codex, pi <ROOT>/sys/bin/pi, agy <ROOT>/sys/bin/agy, dsh <ROOT>/sys/bin/dsh, magpie <ROOT>/sys/bin/magpie, herdr <ROOT>/sys/bin/herdr, herdr-app <ROOT>/sys/bin/herdr-app
+ok      sessions           collects every program's sessions (AGENT_WHISKER_AGENTS is not set): claude: no directory at <HOME>/.claude/projects, codex: no directory at <HOME>/.codex/sessions, pi: no directory at <HOME>/.pi/agent/sessions, antigravity from <HOME>/.gemini, dsh: no directory at <HOME>/.dsh/sessions
+ok      wrapper            <HOME>/.local/bin/agent-whisker runs node 26.13.1 (<ROOT>/sys/node-26/bin/node); <HOME>/.local/bin/taskstate runs this checkout's taskstate
+ok      init               <HOME>/.agent-whisker: device <DEVICE>
+ok      herdr-pi           herdr's pi integration is current (v9)
+ok      pi-package         pi has the package <REPO>/packages/pi-extension
+ok      mcp-claude         Claude Code gets it through Magpie: magpie runs <HOME>/.local/bin/agent-whisker mcp for agent-whisker, kept to this computer, direct, for agy, antigravity, claude, codex, pi
+ok      mcp-codex          Codex gets it through Magpie: magpie runs <HOME>/.local/bin/agent-whisker mcp for agent-whisker, kept to this computer, direct, for agy, antigravity, claude, codex, pi
+ok      mcp-pi             pi gets it through Magpie: magpie runs <HOME>/.local/bin/agent-whisker mcp for agent-whisker, kept to this computer, direct, for agy, antigravity, claude, codex, pi
+ok      mcp-antigravity    Antigravity gets it through Magpie: magpie runs <HOME>/.local/bin/agent-whisker mcp for agent-whisker, kept to this computer, direct, for agy, antigravity, claude, codex, pi
+ok      mcp-dsh            DeepSeek Harness runs <HOME>/.local/bin/agent-whisker mcp as agent-whisker, from <HOME>/.dsh/cordis.patch.yml, for every profile
+ok      claude-plugin      Claude Code has the agent-whisker plugin from <REPO>/packages/claude-plugin, at user scope
+ok      codex-plugin       Codex has the agent-whisker plugin <PLUGIN_VERSION> from <REPO>/packages/claude-plugin
+ok      antigravity-plugin Antigravity has the agent-whisker plugin <PLUGIN_VERSION>, its files the same as <REPO>/packages/antigravity-plugin
+ok      dsh-plugin         DeepSeek Harness loads the agent-whisker plugin <REPO>/packages/dsh-plugin/index.js, running <HOME>/.local/bin/agent-whisker and <HOME>/.local/bin/taskstate, from <HOME>/.dsh/cordis.patch.yml, for every profile
+ok      dsh-skill          DeepSeek Harness has the task-state skill of this checkout in <HOME>/.dsh/skills/task-state; dsh's plugin gives the start line, the injected view, the writer named in each entry and the nudge; dsh's sandbox may still ask before a taskstate write
+ok      rules-claude       Claude Code gets no rule block: it shows the server's instructions in full, and the agent-whisker plugin gives it the start line
+ok      rules-codex        Codex gets the rule block's first, second, fourth and fifth lines from the agent-whisker plugin once you have trusted its hooks, and in place of the third the start line when the working directory has earlier sessions, so install writes no block
+ok      rules-pi           pi gets the rule block's first, second, fourth and fifth lines from the agent-whisker package, and in place of the third the start line when the working directory has earlier sessions, so install writes no block
+ok      rules-antigravity  Antigravity gets the rule block's first, second, fourth and fifth lines from the agent-whisker plugin's rule file, and in place of the third the start line when the working directory has earlier sessions, so install writes no block
+ok      rules-dsh          DeepSeek Harness gets the server's instructions in full and, from the agent-whisker plugin, the start line when the working directory has earlier sessions, so install writes no block
+ok      herdr-plugin       herdr has the agent-whisker plugin
+ok      herdr-mod          the agent-whisker mod in <HOME>/.config/herdr-app/mods/agent-whisker is current; the Herdr app's folder is <HOME>/.config/herdr-app (the default; HERDR_APP_HOME is unset or empty)
+ok      service            the LaunchAgent <HOME>/Library/LaunchAgents/dev.agent-whisker.service.plist is installed and loaded
+
+stderr 0 bytes
+
+### end
+### install --dry-run --json
+exit 0
+stdout 5198 bytes
+{"steps":[{"id":"node","status":"ok","detail":"the login shell runs node 26.13.1 (<ROOT>/sys/node-26/bin/node)","commands":[]},{"id":"frameworks","status":"ok","detail":"claude <ROOT>/sys/bin/claude, codex <ROOT>/sys/bin/codex, pi <ROOT>/sys/bin/pi, agy <ROOT>/sys/bin/agy, dsh <ROOT>/sys/bin/dsh, magpie <ROOT>/sys/bin/magpie, herdr <ROOT>/sys/bin/herdr, herdr-app <ROOT>/sys/bin/herdr-app","commands":[]},{"id":"sessions","status":"ok","detail":"collects every program's sessions (AGENT_WHISKER_AGENTS is not set): claude: no directory at <HOME>/.claude/projects, codex: no directory at <HOME>/.codex/sessions, pi: no directory at <HOME>/.pi/agent/sessions, antigravity from <HOME>/.gemini, dsh: no directory at <HOME>/.dsh/sessions","commands":[]},{"id":"wrapper","status":"ok","detail":"<HOME>/.local/bin/agent-whisker runs node 26.13.1 (<ROOT>/sys/node-26/bin/node); <HOME>/.local/bin/taskstate runs this checkout's taskstate","commands":[]},{"id":"init","status":"ok","detail":"<HOME>/.agent-whisker: device <DEVICE>","commands":[]},{"id":"herdr-pi","status":"ok","detail":"herdr's pi integration is current (v9)","commands":[]},{"id":"pi-package","status":"ok","detail":"pi has the package <REPO>/packages/pi-extension","commands":[]},{"id":"mcp-claude","status":"ok","detail":"Claude Code gets it through Magpie: magpie runs <HOME>/.local/bin/agent-whisker mcp for agent-whisker, kept to this computer, direct, for agy, antigravity, claude, codex, pi","commands":[]},{"id":"mcp-codex","status":"ok","detail":"Codex gets it through Magpie: magpie runs <HOME>/.local/bin/agent-whisker mcp for agent-whisker, kept to this computer, direct, for agy, antigravity, claude, codex, pi","commands":[]},{"id":"mcp-pi","status":"ok","detail":"pi gets it through Magpie: magpie runs <HOME>/.local/bin/agent-whisker mcp for agent-whisker, kept to this computer, direct, for agy, antigravity, claude, codex, pi","commands":[]},{"id":"mcp-antigravity","status":"ok","detail":"Antigravity gets it through Magpie: magpie runs <HOME>/.local/bin/agent-whisker mcp for agent-whisker, kept to this computer, direct, for agy, antigravity, claude, codex, pi","commands":[]},{"id":"mcp-dsh","status":"ok","detail":"DeepSeek Harness runs <HOME>/.local/bin/agent-whisker mcp as agent-whisker, from <HOME>/.dsh/cordis.patch.yml, for every profile","commands":[]},{"id":"claude-plugin","status":"ok","detail":"Claude Code has the agent-whisker plugin from <REPO>/packages/claude-plugin, at user scope","commands":[]},{"id":"codex-plugin","status":"ok","detail":"Codex has the agent-whisker plugin <PLUGIN_VERSION> from <REPO>/packages/claude-plugin","commands":[]},{"id":"antigravity-plugin","status":"ok","detail":"Antigravity has the agent-whisker plugin <PLUGIN_VERSION>, its files the same as <REPO>/packages/antigravity-plugin","commands":[]},{"id":"dsh-plugin","status":"ok","detail":"DeepSeek Harness loads the agent-whisker plugin <REPO>/packages/dsh-plugin/index.js, running <HOME>/.local/bin/agent-whisker and <HOME>/.local/bin/taskstate, from <HOME>/.dsh/cordis.patch.yml, for every profile","commands":[]},{"id":"dsh-skill","status":"ok","detail":"DeepSeek Harness has the task-state skill of this checkout in <HOME>/.dsh/skills/task-state; dsh's plugin gives the start line, the injected view, the writer named in each entry and the nudge; dsh's sandbox may still ask before a taskstate write","commands":[]},{"id":"rules-claude","status":"ok","detail":"Claude Code gets no rule block: it shows the server's instructions in full, and the agent-whisker plugin gives it the start line","commands":[]},{"id":"rules-codex","status":"ok","detail":"Codex gets the rule block's first, second, fourth and fifth lines from the agent-whisker plugin once you have trusted its hooks, and in place of the third the start line when the working directory has earlier sessions, so install writes no block","commands":[]},{"id":"rules-pi","status":"ok","detail":"pi gets the rule block's first, second, fourth and fifth lines from the agent-whisker package, and in place of the third the start line when the working directory has earlier sessions, so install writes no block","commands":[]},{"id":"rules-antigravity","status":"ok","detail":"Antigravity gets the rule block's first, second, fourth and fifth lines from the agent-whisker plugin's rule file, and in place of the third the start line when the working directory has earlier sessions, so install writes no block","commands":[]},{"id":"rules-dsh","status":"ok","detail":"DeepSeek Harness gets the server's instructions in full and, from the agent-whisker plugin, the start line when the working directory has earlier sessions, so install writes no block","commands":[]},{"id":"herdr-plugin","status":"ok","detail":"herdr has the agent-whisker plugin","commands":[]},{"id":"herdr-mod","status":"ok","detail":"the agent-whisker mod in <HOME>/.config/herdr-app/mods/agent-whisker is current; the Herdr app's folder is <HOME>/.config/herdr-app (the default; HERDR_APP_HOME is unset or empty)","commands":[]},{"id":"service","status":"ok","detail":"the LaunchAgent <HOME>/Library/LaunchAgents/dev.agent-whisker.service.plist is installed and loaded","commands":[]}]}
+
+stderr 0 bytes
+
+### end
+### doctor
+exit 0
+stdout 4914 bytes
+ok   frameworks         claude 2.1.332 (Claude Code) (<ROOT>/sys/bin/claude); codex codex-cli 0.172.0 (<ROOT>/sys/bin/codex); pi 7.1.2 (<ROOT>/sys/bin/pi); agy 1.5.18 (<ROOT>/sys/bin/agy); dsh 0.2.2-rc.5 (<ROOT>/sys/bin/dsh); magpie 0.2.17 (<ROOT>/sys/bin/magpie); herdr 3.4.5 (<ROOT>/sys/bin/herdr); herdr-app 0.1.16 (<ROOT>/sys/bin/herdr-app); hc 0.1.21 (<ROOT>/sys/bin/hc)
+ok   cli                this command runs on node 26.13.1 (<ROOT>/sys/node-26/bin/node)
+ok   wrapper            <HOME>/.local/bin/agent-whisker calls node 26.13.1 (<ROOT>/sys/node-26/bin/node); <HOME>/.local/bin/taskstate runs this checkout's taskstate
+ok   pi                 pi (<ROOT>/sys/bin/pi -> <ROOT>/sys/lib/pi/cli.js) runs on node 26.13.1 (<ROOT>/sys/node-26/bin/node)
+ok   mcp-claude         Claude Code gets it through Magpie: magpie runs <HOME>/.local/bin/agent-whisker mcp on node 26.13.1 (<ROOT>/sys/node-26/bin/node), direct, for agy, antigravity, claude, codex, pi
+ok   mcp-codex          Codex gets it through Magpie: magpie runs <HOME>/.local/bin/agent-whisker mcp on node 26.13.1 (<ROOT>/sys/node-26/bin/node), direct, for agy, antigravity, claude, codex, pi
+ok   mcp-pi             pi gets it through Magpie: magpie runs <HOME>/.local/bin/agent-whisker mcp on node 26.13.1 (<ROOT>/sys/node-26/bin/node), direct, for agy, antigravity, claude, codex, pi
+ok   mcp-antigravity    Antigravity gets it through Magpie: magpie runs <HOME>/.local/bin/agent-whisker mcp on node 26.13.1 (<ROOT>/sys/node-26/bin/node), direct, for agy, antigravity, claude, codex, pi
+ok   mcp-dsh            DeepSeek Harness runs <HOME>/.local/bin/agent-whisker mcp on node 26.13.1 (<ROOT>/sys/node-26/bin/node), from <HOME>/.dsh/cordis.patch.yml, for every profile
+ok   claude-plugin      Claude Code has the agent-whisker plugin from <REPO>/packages/claude-plugin, at user scope
+ok   codex-plugin       Codex has the agent-whisker plugin <PLUGIN_VERSION> from <REPO>/packages/claude-plugin, this checkout's version; Codex itself shows whether the hooks are trusted (/hooks), and asks again after each update of the plugin
+ok   pi-package         pi has the package <REPO>/packages/pi-extension
+ok   antigravity-plugin Antigravity has the agent-whisker plugin <PLUGIN_VERSION>, its files the same as <REPO>/packages/antigravity-plugin
+ok   dsh-plugin         DeepSeek Harness has the agent-whisker plugin row <REPO>/packages/dsh-plugin/index.js, running <HOME>/.local/bin/agent-whisker and <HOME>/.local/bin/taskstate in <HOME>/.dsh/cordis.patch.yml, for every profile; dsh 0.2.2-rc.5, a version the plugin was checked with; the session index has not been built yet, so no collected dsh session to compare the load record with; whether its texts reach dsh's model is not something doctor can tell
+ok   hook-node          the login shell runs node 26.13.1 (<ROOT>/sys/node-26/bin/node); the Claude Code plugin's task-state hooks need node 22 or later there
+ok   rules              Claude Code: none, the plugin gives the start line; Codex: none; it gets the rule block's first, second, fourth and fifth lines from the agent-whisker plugin once you have trusted its hooks, and in place of the third the start line when the working directory has earlier sessions; pi: none; it gets the rule block's first, second, fourth and fifth lines from the agent-whisker package, and in place of the third the start line when the working directory has earlier sessions; Antigravity: none; it gets the rule block's first, second, fourth and fifth lines from the agent-whisker plugin's rule file, and in place of the third the start line when the working directory has earlier sessions; DeepSeek Harness: none; it gets the server's instructions in full and, from the agent-whisker plugin, the start line when the working directory has earlier sessions; the task-state skill of this checkout in <HOME>/.dsh/skills/task-state
+ok   service            <HOME>/Library/LaunchAgents/dev.agent-whisker.service.plist runs <HOME>/.local/bin/agent-whisker service run on node 26.13.1 (<ROOT>/sys/node-26/bin/node); loaded; running
+ok   herdr-mod          the agent-whisker mod in <HOME>/.config/herdr-app/mods/agent-whisker is current; the Herdr app's folder is <HOME>/.config/herdr-app (the default; HERDR_APP_HOME is unset or empty)
+ok   ssh                /bin/zsh -c 'command -v agent-whisker': a non-login shell (as over SSH) finds agent-whisker at <HOME>/.local/bin/agent-whisker (the wrapper)
+ok   store              <HOME>/.agent-whisker: device <DEVICE>; no index yet (the first search builds it)
+ok   convert            pdftotext 26.03.0; qpdf 12.4.0; pandoc 3.10.2
+ok   sessions           claude <HOME>/.claude/projects not found; codex <HOME>/.codex/sessions not found; pi <HOME>/.pi/agent/sessions not found; antigravity <HOME>/.gemini found; dsh <HOME>/.dsh/sessions not found; the session index has not been built yet
+ok   rerank             not configured
+
+stderr 0 bytes
+
+### end
+### doctor --json
+exit 0
+stdout 5371 bytes
+{"checks":[{"id":"frameworks","status":"ok","detail":"claude 2.1.332 (Claude Code) (<ROOT>/sys/bin/claude); codex codex-cli 0.172.0 (<ROOT>/sys/bin/codex); pi 7.1.2 (<ROOT>/sys/bin/pi); agy 1.5.18 (<ROOT>/sys/bin/agy); dsh 0.2.2-rc.5 (<ROOT>/sys/bin/dsh); magpie 0.2.17 (<ROOT>/sys/bin/magpie); herdr 3.4.5 (<ROOT>/sys/bin/herdr); herdr-app 0.1.16 (<ROOT>/sys/bin/herdr-app); hc 0.1.21 (<ROOT>/sys/bin/hc)"},{"id":"cli","status":"ok","detail":"this command runs on node 26.13.1 (<ROOT>/sys/node-26/bin/node)"},{"id":"wrapper","status":"ok","detail":"<HOME>/.local/bin/agent-whisker calls node 26.13.1 (<ROOT>/sys/node-26/bin/node); <HOME>/.local/bin/taskstate runs this checkout's taskstate"},{"id":"pi","status":"ok","detail":"pi (<ROOT>/sys/bin/pi -> <ROOT>/sys/lib/pi/cli.js) runs on node 26.13.1 (<ROOT>/sys/node-26/bin/node)"},{"id":"mcp-claude","status":"ok","detail":"Claude Code gets it through Magpie: magpie runs <HOME>/.local/bin/agent-whisker mcp on node 26.13.1 (<ROOT>/sys/node-26/bin/node), direct, for agy, antigravity, claude, codex, pi"},{"id":"mcp-codex","status":"ok","detail":"Codex gets it through Magpie: magpie runs <HOME>/.local/bin/agent-whisker mcp on node 26.13.1 (<ROOT>/sys/node-26/bin/node), direct, for agy, antigravity, claude, codex, pi"},{"id":"mcp-pi","status":"ok","detail":"pi gets it through Magpie: magpie runs <HOME>/.local/bin/agent-whisker mcp on node 26.13.1 (<ROOT>/sys/node-26/bin/node), direct, for agy, antigravity, claude, codex, pi"},{"id":"mcp-antigravity","status":"ok","detail":"Antigravity gets it through Magpie: magpie runs <HOME>/.local/bin/agent-whisker mcp on node 26.13.1 (<ROOT>/sys/node-26/bin/node), direct, for agy, antigravity, claude, codex, pi"},{"id":"mcp-dsh","status":"ok","detail":"DeepSeek Harness runs <HOME>/.local/bin/agent-whisker mcp on node 26.13.1 (<ROOT>/sys/node-26/bin/node), from <HOME>/.dsh/cordis.patch.yml, for every profile"},{"id":"claude-plugin","status":"ok","detail":"Claude Code has the agent-whisker plugin from <REPO>/packages/claude-plugin, at user scope"},{"id":"codex-plugin","status":"ok","detail":"Codex has the agent-whisker plugin <PLUGIN_VERSION> from <REPO>/packages/claude-plugin, this checkout's version; Codex itself shows whether the hooks are trusted (/hooks), and asks again after each update of the plugin"},{"id":"pi-package","status":"ok","detail":"pi has the package <REPO>/packages/pi-extension"},{"id":"antigravity-plugin","status":"ok","detail":"Antigravity has the agent-whisker plugin <PLUGIN_VERSION>, its files the same as <REPO>/packages/antigravity-plugin"},{"id":"dsh-plugin","status":"ok","detail":"DeepSeek Harness has the agent-whisker plugin row <REPO>/packages/dsh-plugin/index.js, running <HOME>/.local/bin/agent-whisker and <HOME>/.local/bin/taskstate in <HOME>/.dsh/cordis.patch.yml, for every profile; dsh 0.2.2-rc.5, a version the plugin was checked with; the session index has not been built yet, so no collected dsh session to compare the load record with; whether its texts reach dsh's model is not something doctor can tell"},{"id":"hook-node","status":"ok","detail":"the login shell runs node 26.13.1 (<ROOT>/sys/node-26/bin/node); the Claude Code plugin's task-state hooks need node 22 or later there"},{"id":"rules","status":"ok","detail":"Claude Code: none, the plugin gives the start line; Codex: none; it gets the rule block's first, second, fourth and fifth lines from the agent-whisker plugin once you have trusted its hooks, and in place of the third the start line when the working directory has earlier sessions; pi: none; it gets the rule block's first, second, fourth and fifth lines from the agent-whisker package, and in place of the third the start line when the working directory has earlier sessions; Antigravity: none; it gets the rule block's first, second, fourth and fifth lines from the agent-whisker plugin's rule file, and in place of the third the start line when the working directory has earlier sessions; DeepSeek Harness: none; it gets the server's instructions in full and, from the agent-whisker plugin, the start line when the working directory has earlier sessions; the task-state skill of this checkout in <HOME>/.dsh/skills/task-state"},{"id":"service","status":"ok","detail":"<HOME>/Library/LaunchAgents/dev.agent-whisker.service.plist runs <HOME>/.local/bin/agent-whisker service run on node 26.13.1 (<ROOT>/sys/node-26/bin/node); loaded; running"},{"id":"herdr-mod","status":"ok","detail":"the agent-whisker mod in <HOME>/.config/herdr-app/mods/agent-whisker is current; the Herdr app's folder is <HOME>/.config/herdr-app (the default; HERDR_APP_HOME is unset or empty)"},{"id":"ssh","status":"ok","detail":"/bin/zsh -c 'command -v agent-whisker': a non-login shell (as over SSH) finds agent-whisker at <HOME>/.local/bin/agent-whisker (the wrapper)"},{"id":"store","status":"ok","detail":"<HOME>/.agent-whisker: device <DEVICE>; no index yet (the first search builds it)"},{"id":"convert","status":"ok","detail":"pdftotext 26.03.0; qpdf 12.4.0; pandoc 3.10.2"},{"id":"sessions","status":"ok","detail":"claude <HOME>/.claude/projects not found; codex <HOME>/.codex/sessions not found; pi <HOME>/.pi/agent/sessions not found; antigravity <HOME>/.gemini found; dsh <HOME>/.dsh/sessions not found; the session index has not been built yet"},{"id":"rerank","status":"ok","detail":"not configured"}]}
+
+stderr 0 bytes
+
+### end
+### install --remove all --dry-run
+exit 0
+stdout 2580 bytes
+pending service            would stop the service and delete <HOME>/Library/LaunchAgents/dev.agent-whisker.service.plist
+pending herdr-mod          would delete <HOME>/.config/herdr-app/mods/agent-whisker, the agent-whisker mod install wrote
+pending herdr-plugin       would run: herdr plugin unlink agent-whisker
+ok      rules-codex        no agent-whisker block in <HOME>/.codex
+ok      rules-pi           no agent-whisker block in <HOME>/.pi/agent
+ok      rules-antigravity  no agent-whisker block in <HOME>/.gemini/config/rules
+ok      rules-dsh          no agent-whisker block in <HOME>/.dsh
+pending claude-plugin      would run: claude plugin marketplace remove agent-whisker, which uninstalls its plugin too
+pending codex-plugin       would run: codex plugin remove agent-whisker@agent-whisker; codex plugin marketplace remove agent-whisker
+pending antigravity-plugin would run: agy plugin uninstall agent-whisker
+pending dsh-plugin         would remove the plugin row from <HOME>/.dsh/cordis.patch.yml, keeping the server's entry
+pending dsh-skill          would delete <HOME>/.dsh/skills/task-state, the task-state skill install wrote
+pending mcp-claude         Claude Code gets it through Magpie; would run: magpie library mcp rm agent-whisker; after any change magpie writes its whole library into every agent's configuration, not only this entry
+ok      mcp-codex          Codex gets it through Magpie, whose agent-whisker entry mcp-claude takes out
+ok      mcp-pi             pi gets it through Magpie, whose agent-whisker entry mcp-claude takes out
+ok      mcp-antigravity    Antigravity gets it through Magpie, whose agent-whisker entry mcp-claude takes out
+pending mcp-dsh            would delete <HOME>/.dsh/cordis.patch.yml, which install wrote, once dsh-plugin has taken its row out
+pending pi-package         would run: pi remove <REPO>/packages/pi-extension --no-approve
+ok      herdr-pi           Herdr's pi integration is Herdr's own and works without agent-whisker, so install does not remove it (herdr integration uninstall pi does)
+ok      init               install never removes the data directory <HOME>/.agent-whisker
+pending wrapper            would delete <HOME>/.local/bin/agent-whisker and <HOME>/.local/bin/taskstate
+
+Agent programs already running keep the server and hooks they loaded until they restart.
+The data directory <HOME>/.agent-whisker stays; to delete it too: rm -rf <HOME>/.agent-whisker
+A saved rerank key stays in the key store until it is removed there.
+agent-whisker itself runs from the checkout <REPO>, which can be deleted.
+
+stderr 0 bytes
+
+### end
+### install --remove all --dry-run --json
+exit 0
+stdout 3749 bytes
+{"steps":[{"id":"service","status":"pending","detail":"would stop the service and delete <HOME>/Library/LaunchAgents/dev.agent-whisker.service.plist","commands":[["agent-whisker","service","uninstall"]]},{"id":"herdr-mod","status":"pending","detail":"would delete <HOME>/.config/herdr-app/mods/agent-whisker, the agent-whisker mod install wrote","commands":[]},{"id":"herdr-plugin","status":"pending","detail":"would run: herdr plugin unlink agent-whisker","commands":[["herdr","plugin","unlink","agent-whisker"]]},{"id":"rules-codex","status":"ok","detail":"no agent-whisker block in <HOME>/.codex","commands":[]},{"id":"rules-pi","status":"ok","detail":"no agent-whisker block in <HOME>/.pi/agent","commands":[]},{"id":"rules-antigravity","status":"ok","detail":"no agent-whisker block in <HOME>/.gemini/config/rules","commands":[]},{"id":"rules-dsh","status":"ok","detail":"no agent-whisker block in <HOME>/.dsh","commands":[]},{"id":"claude-plugin","status":"pending","detail":"would run: claude plugin marketplace remove agent-whisker, which uninstalls its plugin too","commands":[["claude","plugin","marketplace","remove","agent-whisker"]]},{"id":"codex-plugin","status":"pending","detail":"would run: codex plugin remove agent-whisker@agent-whisker; codex plugin marketplace remove agent-whisker","commands":[["codex","plugin","remove","agent-whisker@agent-whisker"],["codex","plugin","marketplace","remove","agent-whisker"]]},{"id":"antigravity-plugin","status":"pending","detail":"would run: agy plugin uninstall agent-whisker","commands":[["agy","plugin","uninstall","agent-whisker"]]},{"id":"dsh-plugin","status":"pending","detail":"would remove the plugin row from <HOME>/.dsh/cordis.patch.yml, keeping the server's entry","commands":[]},{"id":"dsh-skill","status":"pending","detail":"would delete <HOME>/.dsh/skills/task-state, the task-state skill install wrote","commands":[]},{"id":"mcp-claude","status":"pending","detail":"Claude Code gets it through Magpie; would run: magpie library mcp rm agent-whisker; after any change magpie writes its whole library into every agent's configuration, not only this entry","commands":[["magpie","library","mcp","rm","agent-whisker"]]},{"id":"mcp-codex","status":"ok","detail":"Codex gets it through Magpie, whose agent-whisker entry mcp-claude takes out","commands":[]},{"id":"mcp-pi","status":"ok","detail":"pi gets it through Magpie, whose agent-whisker entry mcp-claude takes out","commands":[]},{"id":"mcp-antigravity","status":"ok","detail":"Antigravity gets it through Magpie, whose agent-whisker entry mcp-claude takes out","commands":[]},{"id":"mcp-dsh","status":"pending","detail":"would delete <HOME>/.dsh/cordis.patch.yml, which install wrote, once dsh-plugin has taken its row out","commands":[]},{"id":"pi-package","status":"pending","detail":"would run: pi remove <REPO>/packages/pi-extension --no-approve","commands":[["pi","remove","<REPO>/packages/pi-extension","--no-approve"]]},{"id":"herdr-pi","status":"ok","detail":"Herdr's pi integration is Herdr's own and works without agent-whisker, so install does not remove it (herdr integration uninstall pi does)","commands":[]},{"id":"init","status":"ok","detail":"install never removes the data directory <HOME>/.agent-whisker","commands":[]},{"id":"wrapper","status":"pending","detail":"would delete <HOME>/.local/bin/agent-whisker and <HOME>/.local/bin/taskstate","commands":[]}],"notes":["Agent programs already running keep the server and hooks they loaded until they restart.","The data directory <HOME>/.agent-whisker stays; to delete it too: rm -rf <HOME>/.agent-whisker","A saved rerank key stays in the key store until it is removed there.","agent-whisker itself runs from the checkout <REPO>, which can be deleted."]}
+
+stderr 0 bytes
+
+### end
+### install --remove all
+exit 0
+stdout 2597 bytes
+applied service            stopped the service and deleted <HOME>/Library/LaunchAgents/dev.agent-whisker.service.plist
+applied herdr-mod          deleted <HOME>/.config/herdr-app/mods/agent-whisker
+applied herdr-plugin       herdr no longer has the agent-whisker plugin
+ok      rules-codex        no agent-whisker block in <HOME>/.codex
+ok      rules-pi           no agent-whisker block in <HOME>/.pi/agent
+ok      rules-antigravity  no agent-whisker block in <HOME>/.gemini/config/rules
+ok      rules-dsh          no agent-whisker block in <HOME>/.dsh
+applied claude-plugin      Claude Code no longer has the agent-whisker plugin or its marketplace
+applied codex-plugin       Codex no longer has the agent-whisker plugin or its marketplace; if you added "~/.local/state/agent-whisker-task" to writable_roots in <HOME>/.codex/config.toml, take it out there
+applied antigravity-plugin Antigravity no longer has the agent-whisker plugin
+applied dsh-plugin         removed the plugin row from <HOME>/.dsh/cordis.patch.yml; dsh stops loading the plugin when it next starts: restart it
+applied dsh-skill          deleted <HOME>/.dsh/skills/task-state
+applied mcp-claude         Claude Code got it through Magpie: removed Magpie's agent-whisker entry, which served agy, antigravity, claude, codex, pi; after any change magpie writes its whole library into every agent's configuration, not only this entry; Claude Code has no agent-whisker server of its own
+ok      mcp-codex          Codex has no agent-whisker server; nothing to remove
+ok      mcp-pi             pi has no agent-whisker server; nothing to remove
+ok      mcp-antigravity    Antigravity has no agent-whisker server; nothing to remove
+applied mcp-dsh            deleted <HOME>/.dsh/cordis.patch.yml, which install wrote; dsh stops loading the server when it next starts
+applied pi-package         pi no longer has the package <REPO>/packages/pi-extension
+ok      herdr-pi           Herdr's pi integration is Herdr's own and works without agent-whisker, so install does not remove it (herdr integration uninstall pi does)
+ok      init               install never removes the data directory <HOME>/.agent-whisker
+applied wrapper            deleted <HOME>/.local/bin/agent-whisker and <HOME>/.local/bin/taskstate
+
+Agent programs already running keep the server and hooks they loaded until they restart.
+The data directory <HOME>/.agent-whisker stays; to delete it too: rm -rf <HOME>/.agent-whisker
+A saved rerank key stays in the key store until it is removed there.
+agent-whisker itself runs from the checkout <REPO>, which can be deleted.
+
+stderr 0 bytes
+
+### end
+### doctor
+exit 0
+stdout 3828 bytes
+ok   frameworks         claude 2.1.332 (Claude Code) (<ROOT>/sys/bin/claude); codex codex-cli 0.172.0 (<ROOT>/sys/bin/codex); pi 7.1.2 (<ROOT>/sys/bin/pi); agy 1.5.18 (<ROOT>/sys/bin/agy); dsh 0.2.2-rc.5 (<ROOT>/sys/bin/dsh); magpie 0.2.17 (<ROOT>/sys/bin/magpie); herdr 3.4.5 (<ROOT>/sys/bin/herdr); herdr-app 0.1.16 (<ROOT>/sys/bin/herdr-app); hc 0.1.21 (<ROOT>/sys/bin/hc)
+ok   cli                this command runs on node 26.13.1 (<ROOT>/sys/node-26/bin/node)
+warn wrapper            <HOME>/.local/bin/agent-whisker does not exist; write it with: agent-whisker install --apply wrapper; <HOME>/.local/bin/taskstate does not exist, so the units' hooks and the agents' shells find no taskstate; write it with: agent-whisker install --apply wrapper
+ok   pi                 pi (<ROOT>/sys/bin/pi -> <ROOT>/sys/lib/pi/cli.js) runs on node 26.13.1 (<ROOT>/sys/node-26/bin/node)
+warn mcp-claude         Claude Code has no agent-whisker server; register it with: agent-whisker install --apply mcp-claude
+warn mcp-codex          Codex has no agent-whisker server; register it with: agent-whisker install --apply mcp-codex
+warn mcp-pi             pi has no agent-whisker server; register it with: agent-whisker install --apply mcp-pi
+warn mcp-antigravity    Antigravity has no agent-whisker server; register it with: agent-whisker install --apply mcp-antigravity
+warn mcp-dsh            DeepSeek Harness has no agent-whisker entry in a file it reads; register it with: agent-whisker install --apply mcp-dsh
+warn claude-plugin      Claude Code does not have the agent-whisker plugin; install it with: agent-whisker install --apply claude-plugin
+warn codex-plugin       Codex does not have the agent-whisker plugin; install it with: agent-whisker install --apply codex-plugin
+warn pi-package         pi does not have the package <REPO>/packages/pi-extension; install it with: agent-whisker install --apply pi-package
+warn antigravity-plugin Antigravity does not have the agent-whisker plugin; install it with: agent-whisker install --apply antigravity-plugin
+warn dsh-plugin         DeepSeek Harness loads no agent-whisker plugin: <HOME>/.dsh/cordis.patch.yml does not exist; agent-whisker install --apply dsh-plugin
+ok   hook-node          the login shell runs node 26.13.1 (<ROOT>/sys/node-26/bin/node); the Claude Code plugin's task-state hooks need node 22 or later there
+warn rules              Claude Code: none; no agent-whisker plugin of this checkout gives the start line (agent-whisker install --apply claude-plugin); Codex: no agent-whisker server; pi: no agent-whisker server; Antigravity: no agent-whisker server; DeepSeek Harness: no agent-whisker server; no task-state skill (agent-whisker install --apply dsh-skill writes it to <HOME>/.dsh/skills/task-state)
+warn service            <HOME>/Library/LaunchAgents/dev.agent-whisker.service.plist is not installed; install it with: agent-whisker install --apply service
+warn herdr-mod          the agent-whisker mod is not installed at <HOME>/.config/herdr-app/mods/agent-whisker; install it with: agent-whisker install --apply herdr-mod; the Herdr app's folder is <HOME>/.config/herdr-app (the default; HERDR_APP_HOME is unset or empty)
+ok   ssh                /bin/zsh -c 'command -v agent-whisker': a non-login shell (as over SSH) finds agent-whisker at <HOME>/.local/bin/agent-whisker (the wrapper)
+ok   store              <HOME>/.agent-whisker: device <DEVICE>; no index yet (the first search builds it)
+ok   convert            pdftotext 26.03.0; qpdf 12.4.0; pandoc 3.10.2
+ok   sessions           claude <HOME>/.claude/projects not found; codex <HOME>/.codex/sessions not found; pi <HOME>/.pi/agent/sessions not found; antigravity <HOME>/.gemini found; dsh <HOME>/.dsh/sessions not found; the session index has not been built yet
+ok   rerank             not configured
+
+stderr 0 bytes
+
+### end

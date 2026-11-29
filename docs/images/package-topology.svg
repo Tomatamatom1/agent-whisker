@@ -1,0 +1,44 @@
+<svg xmlns='http://www.w3.org/2000/svg' width='860' height='468' viewBox='0 0 860 468' class='fig fig-f-muted' role='img' aria-label='agent-whisker nine-package workspace topology: coding agents and five zero-dependency host plugins invoke cli over the mcp, service, and core DAG'>
+<!-- scripts/figures.ts:package-topology, sha256 f02d64172f895f9b5c79700ea1e79086e0196d8ba77e609a4cb2064e292697f0 -->
+<style>.fig{font-family:'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;font-size:13px}.fig-title{font-size:13.5px;font-weight:600}.fig-small{font-size:11.5px}.fig-box{fill-opacity:0.08;stroke-width:1.4}.fig-frame{fill:none;stroke-width:1.4;stroke-dasharray:5 4}.fig-flow{fill:none;stroke-width:1.4}.fig-dash{stroke-dasharray:5 4}.fig-f-ink{fill:var(--fig-ink,#171b22)}.fig-s-ink{stroke:var(--fig-ink,#171b22)}.fig-f-muted{fill:var(--fig-muted,#5d6675)}.fig-s-muted{stroke:var(--fig-muted,#5d6675)}.fig-f-line{fill:var(--fig-line,#8a93a0)}.fig-s-line{stroke:var(--fig-line,#8a93a0)}@media (prefers-color-scheme:dark){.fig-f-ink{fill:var(--fig-ink,#e4e8ee)}.fig-s-ink{stroke:var(--fig-ink,#e4e8ee)}.fig-f-muted{fill:var(--fig-muted,#9ba5b3)}.fig-s-muted{stroke:var(--fig-muted,#9ba5b3)}.fig-f-line{fill:var(--fig-line,#8a93a0)}.fig-s-line{stroke:var(--fig-line,#8a93a0)}}</style>
+<rect x='16' y='16' width='532' height='106' rx='4' class='fig-box fig-f-line fig-s-line'/>
+<text x='32' y='41' class='fig-title fig-f-muted'>Coding agents and host plugins</text>
+<text x='32' y='65' class='fig-f-muted'>stdio MCP clients and 5 zero-dependency host packages:</text>
+<text x='32' y='87' class='fig-f-muted'>claude-plugin, pi-extension, antigravity-plugin, dsh-plugin, herdr-plugin</text>
+<text x='32' y='108' class='fig-small fig-f-muted'>loaded by the agent host; invoke agent-whisker and standalone taskstate</text>
+<rect x='568' y='16' width='276' height='106' rx='4' class='fig-box fig-f-line fig-s-line'/>
+<text x='584' y='41' class='fig-title fig-f-muted'>Service launcher</text>
+<text x='584' y='65' class='fig-f-muted'>macOS LaunchAgent</text>
+<text x='584' y='87' class='fig-f-muted'>or on-demand service ensure</text>
+<text x='584' y='108' class='fig-small fig-f-muted'>no workspace dependency</text>
+<rect x='16' y='162' width='828' height='266' rx='5.5' class='fig-frame fig-s-line'/>
+<text x='32' y='182' class='fig-small fig-f-muted'>Runtime package DAG (npm tarball)</text>
+<path d='M330 122 L330 185' class='fig-flow fig-dash fig-s-line'/><path d='M330 192 L326.20 184.00 L333.80 184.00 Z' class='fig-f-line'/>
+<text x='342' y='146' class='fig-small fig-f-muted'>mcp, hook, nudge, status, sessions wait</text>
+<path d='M706 122 L706 185' class='fig-flow fig-dash fig-s-line'/><path d='M706 192 L702.20 184.00 L709.80 184.00 Z' class='fig-f-line'/>
+<text x='718' y='146' class='fig-small fig-f-muted'>service run</text>
+<rect x='32' y='194' width='796' height='56' rx='4' class='fig-box fig-f-line fig-s-line'/>
+<text x='48' y='218' class='fig-title fig-f-muted'>cli</text>
+<text x='82' y='218' class='fig-f-muted'>the agent-whisker executable, installer, doctor, keystore (bundles yaml)</text>
+<text x='48' y='238' class='fig-small fig-f-muted'>depends on mcp, service, and core</text>
+<rect x='64' y='282' width='312' height='58' rx='4' class='fig-box fig-f-line fig-s-line'/>
+<text x='80' y='306' class='fig-title fig-f-muted'>mcp</text>
+<text x='122' y='306' class='fig-f-muted'>stdio protocol and roots</text>
+<text x='80' y='327' class='fig-small fig-f-muted'>7 + 1 read-only retrieval tools</text>
+<rect x='420' y='282' width='312' height='58' rx='4' class='fig-box fig-f-line fig-s-line'/>
+<text x='436' y='306' class='fig-title fig-f-muted'>service</text>
+<text x='498' y='306' class='fig-f-muted'>background indexing and sync</text>
+<text x='436' y='327' class='fig-small fig-f-muted'>coordination and LaunchAgent</text>
+<rect x='64' y='372' width='744' height='44' rx='4' class='fig-box fig-f-line fig-s-line'/>
+<text x='80' y='399' class='fig-title fig-f-muted'>core</text>
+<text x='126' y='399' class='fig-f-muted'>journal, SHA-256 blobs, reducers, scopes, node:sqlite FTS5, jieba-wasm, rerank, extract</text>
+<path d='M220 250 L220 273' class='fig-flow fig-s-line'/><path d='M220 280 L216.20 272.00 L223.80 272.00 Z' class='fig-f-line'/>
+<path d='M576 250 L576 273' class='fig-flow fig-s-line'/><path d='M576 280 L572.20 272.00 L579.80 272.00 Z' class='fig-f-line'/>
+<path d='M776 250 L776 363' class='fig-flow fig-s-line'/><path d='M776 370 L772.20 362.00 L779.80 362.00 Z' class='fig-f-line'/>
+<path d='M220 340 L220 363' class='fig-flow fig-s-line'/><path d='M220 370 L216.20 362.00 L223.80 362.00 Z' class='fig-f-line'/>
+<path d='M576 340 L576 363' class='fig-flow fig-s-line'/><path d='M576 370 L572.20 362.00 L579.80 362.00 Z' class='fig-f-line'/>
+<path d='M32 450 L69 450' class='fig-flow fig-s-line'/><path d='M76 450 L68.00 453.80 L68.00 446.20 Z' class='fig-f-line'/>
+<text x='88' y='454' class='fig-small fig-f-muted'>package.json dependency (tests/workspace.test.ts)</text>
+<path d='M446 450 L483 450' class='fig-flow fig-dash fig-s-line'/><path d='M490 450 L482.00 453.80 L482.00 446.20 Z' class='fig-f-line'/>
+<text x='502' y='454' class='fig-small fig-f-muted'>spawns the agent-whisker CLI as a subprocess</text>
+</svg>

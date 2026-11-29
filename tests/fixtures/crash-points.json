@@ -1,0 +1,18 @@
+[
+  { "op": "initStore", "name": "init.building" },
+  { "op": "initStore", "name": "init.filled" },
+  { "op": "initStore", "name": "init.renamed" },
+  { "op": "blobs.put", "name": "blob.tmp-written" },
+  { "op": "blobs.put", "name": "blob.tmp-synced" },
+  { "op": "blobs.put", "name": "blob.renamed" },
+  { "op": "blobs.put", "name": "blob.dir-synced" },
+  { "op": "append", "name": "append.inserted" },
+  { "op": "append", "name": "append.committed" },
+  { "op": "ingestFile", "name": "file.blobs-stored" },
+  { "op": "ingestFile", "name": "file.appended" },
+  { "op": "ingestFile", "name": "file.committed" },
+  { "op": "投影器", "name": "project.written" },
+  { "op": "投影器", "name": "project.committed" },
+  { "op": "removeDerived", "name": "derived.renamed" },
+  { "op": "removeDerived", "name": "derived.recreated" }
+]

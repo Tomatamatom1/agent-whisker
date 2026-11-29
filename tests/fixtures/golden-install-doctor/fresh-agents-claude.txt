@@ -1,0 +1,220 @@
+### install --dry-run
+exit 0
+stdout 5346 bytes
+ok      node               the login shell runs node 26.13.1 (<ROOT>/sys/node-26/bin/node)
+ok      frameworks         claude <ROOT>/sys/bin/claude, codex off for agent-whisker, pi off for agent-whisker, agy off for agent-whisker, dsh off for agent-whisker, magpie <ROOT>/sys/bin/magpie, herdr <ROOT>/sys/bin/herdr, herdr-app <ROOT>/sys/bin/herdr-app
+ok      sessions           AGENT_WHISKER_AGENTS=claude from this environment, once wrapper writes it (the launcher does not exist yet): collects claude: no directory at <HOME>/.claude/projects; leaves alone, without reading them: codex (no directory), pi (no directory), antigravity (no directory), dsh (no directory); to collect one, add its id to AGENT_WHISKER_AGENTS
+pending wrapper            <HOME>/.local/bin/agent-whisker does not exist; install writes it to run node 26.13.1 (<ROOT>/sys/node-26/bin/node); <HOME>/.local/bin/taskstate does not exist; install writes it to run this checkout's taskstate on the same node; to do it: agent-whisker install --apply wrapper
+pending init               the data directory <HOME>/.agent-whisker is not initialised; would run: agent-whisker init; to do it: agent-whisker install --apply init
+ok      herdr-pi           pi is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,pi agent-whisker install --apply all
+ok      pi-package         pi is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,pi agent-whisker install --apply all
+pending mcp-claude         Claude Code has no agent-whisker server; would run: claude mcp add --scope user agent-whisker -- <HOME>/.local/bin/agent-whisker mcp; to do it: agent-whisker install --apply mcp-claude
+ok      mcp-codex          Codex is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,codex agent-whisker install --apply all
+ok      mcp-pi             pi is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,pi agent-whisker install --apply all
+ok      mcp-antigravity    Antigravity is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,antigravity agent-whisker install --apply all
+ok      mcp-dsh            DeepSeek Harness is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,dsh agent-whisker install --apply all
+pending claude-plugin      Claude Code does not have the agent-whisker plugin; would run: claude plugin install agent-whisker --marketplace <REPO> --scope user; to do it: agent-whisker install --apply claude-plugin
+ok      codex-plugin       Codex is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,codex agent-whisker install --apply all
+ok      antigravity-plugin Antigravity is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,antigravity agent-whisker install --apply all
+ok      dsh-plugin         DeepSeek Harness is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,dsh agent-whisker install --apply all
+ok      dsh-skill          DeepSeek Harness is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,dsh agent-whisker install --apply all
+ok      rules-claude       Claude Code gets no rule block: it shows the server's instructions in full; the start line comes from this checkout's agent-whisker plugin, which the claude-plugin step did not find (agent-whisker install --apply claude-plugin)
+ok      rules-codex        Codex is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,codex agent-whisker install --apply all
+ok      rules-pi           pi is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,pi agent-whisker install --apply all
+ok      rules-antigravity  Antigravity is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,antigravity agent-whisker install --apply all
+ok      rules-dsh          DeepSeek Harness is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,dsh agent-whisker install --apply all
+pending herdr-plugin       herdr does not have the agent-whisker plugin; would run: herdr plugin link <REPO>/packages/herdr-plugin; to do it: agent-whisker install --apply herdr-plugin
+pending herdr-mod          the agent-whisker mod is not installed at <HOME>/.config/herdr-app/mods/agent-whisker; install checks the three files with herdr-app check in a temporary folder, then moves them into place in one rename; the Herdr app's folder is <HOME>/.config/herdr-app (the default; HERDR_APP_HOME is unset or empty); to do it: agent-whisker install --apply herdr-mod
+pending service            <HOME>/Library/LaunchAgents/dev.agent-whisker.service.plist does not exist; launchd has not loaded dev.agent-whisker.service; would run: agent-whisker service install; to do it: agent-whisker install --apply service
+
+stderr 0 bytes
+
+### end
+### install --dry-run --json
+exit 0
+stdout 6492 bytes
+{"steps":[{"id":"node","status":"ok","detail":"the login shell runs node 26.13.1 (<ROOT>/sys/node-26/bin/node)","commands":[]},{"id":"frameworks","status":"ok","detail":"claude <ROOT>/sys/bin/claude, codex off for agent-whisker, pi off for agent-whisker, agy off for agent-whisker, dsh off for agent-whisker, magpie <ROOT>/sys/bin/magpie, herdr <ROOT>/sys/bin/herdr, herdr-app <ROOT>/sys/bin/herdr-app","commands":[]},{"id":"sessions","status":"ok","detail":"AGENT_WHISKER_AGENTS=claude from this environment, once wrapper writes it (the launcher does not exist yet): collects claude: no directory at <HOME>/.claude/projects; leaves alone, without reading them: codex (no directory), pi (no directory), antigravity (no directory), dsh (no directory); to collect one, add its id to AGENT_WHISKER_AGENTS","commands":[]},{"id":"wrapper","status":"pending","detail":"<HOME>/.local/bin/agent-whisker does not exist; install writes it to run node 26.13.1 (<ROOT>/sys/node-26/bin/node); <HOME>/.local/bin/taskstate does not exist; install writes it to run this checkout's taskstate on the same node; to do it: agent-whisker install --apply wrapper","commands":[]},{"id":"init","status":"pending","detail":"the data directory <HOME>/.agent-whisker is not initialised; would run: agent-whisker init; to do it: agent-whisker install --apply init","commands":[["agent-whisker","init"]]},{"id":"herdr-pi","status":"ok","detail":"pi is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,pi agent-whisker install --apply all","commands":[]},{"id":"pi-package","status":"ok","detail":"pi is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,pi agent-whisker install --apply all","commands":[]},{"id":"mcp-claude","status":"pending","detail":"Claude Code has no agent-whisker server; would run: claude mcp add --scope user agent-whisker -- <HOME>/.local/bin/agent-whisker mcp; to do it: agent-whisker install --apply mcp-claude","commands":[["claude","mcp","add","--scope","user","agent-whisker","--","<HOME>/.local/bin/agent-whisker","mcp"]]},{"id":"mcp-codex","status":"ok","detail":"Codex is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,codex agent-whisker install --apply all","commands":[]},{"id":"mcp-pi","status":"ok","detail":"pi is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,pi agent-whisker install --apply all","commands":[]},{"id":"mcp-antigravity","status":"ok","detail":"Antigravity is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,antigravity agent-whisker install --apply all","commands":[]},{"id":"mcp-dsh","status":"ok","detail":"DeepSeek Harness is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,dsh agent-whisker install --apply all","commands":[]},{"id":"claude-plugin","status":"pending","detail":"Claude Code does not have the agent-whisker plugin; would run: claude plugin install agent-whisker --marketplace <REPO> --scope user; to do it: agent-whisker install --apply claude-plugin","commands":[["claude","plugin","install","agent-whisker","--marketplace","<REPO>","--scope","user"]]},{"id":"codex-plugin","status":"ok","detail":"Codex is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,codex agent-whisker install --apply all","commands":[]},{"id":"antigravity-plugin","status":"ok","detail":"Antigravity is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,antigravity agent-whisker install --apply all","commands":[]},{"id":"dsh-plugin","status":"ok","detail":"DeepSeek Harness is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,dsh agent-whisker install --apply all","commands":[]},{"id":"dsh-skill","status":"ok","detail":"DeepSeek Harness is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,dsh agent-whisker install --apply all","commands":[]},{"id":"rules-claude","status":"ok","detail":"Claude Code gets no rule block: it shows the server's instructions in full; the start line comes from this checkout's agent-whisker plugin, which the claude-plugin step did not find (agent-whisker install --apply claude-plugin)","commands":[]},{"id":"rules-codex","status":"ok","detail":"Codex is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,codex agent-whisker install --apply all","commands":[]},{"id":"rules-pi","status":"ok","detail":"pi is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,pi agent-whisker install --apply all","commands":[]},{"id":"rules-antigravity","status":"ok","detail":"Antigravity is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,antigravity agent-whisker install --apply all","commands":[]},{"id":"rules-dsh","status":"ok","detail":"DeepSeek Harness is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,dsh agent-whisker install --apply all","commands":[]},{"id":"herdr-plugin","status":"pending","detail":"herdr does not have the agent-whisker plugin; would run: herdr plugin link <REPO>/packages/herdr-plugin; to do it: agent-whisker install --apply herdr-plugin","commands":[["herdr","plugin","link","<REPO>/packages/herdr-plugin"]]},{"id":"herdr-mod","status":"pending","detail":"the agent-whisker mod is not installed at <HOME>/.config/herdr-app/mods/agent-whisker; install checks the three files with herdr-app check in a temporary folder, then moves them into place in one rename; the Herdr app's folder is <HOME>/.config/herdr-app (the default; HERDR_APP_HOME is unset or empty); to do it: agent-whisker install --apply herdr-mod","commands":[]},{"id":"service","status":"pending","detail":"<HOME>/Library/LaunchAgents/dev.agent-whisker.service.plist does not exist; launchd has not loaded dev.agent-whisker.service; would run: agent-whisker service install; to do it: agent-whisker install --apply service","commands":[["agent-whisker","service","install"]]}]}
+
+stderr 0 bytes
+
+### end
+### doctor
+exit 0
+stdout 3187 bytes
+ok   frameworks         claude 2.1.332 (Claude Code) (<ROOT>/sys/bin/claude); codex off for agent-whisker; pi off for agent-whisker; agy off for agent-whisker; dsh off for agent-whisker; magpie 0.2.17 (<ROOT>/sys/bin/magpie); herdr 3.4.5 (<ROOT>/sys/bin/herdr); herdr-app 0.1.16 (<ROOT>/sys/bin/herdr-app); hc 0.1.21 (<ROOT>/sys/bin/hc)
+ok   cli                this command runs on node 26.13.1 (<ROOT>/sys/node-26/bin/node)
+warn wrapper            <HOME>/.local/bin/agent-whisker does not exist; write it with: agent-whisker install --apply wrapper; <HOME>/.local/bin/taskstate does not exist, so the units' hooks and the agents' shells find no taskstate; write it with: agent-whisker install --apply wrapper
+ok   pi                 pi is off for agent-whisker (AGENT_WHISKER_AGENTS=claude)
+warn mcp-claude         Claude Code has no agent-whisker server; register it with: agent-whisker install --apply mcp-claude
+ok   mcp-codex          Codex is off for agent-whisker (AGENT_WHISKER_AGENTS=claude)
+ok   mcp-pi             pi is off for agent-whisker (AGENT_WHISKER_AGENTS=claude)
+ok   mcp-antigravity    Antigravity is off for agent-whisker (AGENT_WHISKER_AGENTS=claude)
+ok   mcp-dsh            DeepSeek Harness is off for agent-whisker (AGENT_WHISKER_AGENTS=claude)
+warn claude-plugin      Claude Code does not have the agent-whisker plugin; install it with: agent-whisker install --apply claude-plugin
+ok   codex-plugin       Codex is off for agent-whisker (AGENT_WHISKER_AGENTS=claude)
+ok   pi-package         pi is off for agent-whisker (AGENT_WHISKER_AGENTS=claude)
+ok   antigravity-plugin Antigravity is off for agent-whisker (AGENT_WHISKER_AGENTS=claude)
+ok   dsh-plugin         DeepSeek Harness is off for agent-whisker (AGENT_WHISKER_AGENTS=claude)
+ok   hook-node          the login shell runs node 26.13.1 (<ROOT>/sys/node-26/bin/node); the Claude Code plugin's task-state hooks need node 22 or later there
+ok   rules              Claude Code: none; no agent-whisker plugin of this checkout gives the start line (agent-whisker install --apply claude-plugin); Codex: off; pi: off; Antigravity: off; DeepSeek Harness: off
+warn service            <HOME>/Library/LaunchAgents/dev.agent-whisker.service.plist is not installed; install it with: agent-whisker install --apply service
+warn herdr-mod          the agent-whisker mod is not installed at <HOME>/.config/herdr-app/mods/agent-whisker; install it with: agent-whisker install --apply herdr-mod; the Herdr app's folder is <HOME>/.config/herdr-app (the default; HERDR_APP_HOME is unset or empty)
+warn ssh                /bin/zsh -c 'command -v agent-whisker': a non-interactive, non-login shell (as over SSH) does not find agent-whisker; call the wrapper by its absolute path: <HOME>/.local/bin/agent-whisker
+warn store              the data directory <HOME>/.agent-whisker is not initialised; run agent-whisker init (or agent-whisker install --apply init)
+ok   convert            pdftotext 26.03.0; qpdf 12.4.0; pandoc 3.10.2
+ok   sessions           claude <HOME>/.claude/projects not found; codex off; pi off; antigravity off; dsh off; there is no data directory, so no session index
+ok   rerank             not configured
+
+stderr 0 bytes
+
+### end
+### doctor --json
+exit 0
+stdout 3658 bytes
+{"checks":[{"id":"frameworks","status":"ok","detail":"claude 2.1.332 (Claude Code) (<ROOT>/sys/bin/claude); codex off for agent-whisker; pi off for agent-whisker; agy off for agent-whisker; dsh off for agent-whisker; magpie 0.2.17 (<ROOT>/sys/bin/magpie); herdr 3.4.5 (<ROOT>/sys/bin/herdr); herdr-app 0.1.16 (<ROOT>/sys/bin/herdr-app); hc 0.1.21 (<ROOT>/sys/bin/hc)"},{"id":"cli","status":"ok","detail":"this command runs on node 26.13.1 (<ROOT>/sys/node-26/bin/node)"},{"id":"wrapper","status":"warn","detail":"<HOME>/.local/bin/agent-whisker does not exist; write it with: agent-whisker install --apply wrapper; <HOME>/.local/bin/taskstate does not exist, so the units' hooks and the agents' shells find no taskstate; write it with: agent-whisker install --apply wrapper"},{"id":"pi","status":"ok","detail":"pi is off for agent-whisker (AGENT_WHISKER_AGENTS=claude)"},{"id":"mcp-claude","status":"warn","detail":"Claude Code has no agent-whisker server; register it with: agent-whisker install --apply mcp-claude"},{"id":"mcp-codex","status":"ok","detail":"Codex is off for agent-whisker (AGENT_WHISKER_AGENTS=claude)"},{"id":"mcp-pi","status":"ok","detail":"pi is off for agent-whisker (AGENT_WHISKER_AGENTS=claude)"},{"id":"mcp-antigravity","status":"ok","detail":"Antigravity is off for agent-whisker (AGENT_WHISKER_AGENTS=claude)"},{"id":"mcp-dsh","status":"ok","detail":"DeepSeek Harness is off for agent-whisker (AGENT_WHISKER_AGENTS=claude)"},{"id":"claude-plugin","status":"warn","detail":"Claude Code does not have the agent-whisker plugin; install it with: agent-whisker install --apply claude-plugin"},{"id":"codex-plugin","status":"ok","detail":"Codex is off for agent-whisker (AGENT_WHISKER_AGENTS=claude)"},{"id":"pi-package","status":"ok","detail":"pi is off for agent-whisker (AGENT_WHISKER_AGENTS=claude)"},{"id":"antigravity-plugin","status":"ok","detail":"Antigravity is off for agent-whisker (AGENT_WHISKER_AGENTS=claude)"},{"id":"dsh-plugin","status":"ok","detail":"DeepSeek Harness is off for agent-whisker (AGENT_WHISKER_AGENTS=claude)"},{"id":"hook-node","status":"ok","detail":"the login shell runs node 26.13.1 (<ROOT>/sys/node-26/bin/node); the Claude Code plugin's task-state hooks need node 22 or later there"},{"id":"rules","status":"ok","detail":"Claude Code: none; no agent-whisker plugin of this checkout gives the start line (agent-whisker install --apply claude-plugin); Codex: off; pi: off; Antigravity: off; DeepSeek Harness: off"},{"id":"service","status":"warn","detail":"<HOME>/Library/LaunchAgents/dev.agent-whisker.service.plist is not installed; install it with: agent-whisker install --apply service"},{"id":"herdr-mod","status":"warn","detail":"the agent-whisker mod is not installed at <HOME>/.config/herdr-app/mods/agent-whisker; install it with: agent-whisker install --apply herdr-mod; the Herdr app's folder is <HOME>/.config/herdr-app (the default; HERDR_APP_HOME is unset or empty)"},{"id":"ssh","status":"warn","detail":"/bin/zsh -c 'command -v agent-whisker': a non-interactive, non-login shell (as over SSH) does not find agent-whisker; call the wrapper by its absolute path: <HOME>/.local/bin/agent-whisker"},{"id":"store","status":"warn","detail":"the data directory <HOME>/.agent-whisker is not initialised; run agent-whisker init (or agent-whisker install --apply init)"},{"id":"convert","status":"ok","detail":"pdftotext 26.03.0; qpdf 12.4.0; pandoc 3.10.2"},{"id":"sessions","status":"ok","detail":"claude <HOME>/.claude/projects not found; codex off; pi off; antigravity off; dsh off; there is no data directory, so no session index"},{"id":"rerank","status":"ok","detail":"not configured"}]}
+
+stderr 0 bytes
+
+### end
+### install --remove all --dry-run
+exit 0
+stdout 2256 bytes
+ok      service            there is no LaunchAgent <HOME>/Library/LaunchAgents/dev.agent-whisker.service.plist, and launchd has not loaded the service; nothing to remove
+ok      herdr-mod          <HOME>/.config/herdr-app/mods/agent-whisker does not exist; nothing to remove
+ok      herdr-plugin       herdr does not have the agent-whisker plugin; nothing to remove
+ok      rules-codex        no agent-whisker block in <HOME>/.codex
+ok      rules-pi           no agent-whisker block in <HOME>/.pi/agent
+ok      rules-antigravity  no agent-whisker block in <HOME>/.gemini/config/rules
+ok      rules-dsh          no agent-whisker block in <HOME>/.dsh
+ok      claude-plugin      Claude Code does not have the agent-whisker plugin; nothing to remove
+ok      codex-plugin       Codex does not have the agent-whisker plugin; nothing to remove
+ok      antigravity-plugin Antigravity does not have the agent-whisker plugin; nothing to remove
+ok      dsh-plugin         no agent-whisker plugin row in a file dsh reads
+ok      dsh-skill          <HOME>/.dsh/skills/task-state does not exist; nothing to remove
+ok      mcp-claude         Claude Code has no agent-whisker server; nothing to remove
+ok      mcp-codex          Codex has no agent-whisker server; nothing to remove
+ok      mcp-pi             pi has no agent-whisker server; nothing to remove
+ok      mcp-antigravity    Antigravity has no agent-whisker server; nothing to remove
+ok      mcp-dsh            DeepSeek Harness has no agent-whisker entry in a file it reads; nothing to remove
+ok      pi-package         pi does not have the package <REPO>/packages/pi-extension; nothing to remove
+ok      herdr-pi           Herdr's pi integration is Herdr's own and works without agent-whisker, so install does not remove it (herdr integration uninstall pi does)
+ok      init               install never removes the data directory <HOME>/.agent-whisker
+ok      wrapper            neither <HOME>/.local/bin/agent-whisker nor <HOME>/.local/bin/taskstate exists; nothing to remove
+
+Agent programs already running keep the server and hooks they loaded until they restart.
+A saved rerank key stays in the key store until it is removed there.
+agent-whisker itself runs from the checkout <REPO>, which can be deleted.
+
+stderr 0 bytes
+
+### end
+### install --remove all --dry-run --json
+exit 0
+stdout 2956 bytes
+{"steps":[{"id":"service","status":"ok","detail":"there is no LaunchAgent <HOME>/Library/LaunchAgents/dev.agent-whisker.service.plist, and launchd has not loaded the service; nothing to remove","commands":[]},{"id":"herdr-mod","status":"ok","detail":"<HOME>/.config/herdr-app/mods/agent-whisker does not exist; nothing to remove","commands":[]},{"id":"herdr-plugin","status":"ok","detail":"herdr does not have the agent-whisker plugin; nothing to remove","commands":[]},{"id":"rules-codex","status":"ok","detail":"no agent-whisker block in <HOME>/.codex","commands":[]},{"id":"rules-pi","status":"ok","detail":"no agent-whisker block in <HOME>/.pi/agent","commands":[]},{"id":"rules-antigravity","status":"ok","detail":"no agent-whisker block in <HOME>/.gemini/config/rules","commands":[]},{"id":"rules-dsh","status":"ok","detail":"no agent-whisker block in <HOME>/.dsh","commands":[]},{"id":"claude-plugin","status":"ok","detail":"Claude Code does not have the agent-whisker plugin; nothing to remove","commands":[]},{"id":"codex-plugin","status":"ok","detail":"Codex does not have the agent-whisker plugin; nothing to remove","commands":[]},{"id":"antigravity-plugin","status":"ok","detail":"Antigravity does not have the agent-whisker plugin; nothing to remove","commands":[]},{"id":"dsh-plugin","status":"ok","detail":"no agent-whisker plugin row in a file dsh reads","commands":[]},{"id":"dsh-skill","status":"ok","detail":"<HOME>/.dsh/skills/task-state does not exist; nothing to remove","commands":[]},{"id":"mcp-claude","status":"ok","detail":"Claude Code has no agent-whisker server; nothing to remove","commands":[]},{"id":"mcp-codex","status":"ok","detail":"Codex has no agent-whisker server; nothing to remove","commands":[]},{"id":"mcp-pi","status":"ok","detail":"pi has no agent-whisker server; nothing to remove","commands":[]},{"id":"mcp-antigravity","status":"ok","detail":"Antigravity has no agent-whisker server; nothing to remove","commands":[]},{"id":"mcp-dsh","status":"ok","detail":"DeepSeek Harness has no agent-whisker entry in a file it reads; nothing to remove","commands":[]},{"id":"pi-package","status":"ok","detail":"pi does not have the package <REPO>/packages/pi-extension; nothing to remove","commands":[]},{"id":"herdr-pi","status":"ok","detail":"Herdr's pi integration is Herdr's own and works without agent-whisker, so install does not remove it (herdr integration uninstall pi does)","commands":[]},{"id":"init","status":"ok","detail":"install never removes the data directory <HOME>/.agent-whisker","commands":[]},{"id":"wrapper","status":"ok","detail":"neither <HOME>/.local/bin/agent-whisker nor <HOME>/.local/bin/taskstate exists; nothing to remove","commands":[]}],"notes":["Agent programs already running keep the server and hooks they loaded until they restart.","A saved rerank key stays in the key store until it is removed there.","agent-whisker itself runs from the checkout <REPO>, which can be deleted."]}
+
+stderr 0 bytes
+
+### end
+### install --apply all
+exit 0
+stdout 4444 bytes
+ok      node               the login shell runs node 26.13.1 (<ROOT>/sys/node-26/bin/node)
+ok      frameworks         claude <ROOT>/sys/bin/claude, codex off for agent-whisker, pi off for agent-whisker, agy off for agent-whisker, dsh off for agent-whisker, magpie <ROOT>/sys/bin/magpie, herdr <ROOT>/sys/bin/herdr, herdr-app <ROOT>/sys/bin/herdr-app
+ok      sessions           AGENT_WHISKER_AGENTS=claude from this environment, once wrapper writes it (the launcher does not exist yet): collects claude: no directory at <HOME>/.claude/projects; leaves alone, without reading them: codex (no directory), pi (no directory), antigravity (no directory), dsh (no directory); to collect one, add its id to AGENT_WHISKER_AGENTS
+applied wrapper            <HOME>/.local/bin/agent-whisker runs node 26.13.1 (<ROOT>/sys/node-26/bin/node); carries AGENT_WHISKER_AGENTS=claude; <HOME>/.local/bin/taskstate runs this checkout's taskstate
+applied init               <HOME>/.agent-whisker: device <DEVICE>
+ok      herdr-pi           pi is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,pi agent-whisker install --apply all
+ok      pi-package         pi is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,pi agent-whisker install --apply all
+applied mcp-claude         Claude Code runs <HOME>/.local/bin/agent-whisker mcp as agent-whisker, registered directly
+ok      mcp-codex          Codex is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,codex agent-whisker install --apply all
+ok      mcp-pi             pi is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,pi agent-whisker install --apply all
+ok      mcp-antigravity    Antigravity is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,antigravity agent-whisker install --apply all
+ok      mcp-dsh            DeepSeek Harness is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,dsh agent-whisker install --apply all
+applied claude-plugin      Claude Code has the agent-whisker plugin from <REPO>/packages/claude-plugin, at user scope
+ok      codex-plugin       Codex is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,codex agent-whisker install --apply all
+ok      antigravity-plugin Antigravity is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,antigravity agent-whisker install --apply all
+ok      dsh-plugin         DeepSeek Harness is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,dsh agent-whisker install --apply all
+ok      dsh-skill          DeepSeek Harness is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,dsh agent-whisker install --apply all
+ok      rules-claude       Claude Code gets no rule block: it shows the server's instructions in full, and the agent-whisker plugin gives it the start line
+ok      rules-codex        Codex is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,codex agent-whisker install --apply all
+ok      rules-pi           pi is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,pi agent-whisker install --apply all
+ok      rules-antigravity  Antigravity is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,antigravity agent-whisker install --apply all
+ok      rules-dsh          DeepSeek Harness is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,dsh agent-whisker install --apply all
+applied herdr-plugin       herdr has the agent-whisker plugin
+applied herdr-mod          the agent-whisker mod in <HOME>/.config/herdr-app/mods/agent-whisker is current; the Herdr app's folder is <HOME>/.config/herdr-app (the default; HERDR_APP_HOME is unset or empty)
+applied service            the LaunchAgent <HOME>/Library/LaunchAgents/dev.agent-whisker.service.plist is installed and loaded
+
+stderr 0 bytes
+
+### end
+### install --dry-run
+exit 0
+stdout 4389 bytes
+ok      node               the login shell runs node 26.13.1 (<ROOT>/sys/node-26/bin/node)
+ok      frameworks         claude <ROOT>/sys/bin/claude, codex off for agent-whisker, pi off for agent-whisker, agy off for agent-whisker, dsh off for agent-whisker, magpie <ROOT>/sys/bin/magpie, herdr <ROOT>/sys/bin/herdr, herdr-app <ROOT>/sys/bin/herdr-app
+ok      sessions           AGENT_WHISKER_AGENTS=claude (kept from the launcher): collects claude: no directory at <HOME>/.claude/projects; leaves alone, without reading them: codex (no directory), pi (no directory), antigravity (no directory), dsh (no directory); to collect one, add its id to AGENT_WHISKER_AGENTS
+ok      wrapper            <HOME>/.local/bin/agent-whisker runs node 26.13.1 (<ROOT>/sys/node-26/bin/node); carries AGENT_WHISKER_AGENTS=claude; <HOME>/.local/bin/taskstate runs this checkout's taskstate
+ok      init               <HOME>/.agent-whisker: device <DEVICE>
+ok      herdr-pi           pi is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,pi agent-whisker install --apply all
+ok      pi-package         pi is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,pi agent-whisker install --apply all
+ok      mcp-claude         Claude Code runs <HOME>/.local/bin/agent-whisker mcp as agent-whisker, registered directly
+ok      mcp-codex          Codex is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,codex agent-whisker install --apply all
+ok      mcp-pi             pi is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,pi agent-whisker install --apply all
+ok      mcp-antigravity    Antigravity is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,antigravity agent-whisker install --apply all
+ok      mcp-dsh            DeepSeek Harness is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,dsh agent-whisker install --apply all
+ok      claude-plugin      Claude Code has the agent-whisker plugin from <REPO>/packages/claude-plugin, at user scope
+ok      codex-plugin       Codex is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,codex agent-whisker install --apply all
+ok      antigravity-plugin Antigravity is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,antigravity agent-whisker install --apply all
+ok      dsh-plugin         DeepSeek Harness is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,dsh agent-whisker install --apply all
+ok      dsh-skill          DeepSeek Harness is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,dsh agent-whisker install --apply all
+ok      rules-claude       Claude Code gets no rule block: it shows the server's instructions in full, and the agent-whisker plugin gives it the start line
+ok      rules-codex        Codex is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,codex agent-whisker install --apply all
+ok      rules-pi           pi is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,pi agent-whisker install --apply all
+ok      rules-antigravity  Antigravity is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,antigravity agent-whisker install --apply all
+ok      rules-dsh          DeepSeek Harness is off for agent-whisker (AGENT_WHISKER_AGENTS=claude); nothing to do; to turn it on: AGENT_WHISKER_AGENTS=claude,dsh agent-whisker install --apply all
+ok      herdr-plugin       herdr has the agent-whisker plugin
+ok      herdr-mod          the agent-whisker mod in <HOME>/.config/herdr-app/mods/agent-whisker is current; the Herdr app's folder is <HOME>/.config/herdr-app (the default; HERDR_APP_HOME is unset or empty)
+ok      service            the LaunchAgent <HOME>/Library/LaunchAgents/dev.agent-whisker.service.plist is installed and loaded
+
+stderr 0 bytes
+
+### end
+### doctor
+exit 0
+stdout 2919 bytes
+ok   frameworks         claude 2.1.332 (Claude Code) (<ROOT>/sys/bin/claude); codex off for agent-whisker; pi off for agent-whisker; agy off for agent-whisker; dsh off for agent-whisker; magpie 0.2.17 (<ROOT>/sys/bin/magpie); herdr 3.4.5 (<ROOT>/sys/bin/herdr); herdr-app 0.1.16 (<ROOT>/sys/bin/herdr-app); hc 0.1.21 (<ROOT>/sys/bin/hc)
+ok   cli                this command runs on node 26.13.1 (<ROOT>/sys/node-26/bin/node)
+ok   wrapper            <HOME>/.local/bin/agent-whisker calls node 26.13.1 (<ROOT>/sys/node-26/bin/node); <HOME>/.local/bin/taskstate runs this checkout's taskstate
+ok   pi                 pi is off for agent-whisker (AGENT_WHISKER_AGENTS=claude)
+ok   mcp-claude         Claude Code runs <HOME>/.local/bin/agent-whisker mcp on node 26.13.1 (<ROOT>/sys/node-26/bin/node), registered directly
+ok   mcp-codex          Codex is off for agent-whisker (AGENT_WHISKER_AGENTS=claude)
+ok   mcp-pi             pi is off for agent-whisker (AGENT_WHISKER_AGENTS=claude)
+ok   mcp-antigravity    Antigravity is off for agent-whisker (AGENT_WHISKER_AGENTS=claude)
+ok   mcp-dsh            DeepSeek Harness is off for agent-whisker (AGENT_WHISKER_AGENTS=claude)
+ok   claude-plugin      Claude Code has the agent-whisker plugin from <REPO>/packages/claude-plugin, at user scope
+ok   codex-plugin       Codex is off for agent-whisker (AGENT_WHISKER_AGENTS=claude)
+ok   pi-package         pi is off for agent-whisker (AGENT_WHISKER_AGENTS=claude)
+ok   antigravity-plugin Antigravity is off for agent-whisker (AGENT_WHISKER_AGENTS=claude)
+ok   dsh-plugin         DeepSeek Harness is off for agent-whisker (AGENT_WHISKER_AGENTS=claude)
+ok   hook-node          the login shell runs node 26.13.1 (<ROOT>/sys/node-26/bin/node); the Claude Code plugin's task-state hooks need node 22 or later there
+ok   rules              Claude Code: none, the plugin gives the start line; Codex: off; pi: off; Antigravity: off; DeepSeek Harness: off
+warn service            <HOME>/Library/LaunchAgents/dev.agent-whisker.service.plist runs <HOME>/.local/bin/agent-whisker service run on node 26.13.1 (<ROOT>/sys/node-26/bin/node); loaded; not running
+ok   herdr-mod          the agent-whisker mod in <HOME>/.config/herdr-app/mods/agent-whisker is current; the Herdr app's folder is <HOME>/.config/herdr-app (the default; HERDR_APP_HOME is unset or empty)
+warn ssh                /bin/zsh -c 'command -v agent-whisker': a non-interactive, non-login shell (as over SSH) does not find agent-whisker; call the wrapper by its absolute path: <HOME>/.local/bin/agent-whisker
+ok   store              <HOME>/.agent-whisker: device <DEVICE>; no index yet (the first search builds it)
+ok   convert            pdftotext 26.03.0; qpdf 12.4.0; pandoc 3.10.2
+ok   sessions           claude <HOME>/.claude/projects not found; codex off; pi off; antigravity off; dsh off; the session index has not been built yet
+ok   rerank             not configured
+
+stderr 0 bytes
+
+### end
+### doctor --json
+exit 0
+stdout 3380 bytes
+{"checks":[{"id":"frameworks","status":"ok","detail":"claude 2.1.332 (Claude Code) (<ROOT>/sys/bin/claude); codex off for agent-whisker; pi off for agent-whisker; agy off for agent-whisker; dsh off for agent-whisker; magpie 0.2.17 (<ROOT>/sys/bin/magpie); herdr 3.4.5 (<ROOT>/sys/bin/herdr); herdr-app 0.1.16 (<ROOT>/sys/bin/herdr-app); hc 0.1.21 (<ROOT>/sys/bin/hc)"},{"id":"cli","status":"ok","detail":"this command runs on node 26.13.1 (<ROOT>/sys/node-26/bin/node)"},{"id":"wrapper","status":"ok","detail":"<HOME>/.local/bin/agent-whisker calls node 26.13.1 (<ROOT>/sys/node-26/bin/node); <HOME>/.local/bin/taskstate runs this checkout's taskstate"},{"id":"pi","status":"ok","detail":"pi is off for agent-whisker (AGENT_WHISKER_AGENTS=claude)"},{"id":"mcp-claude","status":"ok","detail":"Claude Code runs <HOME>/.local/bin/agent-whisker mcp on node 26.13.1 (<ROOT>/sys/node-26/bin/node), registered directly"},{"id":"mcp-codex","status":"ok","detail":"Codex is off for agent-whisker (AGENT_WHISKER_AGENTS=claude)"},{"id":"mcp-pi","status":"ok","detail":"pi is off for agent-whisker (AGENT_WHISKER_AGENTS=claude)"},{"id":"mcp-antigravity","status":"ok","detail":"Antigravity is off for agent-whisker (AGENT_WHISKER_AGENTS=claude)"},{"id":"mcp-dsh","status":"ok","detail":"DeepSeek Harness is off for agent-whisker (AGENT_WHISKER_AGENTS=claude)"},{"id":"claude-plugin","status":"ok","detail":"Claude Code has the agent-whisker plugin from <REPO>/packages/claude-plugin, at user scope"},{"id":"codex-plugin","status":"ok","detail":"Codex is off for agent-whisker (AGENT_WHISKER_AGENTS=claude)"},{"id":"pi-package","status":"ok","detail":"pi is off for agent-whisker (AGENT_WHISKER_AGENTS=claude)"},{"id":"antigravity-plugin","status":"ok","detail":"Antigravity is off for agent-whisker (AGENT_WHISKER_AGENTS=claude)"},{"id":"dsh-plugin","status":"ok","detail":"DeepSeek Harness is off for agent-whisker (AGENT_WHISKER_AGENTS=claude)"},{"id":"hook-node","status":"ok","detail":"the login shell runs node 26.13.1 (<ROOT>/sys/node-26/bin/node); the Claude Code plugin's task-state hooks need node 22 or later there"},{"id":"rules","status":"ok","detail":"Claude Code: none, the plugin gives the start line; Codex: off; pi: off; Antigravity: off; DeepSeek Harness: off"},{"id":"service","status":"warn","detail":"<HOME>/Library/LaunchAgents/dev.agent-whisker.service.plist runs <HOME>/.local/bin/agent-whisker service run on node 26.13.1 (<ROOT>/sys/node-26/bin/node); loaded; not running"},{"id":"herdr-mod","status":"ok","detail":"the agent-whisker mod in <HOME>/.config/herdr-app/mods/agent-whisker is current; the Herdr app's folder is <HOME>/.config/herdr-app (the default; HERDR_APP_HOME is unset or empty)"},{"id":"ssh","status":"warn","detail":"/bin/zsh -c 'command -v agent-whisker': a non-interactive, non-login shell (as over SSH) does not find agent-whisker; call the wrapper by its absolute path: <HOME>/.local/bin/agent-whisker"},{"id":"store","status":"ok","detail":"<HOME>/.agent-whisker: device <DEVICE>; no index yet (the first search builds it)"},{"id":"convert","status":"ok","detail":"pdftotext 26.03.0; qpdf 12.4.0; pandoc 3.10.2"},{"id":"sessions","status":"ok","detail":"claude <HOME>/.claude/projects not found; codex off; pi off; antigravity off; dsh off; the session index has not been built yet"},{"id":"rerank","status":"ok","detail":"not configured"}]}
+
+stderr 0 bytes
+
+### end

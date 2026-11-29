@@ -1,0 +1,10 @@
+# section	path	regex (first matching line is the anchor)	note
+# Paths: @pi/ is the installed pi package; any other path is relative to the repository root.
+# Render with `node scripts/code-map.ts`, verify with `node scripts/code-map.ts --check`. Notes must not contain a vertical bar.
+Session files	@pi/docs/session-format.md	^### SessionHeader	The header and version of a pi session file.
+Session files	@pi/dist/core/session-manager.js	_rewriteFile\(\) \{	Loading an old format rewrites the whole file, so a session file is not strictly append-only.
+Session files	@pi/dist/core/session-manager.js	createBranchedSession\(	A branch copies entries into a new file, so the same entry appears in two files.
+pi	@pi/docs/extensions.md	^### Lifecycle Overview	The order of a pi extension's events.
+pi	@pi/docs/packages.md	^# 	The pi package format, its install sources, and version pinning.
+pi	@pi/docs/mcp.md	mcpServers	pi's MCP configuration format.
+pi	@pi/dist/extensions/mcp/runtime.js	roots	pi reports the session's working directory to an MCP server as its only root.

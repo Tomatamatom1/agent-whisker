@@ -1,0 +1,8 @@
+{
+  "name": "agent-whisker",
+  "version": "0.17.0",
+  "description": "In Codex: what agent-whisker holds and a pointer to the sessions recorded in this directory at session start; the task state's view at the start, at a prompt and at a subagent's start; the writer named in shell calls that run taskstate; the service nudged when a turn, a subagent or the session ends",
+  "author": { "name": "agent-whisker" },
+  "license": "MIT",
+  "hooks": "./hooks/codex.json"
+}

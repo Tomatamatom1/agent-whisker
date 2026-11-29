@@ -1,0 +1,13 @@
+{
+  "name": "@agent-whisker/core",
+  "version": "0.1.0",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "jieba-wasm": "2.4.0"
+  }
+}

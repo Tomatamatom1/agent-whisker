@@ -1,0 +1,61 @@
+<svg xmlns='http://www.w3.org/2000/svg' width='860' height='430' viewBox='0 0 860 430' class='fig fig-f-muted' role='img' aria-label='agent-whisker runtime architecture: a coding agent queries the read-only MCP server and runs hooks against agent-whisker and standalone taskstate, writing append-only local stores'>
+<!-- scripts/figures.ts:how-it-works, sha256 f5a3f9731c832546c578db93d23d7e5fe2f66c8b44a1614105f38edbcb2ac115 -->
+<style>.fig{font-family:'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;font-size:13px}.fig-title{font-size:13.5px;font-weight:600}.fig-small{font-size:11.5px}.fig-box{fill-opacity:0.08;stroke-width:1.4}.fig-frame{fill:none;stroke-width:1.4;stroke-dasharray:5 4}.fig-flow{fill:none;stroke-width:1.4}.fig-dash{stroke-dasharray:5 4}.fig-f-ink{fill:var(--fig-ink,#171b22)}.fig-s-ink{stroke:var(--fig-ink,#171b22)}.fig-f-muted{fill:var(--fig-muted,#5d6675)}.fig-s-muted{stroke:var(--fig-muted,#5d6675)}.fig-f-line{fill:var(--fig-line,#8a93a0)}.fig-s-line{stroke:var(--fig-line,#8a93a0)}@media (prefers-color-scheme:dark){.fig-f-ink{fill:var(--fig-ink,#e4e8ee)}.fig-s-ink{stroke:var(--fig-ink,#e4e8ee)}.fig-f-muted{fill:var(--fig-muted,#9ba5b3)}.fig-s-muted{stroke:var(--fig-muted,#9ba5b3)}.fig-f-line{fill:var(--fig-line,#8a93a0)}.fig-s-line{stroke:var(--fig-line,#8a93a0)}}</style>
+<text x='22' y='30' class='fig-title fig-f-muted'>Coding agent</text>
+<rect x='12' y='40' width='214' height='196' rx='4' class='fig-box fig-f-line fig-s-line'/>
+<text x='26' y='66' class='fig-f-muted'>stdio MCP client</text>
+<text x='26' y='88' class='fig-f-muted'>queries passages, pages, turns</text>
+<text x='26' y='118' class='fig-f-muted'>session transcripts on disk</text>
+<text x='26' y='148' class='fig-f-muted'>host plugin, hooks, skills</text>
+<text x='26' y='170' class='fig-f-muted'>review and recall subagents</text>
+<text x='26' y='200' class='fig-f-muted'>no direct store access</text>
+<rect x='304' y='40' width='226' height='182' rx='4' class='fig-box fig-f-line fig-s-line'/>
+<text x='318' y='64' class='fig-title fig-f-muted'>agent-whisker</text>
+<text x='318' y='88' class='fig-f-muted'>cli, mcp, background service</text>
+<text x='318' y='110' class='fig-f-muted'>7 + 1 read-only MCP tools</text>
+<text x='318' y='132' class='fig-f-muted'>pdftotext, qpdf, pandoc</text>
+<text x='318' y='154' class='fig-f-muted'>node:sqlite FTS5, jieba-wasm</text>
+<text x='318' y='176' class='fig-f-muted'>no write tools on MCP</text>
+<text x='318' y='198' class='fig-f-muted'>256 MiB PDF / 64 MiB other</text>
+<rect x='304' y='258' width='226' height='62' rx='4' class='fig-box fig-f-line fig-s-line'/>
+<text x='318' y='282' class='fig-title fig-f-muted'>Optional HTTP endpoints</text>
+<text x='318' y='304' class='fig-f-muted'>rerank and 1-4 page extract</text>
+<rect x='304' y='342' width='226' height='74' rx='4' class='fig-box fig-f-line fig-s-line'/>
+<text x='318' y='365' class='fig-title fig-f-muted'>taskstate</text>
+<text x='392' y='365' class='fig-small fig-f-muted'>standalone CLI</text>
+<text x='318' y='387' class='fig-f-muted'>expectations, runs, claims,</text>
+<text x='318' y='404' class='fig-small fig-f-muted'>post-merge review conclusions</text>
+<rect x='596' y='12' width='252' height='308' rx='5.5' class='fig-frame fig-s-line'/>
+<text x='610' y='33' class='fig-title fig-f-muted'>~/.agent-whisker</text>
+<rect x='610' y='44' width='224' height='122' rx='4' class='fig-box fig-f-line fig-s-line'/>
+<text x='624' y='68' class='fig-title fig-f-muted'>truth/</text>
+<text x='674' y='68' class='fig-small fig-f-muted'>append-only</text>
+<text x='624' y='92' class='fig-f-muted'>journal.db (library, registry)</text>
+<text x='624' y='114' class='fig-f-muted'>blobs/ (SHA-256 text, outlines)</text>
+<text x='624' y='136' class='fig-f-muted'>sessions.db (redacted copies)</text>
+<rect x='610' y='206' width='224' height='100' rx='4' class='fig-box fig-f-line fig-s-line'/>
+<text x='624' y='230' class='fig-title fig-f-muted'>derived/</text>
+<text x='690' y='230' class='fig-small fig-f-muted'>rebuildable</text>
+<text x='624' y='254' class='fig-f-muted'>state.db (projected catalog)</text>
+<text x='624' y='276' class='fig-f-muted'>index.db, sessions.db (FTS5)</text>
+<rect x='610' y='342' width='224' height='74' rx='4' class='fig-box fig-f-line fig-s-line'/>
+<text x='624' y='365' class='fig-title fig-f-muted'>Task ledger (outside store)</text>
+<text x='624' y='387' class='fig-f-muted'>state.jsonl and observed run logs</text>
+<text x='624' y='404' class='fig-small fig-f-muted'>~/.local/state/agent-whisker-task</text>
+<path d='M226 86 L295 86' class='fig-flow fig-s-line'/><path d='M302 86 L294.00 89.80 L294.00 82.20 Z' class='fig-f-line'/>
+<text x='264' y='78' text-anchor='middle' class='fig-small fig-f-muted'>mcp (stdio)</text>
+<path d='M226 148 L295 148' class='fig-flow fig-s-line'/><path d='M302 148 L294.00 151.80 L294.00 144.20 Z' class='fig-f-line'/>
+<text x='264' y='140' text-anchor='middle' class='fig-small fig-f-muted'>sync, nudge</text>
+<path d='M119 236 L119 379 L295 379' class='fig-flow fig-dash fig-s-line'/><path d='M302 379 L294.00 382.80 L294.00 375.20 Z' class='fig-f-line'/>
+<text x='133' y='370' class='fig-small fig-f-muted'>hooks and CLI calls</text>
+<path d='M370 222 L370 249' class='fig-flow fig-dash fig-s-line'/><path d='M370 256 L366.20 248.00 L373.80 248.00 Z' class='fig-f-line'/>
+<text x='380' y='244' class='fig-small fig-f-muted'>HTTPS / loopback</text>
+<path d='M530 96 L601 96' class='fig-flow fig-s-line'/><path d='M608 96 L600.00 99.80 L600.00 92.20 Z' class='fig-f-line'/>
+<text x='569' y='88' text-anchor='middle' class='fig-small fig-f-muted'>append</text>
+<path d='M530 214 L601 214' class='fig-flow fig-s-line'/><path d='M608 214 L600.00 217.80 L600.00 210.20 Z' class='fig-f-line'/>
+<text x='569' y='206' text-anchor='middle' class='fig-small fig-f-muted'>FTS5</text>
+<path d='M722 166 L722 197' class='fig-flow fig-s-line'/><path d='M722 204 L718.20 196.00 L725.80 196.00 Z' class='fig-f-line'/>
+<text x='732' y='190' class='fig-small fig-f-muted'>project / repair</text>
+<path d='M530 379 L601 379' class='fig-flow fig-s-line'/><path d='M608 379 L600.00 382.80 L600.00 375.20 Z' class='fig-f-line'/>
+<text x='569' y='371' text-anchor='middle' class='fig-small fig-f-muted'>append</text>
+</svg>

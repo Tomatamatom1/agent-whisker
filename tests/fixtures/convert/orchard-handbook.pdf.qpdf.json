@@ -1,0 +1,162 @@
+{
+  "version": 2,
+  "parameters": {
+    "decodelevel": "generalized"
+  },
+  "outlines": [
+    {
+      "dest": [
+        "5 0 R",
+        "/XYZ",
+        0,
+        792,
+        0
+      ],
+      "destpageposfrom1": 1,
+      "kids": [],
+      "object": "11 0 R",
+      "open": true,
+      "title": "Cover"
+    },
+    {
+      "dest": [
+        "7 0 R",
+        "/XYZ",
+        0,
+        792,
+        0
+      ],
+      "destpageposfrom1": 2,
+      "kids": [
+        {
+          "dest": [
+            "7 0 R",
+            "/XYZ",
+            0,
+            792,
+            0
+          ],
+          "destpageposfrom1": 2,
+          "kids": [
+            {
+              "dest": [
+                "9 0 R",
+                "/XYZ",
+                0,
+                792,
+                0
+              ],
+              "destpageposfrom1": 3,
+              "kids": [
+                {
+                  "dest": [
+                    "9 0 R",
+                    "/XYZ",
+                    0,
+                    792,
+                    0
+                  ],
+                  "destpageposfrom1": 3,
+                  "kids": [
+                    {
+                      "dest": [
+                        "9 0 R",
+                        "/XYZ",
+                        0,
+                        792,
+                        0
+                      ],
+                      "destpageposfrom1": 3,
+                      "kids": [
+                        {
+                          "dest": [
+                            "9 0 R",
+                            "/XYZ",
+                            0,
+                            792,
+                            0
+                          ],
+                          "destpageposfrom1": 3,
+                          "kids": [
+                            {
+                              "dest": [
+                                "9 0 R",
+                                "/XYZ",
+                                0,
+                                792,
+                                0
+                              ],
+                              "destpageposfrom1": 3,
+                              "kids": [],
+                              "object": "21 0 R",
+                              "open": true,
+                              "title": "Level Seven"
+                            }
+                          ],
+                          "object": "20 0 R",
+                          "open": true,
+                          "title": "Level Six"
+                        }
+                      ],
+                      "object": "19 0 R",
+                      "open": true,
+                      "title": "Level Five"
+                    }
+                  ],
+                  "object": "18 0 R",
+                  "open": true,
+                  "title": "Level Four"
+                }
+              ],
+              "object": "17 0 R",
+              "open": true,
+              "title": "Level Three"
+            }
+          ],
+          "object": "16 0 R",
+          "open": true,
+          "title": "Part A"
+        }
+      ],
+      "object": "12 0 R",
+      "open": true,
+      "title": "CHAPTER   ONE"
+    },
+    {
+      "dest": [
+        "9 0 R",
+        "/XYZ",
+        0,
+        792,
+        0
+      ],
+      "destpageposfrom1": 3,
+      "kids": [],
+      "object": "13 0 R",
+      "open": true,
+      "title": "Chapter Two"
+    },
+    {
+      "dest": null,
+      "destpageposfrom1": null,
+      "kids": [],
+      "object": "14 0 R",
+      "open": true,
+      "title": "Project website"
+    },
+    {
+      "dest": [
+        "7 0 R",
+        "/XYZ",
+        0,
+        792,
+        0
+      ],
+      "destpageposfrom1": 2,
+      "kids": [],
+      "object": "15 0 R",
+      "open": true,
+      "title": "Appendix on apples"
+    }
+  ]
+}

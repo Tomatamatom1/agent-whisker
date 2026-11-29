@@ -1,0 +1,24 @@
+{
+  "agent-whisker": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "if command -v agent-whisker >/dev/null 2>&1; then agent-whisker hook antigravity 2>/dev/null; else printf '%s\\n' '{\"injectSteps\":[{\"systemMessage\":{\"systemMessage\":\"\",\"metadata\":{\"user_markdown\":\"agent-whisker: the agent-whisker command is not on the PATH Antigravity started with; the plugin gives no start line and no nudge until it is (agent-whisker install --apply wrapper writes it to ~/.local/bin)\"}}}]}'; fi; exit 0",
+        "timeout": 5
+      },
+      {
+        "type": "command",
+        "command": "command -v taskstate >/dev/null 2>&1 && taskstate hook session-start antigravity 2>/dev/null; exit 0",
+        "timeout": 5
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "command -v taskstate >/dev/null 2>&1 && taskstate hook prompt antigravity 2>/dev/null; exit 0",
+        "timeout": 5
+      }
+    ],
+    "Stop": [{ "type": "command", "command": "agent-whisker nudge >/dev/null 2>&1 & exit 0", "timeout": 5 }]
+  }
+}

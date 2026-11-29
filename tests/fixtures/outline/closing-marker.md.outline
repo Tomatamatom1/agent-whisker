@@ -1,0 +1,1 @@
+{"format":1,"bytes":62,"sections":[{"level":1,"title":"foo","start":0,"end":30},{"level":2,"title":"bar#","start":9,"end":30},{"level":3,"title":"baz","start":17,"end":30},{"level":1,"title":"a # b","start":30,"end":38},{"level":1,"title":"c \\#","start":38,"end":52},{"level":4,"title":"#","start":45,"end":52},{"level":1,"title":"x ##","start":52,"end":62}]}

@@ -1,0 +1,652 @@
+{
+  "stored": {
+    "outline/bom-in-title.md": {
+      "extractor": "markdown@1",
+      "version": "0f9ca9a534d1e762c5f8369be786fed57ec0a894e22dbe3e0405cd6b345a363f",
+      "sourceHash": "ce2704d5dba6ac7f13c2d69212b3f4de45bed3469f98d78cd8ea787d317bc4a1",
+      "textHash": "ce2704d5dba6ac7f13c2d69212b3f4de45bed3469f98d78cd8ea787d317bc4a1",
+      "outlineHash": "ad0e3ed48b5f65f8abff22953638f36401027f994ef1fbf8b0b72256606b5680",
+      "bytes": 7,
+      "title": "﻿x",
+      "docKind": "note",
+      "calls": []
+    },
+    "outline/bom.md": {
+      "extractor": "markdown@1",
+      "version": "aecb699ecaab2f913a2909023cbb46cdd7b16a8e850f5e0fe74dc69044c041a5",
+      "sourceHash": "a9e4fd73a27d869d7ab3f858319482b2323e2425dd0fa0d54f66e9f3e2c58885",
+      "textHash": "68989ce371c6c676d369468e0c778c023ac6ab83ccbbced31db9b93b3b44a70d",
+      "outlineHash": "37bff790ae7bcd716c8c359b8c7f4d66bce75129777db2f5a377999695e99695",
+      "bytes": 13,
+      "title": "Title",
+      "docKind": "note",
+      "calls": []
+    },
+    "outline/cjk-emoji.md": {
+      "extractor": "markdown@1",
+      "version": "27b2c7d8b3ac0c363f57f841d6746e97a558dada81ae7ba396b12010ad7d5ce1",
+      "sourceHash": "bc25ab1ae4457a41b95af321a248250ecba609e8f0c6d70bac1f8aed51f6b437",
+      "textHash": "bc25ab1ae4457a41b95af321a248250ecba609e8f0c6d70bac1f8aed51f6b437",
+      "outlineHash": "53c48fbcedc2191577da2c5c8150110206f8dad6fcc0c195012ff1ff0506f408",
+      "bytes": 44,
+      "title": "标题",
+      "docKind": "note",
+      "calls": []
+    },
+    "outline/closing-marker.md": {
+      "extractor": "markdown@1",
+      "version": "5c42fe96d79c5294b0d1c872178b5666d5238e5b53bc15d3a62795ac030e438e",
+      "sourceHash": "2d00f0c052772b448abbd1da948d03cf06ed35ced552bddb288eadb19e6faac8",
+      "textHash": "2d00f0c052772b448abbd1da948d03cf06ed35ced552bddb288eadb19e6faac8",
+      "outlineHash": "58eb77cd71fd13660c657626866b04acb9f2e2dd7e4e5ebcb801a11ee8e895e9",
+      "bytes": 62,
+      "title": "foo",
+      "docKind": "note",
+      "calls": []
+    },
+    "outline/crlf-cr.md": {
+      "extractor": "markdown@1",
+      "version": "6e0230b4a16e1eb4c7ea64b79504115a420db33031e3dbc0de04267f1be060e4",
+      "sourceHash": "d99eeb57da76b0eca514701aa8990edae13723550e3c66a3c4b0767c0858f6a3",
+      "textHash": "f200a35d1539fd961863e794257feb884b29143e05ae1cd5559df85c1b42c701",
+      "outlineHash": "6072a83803f6e7eede412974781c368d63c62a1293ba221c087bb3958b2eac16",
+      "bytes": 35,
+      "title": "One",
+      "docKind": "note",
+      "calls": []
+    },
+    "outline/double-bom.md": {
+      "extractor": "markdown@1",
+      "version": "643f811d1d3507212865259d492ce7f5ed3db113d0f642de587dcf5986374357",
+      "sourceHash": "6b9d586b77a68d66e50ded530557154e4fbd5739eb1152bc2053aa092d44f751",
+      "textHash": "7df0e48fd10246026e6ec73e475ec9ff9a497f58f44ad3b9d59047d4f0c032b2",
+      "outlineHash": "fb79855a743767a2a9980b45953f280b98fe77c8d23b007285d77d5a614e6429",
+      "bytes": 11,
+      "title": "double-bom.md",
+      "docKind": "note",
+      "calls": []
+    },
+    "outline/empty-heading.md": {
+      "extractor": "markdown@1",
+      "version": "0703cb719e89a49343228e33c0b983f6dd7e8028efb1368d939fc5c639ac7269",
+      "sourceHash": "810b2cd624d9f128df4e6cf3e02f7747c1bd3242f1ba3703992cc9063eb703e0",
+      "textHash": "810b2cd624d9f128df4e6cf3e02f7747c1bd3242f1ba3703992cc9063eb703e0",
+      "outlineHash": "078eaac3d76d48511795230b7c7ffca17e0dba1d9b2314430350f7e2aa6981a0",
+      "bytes": 35,
+      "title": "",
+      "docKind": "note",
+      "calls": []
+    },
+    "outline/empty.md": {
+      "extractor": "markdown@1",
+      "version": "d6d5c3cc602bcee291a6c0b8aa217530580318303991207c5cdb186e3cc7285f",
+      "sourceHash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "textHash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "outlineHash": "13dc9a9a1581c71e4fe39702eee0c88eb6739a816b99bc685332925db8d444a2",
+      "bytes": 0,
+      "title": "empty.md",
+      "docKind": "note",
+      "calls": []
+    },
+    "outline/empty.txt": {
+      "extractor": "text@1",
+      "version": "8423a30caa02017935921eb884729e06ba51a71e5689667ca75d60ab2dc300c4",
+      "sourceHash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "textHash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "outlineHash": "13dc9a9a1581c71e4fe39702eee0c88eb6739a816b99bc685332925db8d444a2",
+      "bytes": 0,
+      "title": "empty.txt",
+      "docKind": "note",
+      "calls": []
+    },
+    "outline/escapes.md": {
+      "extractor": "markdown@1",
+      "version": "64f7e41cf34bae838d34fe122f8aa7787ce382836041189a4090a4fd6e209746",
+      "sourceHash": "997f1da9a9321c8919c063b3017297560ad78b1e40ba3aa968add24fc3238a82",
+      "textHash": "997f1da9a9321c8919c063b3017297560ad78b1e40ba3aa968add24fc3238a82",
+      "outlineHash": "d67d52e1671fdef7bbdb8e3a29792137fe2feef4056e0f0768385ddd369709d3",
+      "bytes": 43,
+      "title": "say \"hi\" \\ there",
+      "docKind": "note",
+      "calls": []
+    },
+    "outline/fence-hash.md": {
+      "extractor": "markdown@1",
+      "version": "69f2dfb3347ec891ec7a8a6ec1b568748db70e3bed5a1b799687948f7c80fc9c",
+      "sourceHash": "a0537c99f1bbc7181a7ad7371563ac8b4977580d1695883c8a7bf19035c290ee",
+      "textHash": "a0537c99f1bbc7181a7ad7371563ac8b4977580d1695883c8a7bf19035c290ee",
+      "outlineHash": "6c36e2fb1aa7779b97d72385a60176b2e5812b24f00c45a2a2b44415ca60fe75",
+      "bytes": 40,
+      "title": "Real",
+      "docKind": "note",
+      "calls": []
+    },
+    "outline/fence-kinds.md": {
+      "extractor": "markdown@1",
+      "version": "34b73722f40f5f41e536d1903660178ab8b10130958b5840c00476f15621293e",
+      "sourceHash": "1646c398193bca5f400275d3f76b6e1e0732eea85f89fdcfe76c38d9190960da",
+      "textHash": "1646c398193bca5f400275d3f76b6e1e0732eea85f89fdcfe76c38d9190960da",
+      "outlineHash": "8a237a273fd088f3b533a575a4fd617d5afab2d400ffc2b8298bb1c3d7cdf317",
+      "bytes": 84,
+      "title": "T1",
+      "docKind": "note",
+      "calls": []
+    },
+    "outline/fence-longer-close.md": {
+      "extractor": "markdown@1",
+      "version": "6dcdcb6fd14f624e09dba91d72459540d436efe03d6162358e219227019845d9",
+      "sourceHash": "31e7905ff02b309d1d1af2b2263a75cdb54025193a1256c0791da35269e5dc75",
+      "textHash": "31e7905ff02b309d1d1af2b2263a75cdb54025193a1256c0791da35269e5dc75",
+      "outlineHash": "161bbc857a817f2bb3a10a77db26ec1efe03a90bcc7d5c16f0ad7a433ddb867c",
+      "bytes": 29,
+      "title": "yes",
+      "docKind": "note",
+      "calls": []
+    },
+    "outline/fence-unclosed.md": {
+      "extractor": "markdown@1",
+      "version": "51c61aa4d5842a4307b1f80633a4e571bd8f92def26ee232c2f896e023aec091",
+      "sourceHash": "f1785546efe33c4835b556cb467a64abb331e1969d6fc55d35a63c704d4124ca",
+      "textHash": "f1785546efe33c4835b556cb467a64abb331e1969d6fc55d35a63c704d4124ca",
+      "outlineHash": "7a1bbf9776644bd53883897c2d2a566411bb91955fecc3ec84987f605f79c5bc",
+      "bytes": 38,
+      "title": "Top",
+      "docKind": "note",
+      "calls": []
+    },
+    "outline/fence-unmatched-close.md": {
+      "extractor": "markdown@1",
+      "version": "682bf9d6a29ac98cdfe02d149951c135507390054620226000e6eec9121f5974",
+      "sourceHash": "425109e465bd7f24f7ad1c3f3f052b252801053b787096b4647d05c0c9d6a31d",
+      "textHash": "425109e465bd7f24f7ad1c3f3f052b252801053b787096b4647d05c0c9d6a31d",
+      "outlineHash": "d440ee60de2df8032765b547ca3685a86dc42b47a510709e7da607ca36f592de",
+      "bytes": 51,
+      "title": "shown",
+      "docKind": "note",
+      "calls": []
+    },
+    "outline/hash-counts.md": {
+      "extractor": "markdown@1",
+      "version": "ddaee6fc16dd199abebc747271b1b73ba8f7a01b146c8f56599112c7705a8fea",
+      "sourceHash": "9ba75b5298af8652912a02b92afc5bce4f6d34d6b24fecb2ddb4a55334fdb2f2",
+      "textHash": "9ba75b5298af8652912a02b92afc5bce4f6d34d6b24fecb2ddb4a55334fdb2f2",
+      "outlineHash": "e5c5a9973a145fbcda1d966affea23d9f3a289a510b71df248601240d5be4bd8",
+      "bytes": 55,
+      "title": "hash-counts.md",
+      "docKind": "note",
+      "calls": []
+    },
+    "outline/leading-space.md": {
+      "extractor": "markdown@1",
+      "version": "932c62e1a06d83a6aa4c2ed44e6f291e98bbaa178c21692f170543d466184659",
+      "sourceHash": "cf069f1575d68ae0008548eac243a7937ef7141d8f59a9ff0444166f2e91c0a3",
+      "textHash": "cf069f1575d68ae0008548eac243a7937ef7141d8f59a9ff0444166f2e91c0a3",
+      "outlineHash": "4a82ce50ff1428ef1e968bd55f23f396455d8715c9a80371cbaddf5400728afa",
+      "bytes": 58,
+      "title": "A",
+      "docKind": "note",
+      "calls": []
+    },
+    "outline/nested-levels.md": {
+      "extractor": "markdown@1",
+      "version": "893c6ae8e7d4e3af598e9206e97f82ceda9e131fc4f7c12c5c23d3cbf7a436eb",
+      "sourceHash": "319e1a20b6f98b23eee0ded3dc391ba539aca0013fe7209160207ed849a3bf63",
+      "textHash": "319e1a20b6f98b23eee0ded3dc391ba539aca0013fe7209160207ed849a3bf63",
+      "outlineHash": "628b8f1c61ff1b78c7075978fb57283da1c547bb4db9755fc73150a8f29707ad",
+      "bytes": 28,
+      "title": "A",
+      "docKind": "note",
+      "calls": []
+    },
+    "outline/no-final-newline.md": {
+      "extractor": "markdown@1",
+      "version": "195856a961a610ab5322bb532fb2f9d46058d4ae46a1118d62585fd2a7cb723f",
+      "sourceHash": "12b5bf2907adb4d40ef3625356db0d97f53ec58ba35a93642fa3b95beb0d7f90",
+      "textHash": "12b5bf2907adb4d40ef3625356db0d97f53ec58ba35a93642fa3b95beb0d7f90",
+      "outlineHash": "e23bf1fd6b03e23ec502e3e1a65f2f0d1dd0076cd5222bed7b93244c1c42ac35",
+      "bytes": 12,
+      "title": "Last",
+      "docKind": "note",
+      "calls": []
+    },
+    "outline/plain.txt": {
+      "extractor": "text@1",
+      "version": "5a85ee04e5efcb59af7d842a7dd6d3c68252163fea16e1bde52840b0feda2e67",
+      "sourceHash": "a64cd4c6d7eb91aad9a648d2dc5557890063da14d21bba6d2ae560d751417f66",
+      "textHash": "7f89e528648e103be54d983359177c80fa68f06b808a318e483ebc42d739db0f",
+      "outlineHash": "45d7ac4d62e80bbe8e43aa4b64df7330ff358085d359dda104aa304233a44e05",
+      "bytes": 29,
+      "title": "plain.txt",
+      "docKind": "note",
+      "calls": []
+    },
+    "outline/tabs.md": {
+      "extractor": "markdown@1",
+      "version": "a9b23cd75dce4073ce462d823f09848b844bb2ab2247080c2f30692cd3c02813",
+      "sourceHash": "9798f7e6f2e68d694af250cc4e8aeadaeefe624303b1cb69d4a8ec2ece016d5b",
+      "textHash": "9798f7e6f2e68d694af250cc4e8aeadaeefe624303b1cb69d4a8ec2ece016d5b",
+      "outlineHash": "c1dbcd1a8f4f7aab2f474a4f651c34abc94c1ed2a3bf002046559af56db5fa4e",
+      "bytes": 60,
+      "title": "title",
+      "docKind": "note",
+      "calls": []
+    },
+    "outline/upper-ext.MARKDOWN": {
+      "extractor": "markdown@1",
+      "version": "cd01bacd1c04fc1aeb42ed8f94905c58e92caf62c0aea2dbe7ee3d07fc2ef6c3",
+      "sourceHash": "e6f1c8413293d980c40bc4869394729130b3bb25b72b7cc1f0d7bf586a57b097",
+      "textHash": "e6f1c8413293d980c40bc4869394729130b3bb25b72b7cc1f0d7bf586a57b097",
+      "outlineHash": "03cfe42aea0f936c33556f12576f82dbf130d3fa441960e39c4ca39544bed9c8",
+      "bytes": 5,
+      "title": "Up",
+      "docKind": "note",
+      "calls": []
+    },
+    "convert/orchard-handbook.pdf": {
+      "extractor": "pdf-poppler@1",
+      "version": "0a8327cee36543b1e72a20c918074c8139530b8c34f69375928c471b7d22bfce",
+      "sourceHash": "83836b352e6ba665b0304214173369ae41a7070ce4cb4e6a45b34fea5f7fa0c8",
+      "textHash": "9bafb2190b57d96741842809c83841e8afa799134c5f9248d2182dbac0872a88",
+      "outlineHash": "706a6b4a2a747656c4ef3d97b7a9131484ca5d1f8666b9ae653d8877731d8b23",
+      "bytes": 357,
+      "title": "orchard-handbook",
+      "docKind": "note",
+      "calls": [
+        [
+          "pdftotext",
+          "-v",
+          120000
+        ],
+        [
+          "pdftotext",
+          "-enc",
+          "UTF-8",
+          "<path>",
+          "-",
+          120000
+        ],
+        [
+          "qpdf",
+          "--json",
+          "--json-key=outlines",
+          "<path>",
+          120000
+        ]
+      ]
+    },
+    "convert/river-survey.pdf": {
+      "extractor": "pdf-poppler@1",
+      "version": "ea95a9336e2e3d9c22456c95e7543d1efb6d967bfdb7d0be1bc7666434a27d1f",
+      "sourceHash": "561259d5c1f655c02bca57b81fbf557ad739c48d8dd3acaab59b81dad79442d8",
+      "textHash": "4aef2e37b0a9f1b3113364f8cc6081ad3262cc803e35b732704fe91a10a680f2",
+      "outlineHash": "79436ae460933ecf9543b4fcfadb13464d0c1fbebf542b5adcb214f5e3887727",
+      "bytes": 166,
+      "title": "river-survey",
+      "docKind": "note",
+      "calls": [
+        [
+          "pdftotext",
+          "-v",
+          120000
+        ],
+        [
+          "pdftotext",
+          "-enc",
+          "UTF-8",
+          "<path>",
+          "-",
+          120000
+        ],
+        [
+          "qpdf",
+          "--json",
+          "--json-key=outlines",
+          "<path>",
+          120000
+        ]
+      ]
+    },
+    "convert/garden-plan.docx": {
+      "extractor": "docx-pandoc@1",
+      "version": "48b3a034ba712c7cb558b233dee06207194c1f772452fc60fff3c166fdff71c4",
+      "sourceHash": "9d644b3187c9ee145554a1d8933b694cf6b32e8cfbe6325a55d88bfc087b2c87",
+      "textHash": "dee4f5b3a22ec4382c6620ac21a97d5eec4e2eb019b8e567ad8d2d1f3c3a3d8f",
+      "outlineHash": "b8f5ace5d37ddab2958808bb74982911d0a7cf2f49880c3d50b2e539ed17f36b",
+      "bytes": 169,
+      "title": "garden-plan",
+      "docKind": "note",
+      "calls": [
+        [
+          "pandoc",
+          "+RTS",
+          "-M1g",
+          "-RTS",
+          "--sandbox",
+          "-f",
+          "docx",
+          "-t",
+          "gfm",
+          "<path>",
+          120000
+        ]
+      ]
+    },
+    "variants/no-qpdf.pdf": {
+      "extractor": "pdf-poppler@1",
+      "version": "258118ba1aef4a454ee234b370b8b8ef1b7342105b41418ce648d0fd31f97503",
+      "sourceHash": "83836b352e6ba665b0304214173369ae41a7070ce4cb4e6a45b34fea5f7fa0c8",
+      "textHash": "9bafb2190b57d96741842809c83841e8afa799134c5f9248d2182dbac0872a88",
+      "outlineHash": "908d59a44a95d454791f43aee85859b34c07e482cda0c1dc44ecb3fb55568aa2",
+      "bytes": 357,
+      "title": "no-qpdf",
+      "docKind": "note",
+      "calls": [
+        [
+          "pdftotext",
+          "-v",
+          120000
+        ],
+        [
+          "pdftotext",
+          "-enc",
+          "UTF-8",
+          "<path>",
+          "-",
+          120000
+        ],
+        [
+          "qpdf",
+          "--json",
+          "--json-key=outlines",
+          "<path>",
+          120000
+        ]
+      ]
+    },
+    "variants/qpdf-warns.pdf": {
+      "extractor": "pdf-poppler@1",
+      "version": "0a8327cee36543b1e72a20c918074c8139530b8c34f69375928c471b7d22bfce",
+      "sourceHash": "83836b352e6ba665b0304214173369ae41a7070ce4cb4e6a45b34fea5f7fa0c8",
+      "textHash": "9bafb2190b57d96741842809c83841e8afa799134c5f9248d2182dbac0872a88",
+      "outlineHash": "706a6b4a2a747656c4ef3d97b7a9131484ca5d1f8666b9ae653d8877731d8b23",
+      "bytes": 357,
+      "title": "qpdf-warns",
+      "docKind": "note",
+      "calls": [
+        [
+          "pdftotext",
+          "-v",
+          120000
+        ],
+        [
+          "pdftotext",
+          "-enc",
+          "UTF-8",
+          "<path>",
+          "-",
+          120000
+        ],
+        [
+          "qpdf",
+          "--json",
+          "--json-key=outlines",
+          "<path>",
+          120000
+        ]
+      ]
+    },
+    "variants/titled.pdf": {
+      "extractor": "pdf-poppler@1",
+      "version": "0a8327cee36543b1e72a20c918074c8139530b8c34f69375928c471b7d22bfce",
+      "sourceHash": "83836b352e6ba665b0304214173369ae41a7070ce4cb4e6a45b34fea5f7fa0c8",
+      "textHash": "9bafb2190b57d96741842809c83841e8afa799134c5f9248d2182dbac0872a88",
+      "outlineHash": "706a6b4a2a747656c4ef3d97b7a9131484ca5d1f8666b9ae653d8877731d8b23",
+      "bytes": 357,
+      "title": "The Orchard Handbook",
+      "docKind": "note",
+      "calls": [
+        [
+          "pdftotext",
+          "-v",
+          120000
+        ],
+        [
+          "pdftotext",
+          "-enc",
+          "UTF-8",
+          "<path>",
+          "-",
+          120000
+        ],
+        [
+          "qpdf",
+          "--json",
+          "--json-key=outlines",
+          "<path>",
+          120000
+        ]
+      ]
+    },
+    "variants/UPPER.PDF": {
+      "extractor": "pdf-poppler@1",
+      "version": "0a8327cee36543b1e72a20c918074c8139530b8c34f69375928c471b7d22bfce",
+      "sourceHash": "83836b352e6ba665b0304214173369ae41a7070ce4cb4e6a45b34fea5f7fa0c8",
+      "textHash": "9bafb2190b57d96741842809c83841e8afa799134c5f9248d2182dbac0872a88",
+      "outlineHash": "706a6b4a2a747656c4ef3d97b7a9131484ca5d1f8666b9ae653d8877731d8b23",
+      "bytes": 357,
+      "title": "UPPER",
+      "docKind": "note",
+      "calls": [
+        [
+          "pdftotext",
+          "-v",
+          120000
+        ],
+        [
+          "pdftotext",
+          "-enc",
+          "UTF-8",
+          "<path>",
+          "-",
+          120000
+        ],
+        [
+          "qpdf",
+          "--json",
+          "--json-key=outlines",
+          "<path>",
+          120000
+        ]
+      ]
+    },
+    "variants/Mixed.DocX": {
+      "extractor": "docx-pandoc@1",
+      "version": "48b3a034ba712c7cb558b233dee06207194c1f772452fc60fff3c166fdff71c4",
+      "sourceHash": "9d644b3187c9ee145554a1d8933b694cf6b32e8cfbe6325a55d88bfc087b2c87",
+      "textHash": "dee4f5b3a22ec4382c6620ac21a97d5eec4e2eb019b8e567ad8d2d1f3c3a3d8f",
+      "outlineHash": "b8f5ace5d37ddab2958808bb74982911d0a7cf2f49880c3d50b2e539ed17f36b",
+      "bytes": 169,
+      "title": "Mixed",
+      "docKind": "note",
+      "calls": [
+        [
+          "pandoc",
+          "+RTS",
+          "-M1g",
+          "-RTS",
+          "--sandbox",
+          "-f",
+          "docx",
+          "-t",
+          "gfm",
+          "<path>",
+          120000
+        ]
+      ]
+    },
+    "variants/nested.md.txt": {
+      "extractor": "text@1",
+      "version": "27a82c9dbafaa2808371b837f6379852da72f6a0ededde17b25253da393816e4",
+      "sourceHash": "319e1a20b6f98b23eee0ded3dc391ba539aca0013fe7209160207ed849a3bf63",
+      "textHash": "319e1a20b6f98b23eee0ded3dc391ba539aca0013fe7209160207ed849a3bf63",
+      "outlineHash": "6c9575a84d00ed9cc30144e006eeb7b145d6d416234ec1aad275d206e9dbbbc6",
+      "bytes": 28,
+      "title": "nested.md.txt",
+      "docKind": "note",
+      "calls": []
+    },
+    "variants/untitled.md": {
+      "extractor": "markdown@1",
+      "version": "893c6ae8e7d4e3af598e9206e97f82ceda9e131fc4f7c12c5c23d3cbf7a436eb",
+      "sourceHash": "319e1a20b6f98b23eee0ded3dc391ba539aca0013fe7209160207ed849a3bf63",
+      "textHash": "319e1a20b6f98b23eee0ded3dc391ba539aca0013fe7209160207ed849a3bf63",
+      "outlineHash": "628b8f1c61ff1b78c7075978fb57283da1c547bb4db9755fc73150a8f29707ad",
+      "bytes": 28,
+      "title": "",
+      "docKind": "note",
+      "calls": []
+    }
+  },
+  "refused": {
+    "unknown extension, file absent": {
+      "code": "UnsupportedFormat",
+      "message": "only .md, .markdown, .txt, .pdf and .docx files can be ingested",
+      "details": {
+        "extension": ".doc"
+      }
+    },
+    "no extension": {
+      "code": "UnsupportedFormat",
+      "message": "only .md, .markdown, .txt, .pdf and .docx files can be ingested",
+      "details": {
+        "extension": ""
+      }
+    },
+    "expectation file": {
+      "code": "UnsupportedFormat",
+      "message": "only .md, .markdown, .txt, .pdf and .docx files can be ingested",
+      "details": {
+        "extension": ".outline"
+      }
+    },
+    "dotfile": {
+      "code": "UnsupportedFormat",
+      "message": "only .md, .markdown, .txt, .pdf and .docx files can be ingested",
+      "details": {
+        "extension": ""
+      }
+    },
+    "Kelvin sign in the extension": {
+      "code": "UnsupportedFormat",
+      "message": "only .md, .markdown, .txt, .pdf and .docx files can be ingested",
+      "details": {
+        "extension": ".marKdown"
+      }
+    },
+    "directory": {
+      "code": "InvalidEvent",
+      "message": "path must name a regular file"
+    },
+    "text over 64 MiB": {
+      "code": "InvalidEvent",
+      "message": "the file is larger than 67108864 bytes",
+      "details": {
+        "bytes": 67108865
+      }
+    },
+    "PDF over 512 MiB, no host": {
+      "code": "InvalidEvent",
+      "message": "the file is larger than 536870912 bytes",
+      "details": {
+        "bytes": 536870913
+      }
+    },
+    "PDF absent, no host": {
+      "code": "ENOENT"
+    },
+    "Markdown not UTF-8": {
+      "code": "NotUtf8",
+      "message": "the file is not valid UTF-8"
+    },
+    "text not UTF-8": {
+      "code": "NotUtf8",
+      "message": "the file is not valid UTF-8"
+    },
+    "Markdown with too many headings": {
+      "code": "UnsupportedFormat",
+      "message": "markdown@1 does not take a file with more than 100000 sections",
+      "details": {
+        "maxSections": 100000
+      }
+    },
+    "docx with too many headings": {
+      "code": "UnsupportedFormat",
+      "message": "markdown@1 does not take a file with more than 100000 sections",
+      "details": {
+        "maxSections": 100000
+      }
+    },
+    "PDF without a text layer": {
+      "code": "NoTextLayer",
+      "message": "the PDF has no text layer (it is probably a scan); it needs OCR before it can be ingested"
+    },
+    "PDF, no host": {
+      "code": "NotAvailable",
+      "message": "this caller cannot run external programs, so it cannot ingest pdf-poppler@1 files",
+      "details": {
+        "extractor": "pdf-poppler@1"
+      }
+    },
+    "docx, no host": {
+      "code": "NotAvailable",
+      "message": "this caller cannot run external programs, so it cannot ingest docx-pandoc@1 files",
+      "details": {
+        "extractor": "docx-pandoc@1"
+      }
+    },
+    "pdftotext absent": {
+      "code": "NotAvailable",
+      "message": "pdftotext is not installed (or could not be started), so .pdf files cannot be ingested; install it and ingest again",
+      "details": {
+        "program": "pdftotext"
+      }
+    },
+    "pdftotext times out": {
+      "code": "ConvertFailed",
+      "message": "pdftotext did not finish within 120 seconds (or was killed by a signal) and was stopped",
+      "details": {
+        "program": "pdftotext"
+      }
+    },
+    "pdftotext writes too much": {
+      "code": "ConvertFailed",
+      "message": "pdftotext wrote more than 67108864 bytes and was stopped; the output is not cut short, so the file is not ingested",
+      "details": {
+        "program": "pdftotext"
+      }
+    },
+    "pdftotext exits 1": {
+      "code": "ConvertFailed",
+      "message": "pdftotext exited with code 1: Syntax Error: bad xref",
+      "details": {
+        "program": "pdftotext",
+        "code": 1
+      }
+    },
+    "pandoc absent": {
+      "code": "NotAvailable",
+      "message": "pandoc is not installed (or could not be started), so .docx files cannot be ingested; install it and ingest again",
+      "details": {
+        "program": "pandoc"
+      }
+    },
+    "pandoc exits 64": {
+      "code": "ConvertFailed",
+      "message": "pandoc exited with code 64: Unknown input format docx",
+      "details": {
+        "program": "pandoc",
+        "code": 64
+      }
+    }
+  }
+}

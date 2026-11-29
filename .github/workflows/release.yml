@@ -1,0 +1,43 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    # Runs only in the public repository: a tag pushed in a private repository or in a fork starts nothing.
+    if: github.repository == 'Tomatamatom1/agent-whisker' && !github.event.repository.private
+    # GitHub's hosted runner, always: trusted publishing and provenance need a cloud-hosted runner, and the
+    # maintainers' runner (the variable CI_RUNS_ON) never sees a publish.
+    runs-on: ubuntu-latest
+    # Required reviewer: the owner (repository settings). Nothing is published without that approval.
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write # the OIDC token npm exchanges for this one publish
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version # 26.13.1, with npm 11.20.0
+      # No cache in a release job.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run check
+      - run: test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
+      - run: node scripts/package.ts pack "$RUNNER_TEMP/release"
+      - run: node scripts/package.ts check "$RUNNER_TEMP/release/agent-whisker-${GITHUB_REF_NAME#v}.tgz"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          check-latest: true
+      - run: node scripts/package.ts check "$RUNNER_TEMP/release/agent-whisker-${GITHUB_REF_NAME#v}.tgz"
+      # The tarball checked is the tarball published; publishing a tarball repacks nothing.
+      - run: npm publish "$RUNNER_TEMP/release/agent-whisker-${GITHUB_REF_NAME#v}.tgz" --access public
