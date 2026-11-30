@@ -118,7 +118,15 @@ test("sessions read --tail reads the end and sessions search --session searches 
   const searched = jsonOf(await run(["sessions", "search", "compost", "--session", pi, "--limit", "50", "--json"])) as {
     hits: { session: string }[];
   };
-  assert.equal(searched.hits.length, 6);
+  assert.equal(searched.hits.length, 5);
+  assert.equal(
+    (
+      jsonOf(
+        await run(["sessions", "search", "compost", "--session", pi, "--role", "all", "--json"]),
+      ) as typeof searched
+    ).hits.length,
+    6,
+  );
   // Given --at and --tail, the read is around --at and says it ignored --tail; --before beside --from is ignored too.
   const both = await run(["sessions", "read", pi, "--tail", "2", "--at", "1"]);
   assertExit(both, 0, "read --tail 2 --at 1");
@@ -352,6 +360,15 @@ test("sessions read --results puts each result under its call and marks an error
   );
   const run = (argv: string[]) => cli(host, argv, { keyStore });
   await run(["sessions", "sync"]);
+  for (const [pattern, expected] of [
+    ["96 rows", 0],
+    ["File does not exist.", 1],
+  ] as const) {
+    const result = jsonOf(
+      await run(["sessions", "grep", "-F", pattern, "--role", "all", "--session", "gauges", "--json"]),
+    ) as { matched: number };
+    assert.equal(result.matched, expected, pattern);
+  }
   const text = await run(["sessions", "read", "gauges", "--results"]);
   assertExit(text, 0, "read --results");
   const lines = text.stdout.split("\n");
@@ -420,7 +437,9 @@ test("sessions search and read mark a summary and a kept failed result", async (
   assert.match(summary.stdout, /^ {4}assistant \(summary\), entry 4: agent-whisker sessions read \S+ --at 4$/m);
   const failure = await run(["sessions", "search", "chainword", "--session", session, "--role", "tool"]);
   assert.match(failure.stdout, /^ {4}result \(error\), entry 6: agent-whisker sessions read \S+ --at 6$/m);
-  const json = jsonOf(await run(["sessions", "search", "wornword", "chainword", "--session", session, "--json"])) as {
+  const json = jsonOf(
+    await run(["sessions", "search", "wornword", "chainword", "--session", session, "--role", "all", "--json"]),
+  ) as {
     hits: { at: number; role: string; origin?: string; error?: true }[];
   };
   assert.deepEqual(json.hits.map((hit) => [hit.at, hit.role, hit.origin, hit.error]).sort(), [
@@ -502,12 +521,12 @@ test("the sessions command syncs, reports, searches and reads", async (t: TestCo
   assertExit(status, 0, "status");
   assert.match(
     status.stdout,
-    /^claude {2}2 files, 2 sessions \(1 subagent\), 6 entries; skipped 1 unknown, 2 bad, 0 huge lines/m,
+    /^claude {6}2 files, 2 sessions \(1 subagent\), 6 entries; skipped 1 unknown, 2 bad, 0 huge lines/m,
   );
-  assert.match(status.stdout, /^codex {3}no directory at .*\.codex[/\\]sessions/m);
+  assert.match(status.stdout, /^codex {7}no directory at .*\.codex[/\\]sessions/m);
   assert.match(status.stdout, /^antigravity no directory at .*\.gemini, 0 sessions/m);
-  assert.match(status.stdout, /^dsh {5}no directory at .*\.dsh[/\\]sessions, 0 sessions/m);
-  assert.match(status.stdout, /^pi {6}1 file, 1 session, 9 entries; skipped 0 unknown, 0 bad, 0 huge lines/m);
+  assert.match(status.stdout, /^dsh {9}no directory at .*\.dsh[/\\]sessions, 0 sessions/m);
+  assert.match(status.stdout, /^pi {10}1 file, 1 session, 9 entries; skipped 0 unknown, 0 bad, 0 huge lines/m);
   assert.match(status.stdout, /^last synced 2026-01-01T00:00:00\.000Z$/m);
   const statusJson = jsonOf(await run(["sessions", "status", "--json"])) as { present: boolean; harnesses: unknown[] };
   assert.equal(statusJson.present, true);
@@ -652,12 +671,15 @@ test("sessions forget hides a kept session across syncs and undo reports whether
   assertExit(forgot, 0, "forget");
   // The made-up main session has one subagent session, which is forgotten with it.
   assert.match(forgot.stdout, /^forgot claude-[0-9a-f]{16} and 1 subagent session with it\n$/);
+  const stable = forgot.stdout.split(" ")[1] as string;
+  for (const key of [id, stable]) assert.match((await run(["forget", key])).stdout, /already forgot/);
   await run(["sync"]);
   assert.match((await run(["search", "degreaser"])).stdout, /^no results$/m);
   assert.match((await run(["read", id])).stderr, /NoSuchSession/);
   assert.match((await run(["read", "a1b2c3"])).stderr, /NoSuchSession/);
   assert.match((await run(["status"])).stdout, /2 forgotten/);
   assertExit(await run(["forget", id, "--undo"]), 0, "undo with source");
+  assert.match((await run(["forget", id, "--undo"])).stdout, /nothing to undo/);
   await run(["sync"]);
   assert.match((await run(["search", "degreaser"])).stdout, /degreaser/);
   assertExit(

@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
 import { openStore, type SessionRoots, type Store } from "../../packages/core/src/index.ts";
-import { writeClaude } from "../helpers/session-writers.ts";
+import { writeClaude, writeCodex } from "../helpers/session-writers.ts";
 import { newStore, tempDir, throwsStoreError } from "./store-helpers.ts";
 
 /** Fixed current time: 2026-05-01T00:00:00Z. */
@@ -75,6 +75,18 @@ test("a forgotten session's text and tokens leave the files of both session data
   assert.deepEqual(filesHolding(home, "zqvorpalkey"), []);
   assert.deepEqual(filesHolding(home, "medlar"), []);
   assert.equal(found(store, "lantern").length, 1);
+});
+
+test("repeating forget by native id does not forget a later session from another source", (t) => {
+  const { roots, store } = setup(t);
+  const session = { id: "1c000000-0000-4000-8000-000000000001", cwd: "/made/up/orchard", steps: said("quince") };
+  writeClaude(roots, session);
+  store.syncSessions(roots);
+  const first = store.forgetSession(session.id);
+  writeCodex(roots, { ...session, steps: said("walnut") });
+  store.syncSessions(roots);
+  assert.deepEqual(store.forgetSession(session.id), { session: first.session, already: "forgotten" });
+  assert.equal(found(store, "walnut").length, 1);
 });
 
 // The subagent sessions the store links to a main session go with it, and the answer names them.

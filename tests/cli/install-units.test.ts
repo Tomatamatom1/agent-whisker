@@ -487,7 +487,7 @@ test("codex-plugin: a listing that answers past its bound names Codex's own refr
   const host = machine.host();
   assert.equal((await installJson(host, ["--apply", "wrapper"])).code, 0);
   machine.mutations.length = 0;
-  const late = `${CODEX_LIST.join(" ")} did not finish within 10 s, most likely because Codex was refreshing its own plugin catalogue, which its first plugin command after a while can take more than a minute to do: run ${CODEX_LIST.join(" ")} once yourself, then run this again`;
+  const late = `${CODEX_LIST.join(" ")} did not finish within 120 s, most likely because Codex was refreshing its own plugin catalogue, which its first plugin command after a while can take more than a minute to do: run ${CODEX_LIST.join(" ")} once yourself, then run this again`;
   // A command killed at its deadline is what host.run reports as code null.
   machine.failNext((line) => line === CODEX_LIST.join(" "), { code: null });
   const from = host.calls.length;
@@ -495,7 +495,7 @@ test("codex-plugin: a listing that answers past its bound names Codex's own refr
   assert.equal(run.byId["codex-plugin"]?.status, "failed");
   assert.equal(run.byId["codex-plugin"]?.detail, `${late}; the check did not finish, so the action is not run`);
   const listing = host.calls.slice(from).find((call) => call.args.join(" ") === CODEX_LIST.slice(1).join(" "));
-  assert.equal(listing?.timeoutMs, 10_000, "the bound is install's check bound, not raised for this listing");
+  assert.equal(listing?.timeoutMs, 120_000, "the first plugin catalogue refresh has a bounded cold-start allowance");
   assert.deepEqual(machine.mutations, []);
 
   machine.failNext((line) => line === CODEX_LIST.join(" "), { code: null });

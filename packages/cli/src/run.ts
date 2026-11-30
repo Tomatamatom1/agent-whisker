@@ -5,6 +5,8 @@ import { parseArgs } from "node:util";
 import { type Host, initCreatesStore, type OpenStoreOptions, resolveHome, StoreError } from "@agent-whisker/core";
 import { type Command, type CommandContext, displayField, EXIT, errorLine, exitCodeOf, UsageError } from "./command.ts";
 import { commands } from "./commands/index.ts";
+import { nudgeCommand } from "./commands/nudge.ts";
+import { versionCommand } from "./commands/version.ts";
 import { APP_MOD_DIR } from "./install/external.ts";
 import { type KeyStore, keyStoreFor, rerankKeyReader } from "./keystore.ts";
 import { agentsInForce } from "./launcher.ts";
@@ -31,7 +33,7 @@ const GENERAL_USAGE = "agent-whisker <command> [<args>] [--json] [--cwd <dir>]";
 const GLOBAL_OPTIONS = {
   json: { type: "boolean" },
   cwd: { type: "string" },
-  help: { type: "boolean" },
+  help: { type: "boolean", short: "h" },
 } as const;
 
 /**
@@ -77,6 +79,10 @@ export async function runCli(argv: readonly string[], host: Host, options: RunCl
       host.out(commandHelp(command));
       return EXIT.ok;
     }
+    if (name === "version" || name === "nudge") {
+      const standalone = name === "version" ? versionCommand : nudgeCommand;
+      return standalone.run({ args: split.args, host, json: split.json });
+    }
     const keyStore = Object.hasOwn(options, "keyStore") ? (options.keyStore ?? null) : keyStoreFor(host);
     const agents = agentsInForce(host);
     home = resolveHome(host.env, host.homeDir);
@@ -95,7 +101,7 @@ export async function runCli(argv: readonly string[], host: Host, options: RunCl
     };
     return await command.run(ctx);
   } catch (error) {
-    host.err(errorLine(error));
+    host.err(errorLine(error, undefined, command?.name));
     if (error instanceof UsageError) host.err(usageBlock(command));
     else if (initRemedies(error, home)) host.err("run: agent-whisker init\n");
     return exitCodeOf(error);
@@ -153,6 +159,11 @@ function splitArguments(argv: readonly string[]): SplitArguments {
       nameIndex ??= token.index;
       continue;
     }
+    if (nameIndex === undefined && token.kind === "option" && ["--version", "-V"].includes(token.rawName)) {
+      if (token.value !== undefined) throw new UsageError(`${token.rawName} takes no value`);
+      nameIndex = token.index;
+      continue;
+    }
     if (token.kind !== "option" || !Object.hasOwn(GLOBAL_OPTIONS, token.name)) continue;
     if (token.name === "cwd") {
       const value = token.value;
@@ -180,7 +191,13 @@ function splitArguments(argv: readonly string[]): SplitArguments {
   if (nameIndex === undefined) return { name: undefined, args: [], json, cwd, help };
   const first = nameIndex + 1;
   const args = argv.slice(first).filter((_, offset) => !consumed.has(first + offset));
-  return { name: argv[nameIndex], args, json, cwd, help };
+  return {
+    name: argv[nameIndex] === "--version" || argv[nameIndex] === "-V" ? "version" : argv[nameIndex],
+    args,
+    json,
+    cwd,
+    help,
+  };
 }
 
 /** The overall help, listing each command's summary in table order (by name). */
@@ -189,13 +206,14 @@ function generalHelp(): string {
   const lines = [
     `usage: ${GENERAL_USAGE}`,
     "",
+    "-V, --version: print the version of agent-whisker and Node",
     "commands:",
     ...commands.map((command) => `  ${command.name.padEnd(width)}  ${command.summary}`),
     "",
     "options for every command:",
     "  --json       print the result as one line of JSON",
     "  --cwd <dir>  use <dir> as the working directory",
-    "  --help       print the usage of the command",
+    "  -h, --help   print the usage of the command",
     "",
     "The data directory is $AGENT_WHISKER_HOME, or ~/.agent-whisker when it is not set.",
     "Run agent-whisker help <command> for the usage of one command.",
@@ -212,13 +230,15 @@ function helpFor(args: readonly string[]): string {
   if (args.length === 0) return generalHelp();
   const [name] = args;
   const command = args.length === 1 ? commands.find((candidate) => candidate.name === name) : undefined;
+  if (command === undefined && args.length === 1 && name && !name.startsWith("-"))
+    throw new UsageError(`unknown command '${displayField(name)}'`);
   if (command === undefined) throw new UsageError(`help takes one command name, got '${displayField(args.join(" "))}'`);
   return commandHelp(command);
 }
 
 /** A command's description and usage, printed by `agent-whisker <name> --help` and `agent-whisker help <name>`. */
 function commandHelp(command: Command): string {
-  return `${command.summary}\n\n${usageBlock(command)}options for every command: --json, --cwd <dir>, --help\n`;
+  return `${command.summary}\n\n${usageBlock(command)}${command.help ? `${command.help}\n` : ""}options for every command: --json, --cwd <dir>, --help\n`;
 }
 
 /**

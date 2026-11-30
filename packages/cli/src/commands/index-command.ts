@@ -61,7 +61,7 @@ export const indexCommand: Command = {
     const statusRequested = values.status === true || action === "status";
     const rebuildRequested = values.rebuild === true || action === "rebuild";
     if (statusRequested && rebuildRequested) {
-      throw new UsageError("status and rebuild cannot be used together");
+      throw new UsageError("--status and --rebuild cannot be used together");
     }
     return withStore(ctx, (store) => {
       if (statusRequested) {

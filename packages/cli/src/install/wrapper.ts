@@ -3,8 +3,16 @@
 // other file. The line shapes, and the reader of what a launcher carries, are ../launcher.ts's.
 // Writes go through core's atomic writer; a target not written by this tool is never overwritten.
 import { lstatSync, mkdirSync, realpathSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
-import { AGENTS_ENV, type Host, RERANK_ENV, resolveHome, writeFileAtomic } from "@agent-whisker/core";
+import { basename, dirname, join, posix, win32 } from "node:path";
+import {
+  AGENTS_ENV,
+  HARNESSES,
+  type Host,
+  RERANK_ENV,
+  resolveHome,
+  sessionSource,
+  writeFileAtomic,
+} from "@agent-whisker/core";
 import { cleanLibraryDescription, LIBRARY_DESCRIPTION_ENV, LIBRARY_FOLDERS_ENV, PRAISE_ENV } from "@agent-whisker/mcp";
 import { KEYSTORE_ENV } from "../keystore.ts";
 import { CARRIED_LINE, HOME_LINE, readHead, SETTING_ENTRY, SETTING_NODE, WRAPPER_READ_MAX } from "../launcher.ts";
@@ -21,11 +29,19 @@ import {
 /** Characters the launcher must not contain: `"`, `$`, `` ` ``, `\`, `}` and newline. */
 const UNQUOTABLE = /["$`\\}\n]/;
 
+const PROGRAM_HOMES = new Map(
+  HARNESSES.flatMap((id) => {
+    const { root } = sessionSource(id);
+    return root.variable === null
+      ? []
+      : [root.variable, ...(root.directory ? [root.directory] : [])].map((name) => [name, root] as const);
+  }),
+);
+
 /**
  * The settings the launcher carries besides the agent list, in the order it writes them: the rerank switch, URL, model
- * and threshold, the library description, the folder switch and the whisker line (read by the MCP server), and the key
- * store, so that a process started through the launcher reads the rerank key and the private key from the store
- * install used.
+ * and threshold, the library description, folder switch and whisker line, the key-store selection, and any custom
+ * session roots. The launcher carries key-store selection, not the keys themselves.
  */
 export const CARRIED = [
   RERANK_ENV.enabled,
@@ -36,6 +52,7 @@ export const CARRIED = [
   LIBRARY_FOLDERS_ENV,
   PRAISE_ENV,
   KEYSTORE_ENV,
+  ...PROGRAM_HOMES.keys(),
 ] as const;
 
 /** What the launcher keeps from an earlier one (wrapperContent's kept): the values of its own lines, by name. */
@@ -66,6 +83,12 @@ export function wrapperContent(
   const given = (name: string): string | undefined => {
     const value = host.env[name];
     if (value === undefined) return undefined;
+    const root = PROGRAM_HOMES.get(name);
+    if (root) {
+      const path = host.platform === "win32" ? win32 : posix;
+      const read = root.reading(value, host.homeDir, path, host.platform === "win32");
+      if (!read || !path.isAbsolute(read) || /[\r\n]/.test(value)) return undefined;
+    }
     if (name === LIBRARY_DESCRIPTION_ENV) return cleanLibraryDescription(value) ?? undefined;
     if (name === PRAISE_ENV) return cleanLibraryDescription(value) ?? "";
     return value;

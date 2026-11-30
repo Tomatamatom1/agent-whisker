@@ -846,13 +846,21 @@ test("the service and nudge commands report every outcome and never fail a calle
   fake.setFailure("");
   await outcome(["service", "uninstall"], "uninstalled", /^removed/, () => service.installService(host));
   await outcome(["service", "uninstall"], "not-installed", /not installed/);
-  assert.deepEqual(quietJson(await cli(host, ["nudge", "--json"]), "nudge"), { nudged: true });
+  assert.deepEqual(quietJson(await cli(host, ["nudge", "--json"]), "nudge"), { nudged: true, running: false });
   const herdr = await cli(host, ["nudge", "--from-herdr"]);
   assertExit(herdr, 0, "nudge from herdr");
-  assert.match(herdr.stdout, /^nudged[^\n]*\n$/);
+  assert.equal(herdr.stdout, "");
+  assert.match((await cli(host, ["nudge"])).stdout, /queued a nudge; the service is not running/);
+  const badLock = setup(t);
+  mkdirSync(join(badLock.home, "run", "service.lock"), { recursive: true });
+  const queued = quietJson(await cli(badLock.host(), ["nudge", "--json"]), "unreadable service lock");
+  assert.equal(queued.nudged, true);
+  assert.ok(queued.error);
+  assert.ok(existsSync(nudgePath(badLock.home)));
 
   // Already running: service run prints a message, exits 0, and removes listeners.
   const running = env.start(host);
+  assert.deepEqual(quietJson(await cli(host, ["nudge", "--json"]), "nudge"), { nudged: true, running: true });
   const listeners = () => [process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")];
   const counts = listeners();
   assert.deepEqual(quietJson(await cli(host, ["service", "run", "--json"]), "run"), { status: "already-running" });

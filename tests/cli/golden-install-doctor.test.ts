@@ -378,7 +378,7 @@ const STATES: State[] = [
     make: fresh({ ...ALL, converters: { pdftotext: false, qpdf: false, pandoc: false } }),
   },
   { name: "fresh-no-login-node", manual: ["node"], fail: ["pi"], make: fresh({ ...ALL, loginNode: null }) },
-  { name: "fresh-login-node-24", make: fresh({ ...ALL, loginNode: "24" }) },
+  { name: "fresh-login-node-24", manual: ["node"], make: fresh({ ...ALL, loginNode: "24" }) },
   { name: "fresh-agents-claude", make: fresh(ALL, { [LIST]: "claude" }), apply: true },
   { name: "fresh-agents-claude-codex", make: fresh(ALL, { [LIST]: "claude,codex" }) },
   { name: "fresh-agents-dsh-only", make: fresh(ALL, { [LIST]: "dsh" }) },

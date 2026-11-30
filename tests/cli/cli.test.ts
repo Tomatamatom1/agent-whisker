@@ -95,6 +95,23 @@ function usageLines(command: Command): string[] {
 
 /** Error line format (the last general rule): `error: <code>: <message>`, on one line. */
 const USAGE_LINE = /^error: Usage: [^\n]+\n/;
+test("global version and help work without a data directory; invalid hook configuration stays quiet", async (t) => {
+  const host = fakeHost({ homeDir: tempRoot(t), env: { AGENT_WHISKER_HOME: "relative" } });
+  for (const flag of ["version", "--version", "-V"]) {
+    const result = await cli(host, ["--json", flag]);
+    assertExit(result, 0, flag);
+    assert.equal(JSON.parse(result.stdout).node, host.nodeVersion);
+  }
+  for (const flag of ["--help", "-h"]) {
+    assert.match((await cli(host, [flag])).stdout, /commands:/);
+    for (const name of ["search", "sessions"]) assert.match((await cli(host, [flag, name])).stdout, /1024 UTF-8 bytes/);
+  }
+  assert.match((await cli(host, ["help", "frobnicate"])).stderr, /unknown command 'frobnicate'/);
+  const hook = await cli(host, ["nudge", "--from-herdr"]);
+  assert.deepEqual([hook.code, hook.stdout, hook.stderr], [0, "", ""]);
+  assert.match((await cli(host, ["nudge"])).stdout, /could not nudge the service/);
+});
+
 const NOT_A_STORE = /^error: NotAStore: [^\n]+\nrun: agent-whisker init\n$/;
 
 // Guards exit codes and error lines across every command and every usage line in the command table (arguments that
@@ -722,9 +739,10 @@ test("read and catalog print what the store returns, as text and as JSON", async
   assertExit(catalogText, 0, "catalog");
   assert.equal(
     catalogText.stdout,
-    appCatalog.documents
-      .map((d) => `${d.docId}  ${d.scope}  ${d.docKind}  ${d.bytes}  ${d.source}  ${d.title}\n`)
-      .join(""),
+    "doc  scope  kind  bytes  source  title\n" +
+      appCatalog.documents
+        .map((d) => `${d.docId}  ${d.scope}  ${d.docKind}  ${d.bytes}  ${d.source}  ${d.title}\n`)
+        .join(""),
   );
   // The CLI shares core's checks, so --limit has no maximum either.
   assert.deepEqual(jsonOf(await cli(host, ["catalog", "--json", "--limit", "201", "--cwd", app])), plain(appCatalog));

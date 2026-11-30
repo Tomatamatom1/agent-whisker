@@ -7,7 +7,7 @@
 // Every program is run at the path the login shell found for it (runFound), through its own read-only listing; no
 // command that starts a server or opens a connection is run (codex app-server is not, so Codex's hook trust is not
 // read).
-import { accessSync, existsSync, constants as fsConstants, realpathSync, statSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, win32 } from "node:path";
 import {
   type AgentsSetting,
@@ -108,9 +108,11 @@ import {
 import {
   ask,
   CHECK_TIMEOUT_MS,
+  executable,
   exitedText,
   HERDR_APP,
   HERDR_CORE,
+  isLauncherPath,
   isWantedNode,
   LAUNCHER_NAME,
   type LoginNode,
@@ -127,7 +129,6 @@ import {
   type PiPackageLook,
   runFound,
   SERVER_NAME,
-  samePath,
   shellArgv,
   shellLine,
   unrecognised,
@@ -281,6 +282,16 @@ function runChecks(ctx: CommandContext): CheckReport[] {
     versions.set(key, known);
     return known;
   };
+  if (host.platform === "linux") {
+    return [
+      guarded("frameworks", () => frameworksCheck(lookup, ctx.agents, versionOf, host.platform)),
+      guarded("cli", () => cliCheck(host)),
+      guarded("service", () => serviceCheck(host, ctx.home, wrapper, null)),
+      guarded("store", () => storeCheck(ctx)),
+      guarded("convert", () => convertCheck(host)),
+      guarded("sessions", () => sessionsCheck(ctx)),
+    ];
+  }
   const wrapperFacts = guarded("wrapper", () => wrapperCheck(host, wrapper, lookup));
   const wrapperNode = "node" in wrapperFacts ? wrapperFacts.node : null;
   const clients = CLIENTS.map((row) => ({
@@ -328,8 +339,7 @@ function runChecks(ctx: CommandContext): CheckReport[] {
 const unitCheck = ({ status, detail }: UnitRow) => ({ status, detail });
 
 /** The detail of a row doctor does not check on Windows (windowsChecks). */
-const NOT_ON_WINDOWS =
-  "not on Windows yet: install sets this up, and doctor finds programs through a login shell, only on macOS and Linux";
+const NOT_ON_WINDOWS = "doctor does not check this integration on Windows yet";
 
 /**
  * runChecks on Windows, in the same order: there is no POSIX login shell, so programs are found by core's lookup on
@@ -474,7 +484,9 @@ function convertCheck(host: Host): { status: CheckStatus; detail: string } {
     const result = host.run(program, [flag], { timeoutMs: CHECK_TIMEOUT_MS });
     if (result.code === 127) {
       warn = true;
-      return `${program} not found, so ${missing}`;
+      const install =
+        program === "pdftotext" ? "Poppler (poppler on Homebrew, poppler-utils on Debian/Ubuntu)" : program;
+      return `${program} not found, so ${missing}; install ${install}`;
     }
     if (result.code === null) {
       warn = true;
@@ -669,11 +681,8 @@ function foundFirst(lookup: (name: string) => Lookup, wrapper: string, windows: 
   const found = lookup(LAUNCHER_NAME);
   if (found.kind !== "found") return null;
   // On Windows the lookup finds a `.cmd` shim, never the settings file: it is ours when it is in the launcher's folder.
-  const folder = (path: string) => win32.normalize(win32.dirname(path)).toLowerCase();
-  const ours = windows
-    ? !win32.isAbsolute(found.path) || folder(found.path) === folder(wrapper)
-    : !isAbsolute(found.path) || samePath(found.path, wrapper);
-  if (ours) return null;
+  const absolute = windows ? win32.isAbsolute : isAbsolute;
+  if (!absolute(found.path) || isLauncherPath(found.path, wrapper, windows)) return null;
   const finds = windows ? "this process's PATH finds" : "the login shell finds";
   const before = windows ? win32.dirname(found.path) : dirname(found.path);
   return `${finds} ${LAUNCHER_NAME} at ${found.path} before ${wrapper}, so what you type there and the hooks that call ${LAUNCHER_NAME} by name run that one, without the launcher's node and settings; put ${dirname(wrapper)} before ${before} in PATH`;
@@ -1332,16 +1341,6 @@ function dshPluginRow(
   return { status: warns.length === 0 ? "ok" : "warn", detail, ...gives };
 }
 
-/** Whether path is a regular file this process may execute. */
-function executable(path: string): boolean {
-  try {
-    accessSync(path, fsConstants.X_OK);
-    return statSync(path).isFile();
-  } catch {
-    return false;
-  }
-}
-
 /**
  * The plugin's load record against the newest dsh main session the store holds (by its first entry): a warning when
  * that session started after the record and is not the record's session, "dsh sessions since <time> ran without the
@@ -1546,8 +1545,8 @@ function claudePart(look: PluginLook | { kind: "unknown"; why: string }): string
  * (serviceStatus: try the service lock; failing to get it means running), then what its last round says failed
  * (lastRoundFailures, from service.json in home, the data directory). ok when all are right and nothing failed,
  * otherwise warn. A plist install could not have written (launchAgentState's foreign) is warn, said in the service
- * step's words (foreignPlist), before whether launchd has it loaded and whether it runs. Not macOS: warn (there is no
- * LaunchAgent on this platform).
+ * step's words (foreignPlist), before whether launchd has it loaded and whether it runs. Outside macOS report the
+ * service itself rather than checking for a LaunchAgent.
  */
 function serviceCheck(
   host: Host,
@@ -1557,10 +1556,12 @@ function serviceCheck(
 ): { status: CheckStatus; detail: string } {
   if (host.platform === "win32") return windowsServiceCheck(host, home, wrapper);
   if (host.platform !== "darwin") {
-    return {
-      status: "warn",
-      detail: `the service is installed only on macOS for now, as a LaunchAgent; this host is ${host.platform}`,
-    };
+    const { running, state } = serviceStatus(host);
+    const failures = lastRoundFailures(state, home);
+    const detail = running
+      ? "running"
+      : "not running; run agent-whisker service run in the foreground, or agent-whisker sessions sync once";
+    return { status: running && failures.length === 0 ? "ok" : "warn", detail: [detail, ...failures].join("; ") };
   }
   const state = launchAgentState(host);
   if (!state.installed) {
@@ -1712,7 +1713,10 @@ function sshCheck(host: Host, wrapper: string): { status: CheckStatus; detail: s
  */
 function storeCheck(ctx: CommandContext): { status: CheckStatus; detail: string } {
   const home = ctx.home;
-  const initHint = "run agent-whisker init (or agent-whisker install --apply init)";
+  const initHint =
+    ctx.host.platform === "linux"
+      ? "run agent-whisker init"
+      : "run agent-whisker init (or agent-whisker install --apply init)";
   if (!existsSync(home) && initCreatesStore(home))
     return { status: "warn", detail: `the data directory ${home} is not initialised; ${initHint}` };
   try {

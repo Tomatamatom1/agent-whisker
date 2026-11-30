@@ -6,7 +6,7 @@ import { type Host, isPlainObject } from "@agent-whisker/core";
 import { runsLauncher } from "./clients.ts";
 import {
   ask,
-  CHECK_TIMEOUT_MS,
+  COLD_CHECK_TIMEOUT_MS,
   exitedText,
   LAUNCHER_NAME,
   type Lookup,
@@ -72,7 +72,7 @@ export function listsClient(entry: McpEntry, names: readonly string[]): boolean 
 }
 
 /**
- * Runs `magpie library mcp show <SERVER_NAME>` with a CHECK_TIMEOUT_MS deadline. Read-only.
+ * Runs `magpie library mcp show <SERVER_NAME>` with a COLD_CHECK_TIMEOUT_MS deadline. Read-only.
  * - Exit code 0: stdout must be a JSON object whose name is agent-whisker, command a string, args absent or a string
  *   array, agents absent, null or a string array, local absent or a boolean, hub absent or a string; otherwise
  *   unrecognised.
@@ -82,7 +82,7 @@ export function listsClient(entry: McpEntry, names: readonly string[]): boolean 
  * Only these fields are taken; other entry fields are neither read nor reported (env and headers may hold secrets).
  */
 function showEntry(host: Host): McpLook {
-  const answer = ask(host, SHOW_ARGV, CHECK_TIMEOUT_MS);
+  const answer = ask(host, SHOW_ARGV, COLD_CHECK_TIMEOUT_MS);
   if (answer.kind === "silent") return { kind: "unknown", why: answer.why };
   if (answer.code !== 0) {
     if (answer.code === 1 && answer.stderr.includes(`no server called ${SERVER_NAME}`)) return { kind: "absent" };

@@ -231,7 +231,7 @@ test("on Windows programs are found by PATH and PATHEXT, install works for node,
   const dry = await installJson(host, ["--dry-run"]);
   assert.equal(dry.code, 0);
   assert.equal(dry.byId.node?.status, "ok");
-  assert.match(dry.byId.node?.detail ?? "", /^the login shell runs node 26\.13\.1/);
+  assert.match(dry.byId.node?.detail ?? "", /^this process's PATH runs node 26\.13\.1/);
   const frameworks = dry.byId.frameworks?.detail ?? "";
   assert.equal(dry.byId.frameworks?.status, "ok");
   assert.ok(frameworks.includes(`claude ${win32.join(bin, "claude.exe")}`), frameworks);
@@ -295,6 +295,19 @@ test("on Windows --apply all leaves out the steps that are not there yet, so the
   assert.equal(named.code, 1);
 });
 
+test("on Windows an unsupported Node cannot pass the dry run, even with pi and Claude off", async (t) => {
+  guardRealEnvironment(t);
+  const machine = fakeMachine(t);
+  for (const agents of ["all", "codex"]) {
+    const host = windowsHost(machine, { nodeVersion: "24.19.0", env: { AGENT_WHISKER_AGENTS: agents } });
+    machine.state.nodes.set(win32.join(machine.sys, "winbin", "node.exe"), "24.19.0");
+    const { byId } = await installJson(host, []);
+    assert.equal(byId.node?.status, "manual");
+    assert.match(byId.node?.detail ?? "", /requires Node/);
+    assert.match(byId.wrapper?.detail ?? "", /24\.19\.0/);
+  }
+});
+
 test("on Windows doctor's frameworks and wrapper rows use the lookup, say which PATH, and check the shims", async (t: TestContext) => {
   guardRealEnvironment(t);
   const machine = fakeMachine(t);
@@ -321,6 +334,10 @@ test("on Windows doctor's frameworks and wrapper rows use the lookup, say which 
   const ok = await row(placed, "wrapper");
   assert.equal(ok.status, "ok", ok.detail);
   assert.match(ok.detail, /agent-whisker\.mjs calls node 26\.13\.1/);
+  assert.doesNotMatch(
+    (await installJson(placed, [])).byId.wrapper?.detail ?? "",
+    /takes precedence|not on this process's PATH/,
+  );
 
   // A shim gone, another one of ours of another text, and npm's own agent-whisker found first.
   rmSync(join(bin, "agent-whisker.cmd"));
@@ -331,9 +348,10 @@ test("on Windows doctor's frameworks and wrapper rows use the lookup, say which 
   const found = await row(first, "wrapper");
   assert.equal(found.status, "warn");
   assert.match(found.detail, /this process's PATH finds agent-whisker at .*agent-whisker\.cmd before /);
+  assert.match((await installJson(first, [])).byId.wrapper?.detail ?? "", /takes precedence/);
 
   // The rows not built yet say so.
-  assert.match((await row(host, "pi-package")).detail, /^not on Windows yet/);
+  assert.equal((await row(host, "pi-package")).detail, "doctor does not check this integration on Windows yet");
 });
 
 /** A made-up entry that reports its process id, the guard variable it sees and the one a child of it sees. */

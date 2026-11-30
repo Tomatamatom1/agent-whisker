@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
 import type { StoreObservers } from "../../packages/core/src/context.ts";
-import { createDatabaseFile, openIndexDb } from "../../packages/core/src/db.ts";
+import { createDatabaseFile, derivedDbError, openIndexDb } from "../../packages/core/src/db.ts";
 import { projectAndQuery } from "../../packages/core/src/replay.ts";
 import { INDEX_SCHEMA, LOCK_SCHEMA, STATE_SCHEMA } from "../../packages/core/src/schema.ts";
 import { openStore, type Store } from "../../packages/core/src/store.ts";
@@ -70,6 +70,29 @@ test("opening a new derived database keeps the original error when its rollback 
     () => openIndexDb(path, { check: false }),
     (e) => e === original,
   );
+});
+
+test("opening or creating an FTS index on an incompatible SQLite reports a requirement, not corruption", (t) => {
+  const path = join(tempDir(t), "index.db");
+  const exec = DatabaseSync.prototype.exec;
+  const messages = ['unrecognized option: "contentless_delete"', "no such module: fts5"];
+  let cause = messages[0];
+  t.mock.method(DatabaseSync.prototype, "exec", function (this: DatabaseSync, sql: string) {
+    if (sql === INDEX_SCHEMA.ddl) throw Object.assign(new Error(cause), { code: "ERR_SQLITE_ERROR", errcode: 1 });
+    return exec.call(this, sql);
+  });
+  for (cause of messages) {
+    const error = throwsStoreError(() => openIndexDb(path, { check: false }), "NotAvailable");
+    assert.match(error.message, /SQLite 3\.43 or newer with FTS5/);
+    throwsStoreError(() => createDatabaseFile(join(tempDir(t), "index.db"), INDEX_SCHEMA), "NotAvailable");
+    const malformed = Object.assign(new Error(`malformed database schema: ${cause}`), {
+      code: "ERR_SQLITE_ERROR",
+      errcode: 11,
+    });
+    throwsStoreError(() => {
+      throw derivedDbError(malformed, "index.db");
+    }, "NotAvailable");
+  }
 });
 
 test("library search keeps the body's error when its index read snapshot cleanup fails", (t) => {

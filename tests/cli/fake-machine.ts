@@ -418,6 +418,11 @@ export function fakeMachine(t: TestContext, options: MachineOptions = {}): FakeM
       const [entry] = injected.splice(failure, 1);
       return entry?.result ?? { code: 1 };
     }
+    const probe = /^printf '\\nagent-whisker:lookup\\n'; (.+) \|\| exit 1$/.exec(call.args[1] ?? "");
+    if (probe?.[1] && (call.args[0] === "-lc" || call.args[0] === "-c")) {
+      const result = respond(state, { ...call, args: [call.args[0], probe[1]] }, homeDir);
+      if (result) return { ...result, stdout: `Welcome back\nagent-whisker:lookup\n${result.stdout ?? ""}` };
+    }
     const result = respond(state, call, homeDir);
     // The entry-changing magpie command succeeded: like real magpie, problem lines go to stdout and the exit code is
     // unchanged (see MachineState.magpieProblems).
@@ -554,7 +559,7 @@ function respond(
   }
 
   // Login shell and non-login shell.
-  if (command === "/bin/zsh" && args.length === 2) {
+  if (["/bin/zsh", "/bin/bash", "/bin/sh"].includes(command) && args.length === 2) {
     const [flag, script] = args;
     if (flag === "-lc" && script === "command -v node && node -v") {
       return state.loginNode === null

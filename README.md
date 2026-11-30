@@ -6,6 +6,8 @@ English · [简体中文](README.zh-CN.md)
 
 ## Quick start
 
+On Linux, follow the [manual setup](packages/cli/README.md#linux) instead of running the installer commands below.
+
 From a source checkout (Node runs TypeScript directly; keep the checkout in place because the installed launcher points to it):
 
 ```sh
@@ -16,7 +18,7 @@ node packages/cli/src/main.ts install --dry-run
 node packages/cli/src/main.ts install --apply all
 ```
 
-From npm (once published, or from a [locally packed tarball](packages/cli/README.md#the-npm-package) with `npm install -g <tarball>`):
+From npm (or from a [locally packed tarball](packages/cli/README.md#the-npm-package) with `npm install -g <tarball>`):
 
 ```sh
 npm install -g agent-whisker
@@ -25,7 +27,7 @@ agent-whisker install --apply all
 agent-whisker doctor
 ```
 
-`agent-whisker` is pre-release (`0.1.0`). Runtime requires Node `>=24.22.1 <25` or `>=26.13.0 <27` (with `~/.local/bin` on `PATH` on macOS). Markdown and plain text import directly. PDF text import requires Poppler's `pdftotext` (`qpdf` adds PDF bookmarks and page slicing), and DOCX import requires Pandoc `>=2.15`.
+`agent-whisker` `0.1.0` requires Node `>=24.22.1 <25` or `>=26.13.0 <27` (with `~/.local/bin` on `PATH` on macOS). Markdown and plain text import directly. PDF text import requires Poppler's `pdftotext` (`qpdf` adds PDF bookmarks and page slicing), and DOCX import requires Pandoc `>=2.15`.
 
 CI runs checks on macOS, Ubuntu, and Windows. `agent-whisker install` configures launchers, background sync, and agent programs on macOS and Windows; on Linux, the CLI, stdio MCP server, and foreground `service run` work directly. See [Windows setup](packages/cli/README.md#windows).
 

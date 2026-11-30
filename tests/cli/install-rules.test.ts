@@ -16,6 +16,8 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { RULE_BLOCK } from "../../packages/cli/src/install/rules.ts";
+
 import {
   agyMcpFile,
   assertKnownCommandsOnly,
@@ -31,6 +33,13 @@ import {
   piMcpFile,
   writeMcpFile,
 } from "./fake-machine.ts";
+
+test("manual MCP rule blocks are exactly what install writes", () => {
+  for (const guide of ["README.md", "README.zh-CN.md"]) {
+    const text = readFileSync(new URL(`../../packages/mcp/${guide}`, import.meta.url), "utf8");
+    assert.equal(/```markdown\n(<!-- agent-whisker:begin -->[\s\S]*?\n)```/.exec(text)?.[1], RULE_BLOCK, guide);
+  }
+});
 
 /** The block as the specification gives it (the test's own copy, not production's). */
 const BLOCK = [

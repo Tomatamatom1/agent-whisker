@@ -349,7 +349,6 @@ export async function extractFromFiles(
   host: ExtractHost & Pick<Host, "cwd">,
   input: Options & { paths: readonly string[] },
 ): Promise<ExtractReply> {
-  const extraction = request(host, input);
   const files = input.paths.map((given) => {
     const path = localFile(resolve(host.cwd, given));
     if (!path) throw new StoreError("MissingSource", "an extraction input file does not exist");
@@ -357,6 +356,7 @@ export async function extractFromFiles(
   });
   if (input.pages && files.filter(({ ext }) => ext === ".pdf").length !== 1)
     throw invalidArgument("pages requires exactly one PDF input");
+  const extraction = request(host, input);
   for (const { path, ext } of files) {
     const mime = IMAGE_MIME.get(ext);
     if (mime) extraction.image(path, mime);

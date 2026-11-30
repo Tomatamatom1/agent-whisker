@@ -16,6 +16,10 @@
 
 没有启动脚本时，在仓库里运行 `node packages/cli/src/main.ts`。用 `--json` 得到机器可读的结果，用 `--cwd <directory>` 选择工作目录。退出码：0 表示成功，1 表示失败，2 表示用法错误，3 表示存储尚未初始化。`error: NotAStore:` 之后，只有在 `init` 能在那里创建存储时（数据目录不存在，或是一个空目录），才跟着一行 `run: agent-whisker init`；那里是别的东西时（较早格式的存储、放着其他文件的目录），错误本身的消息就是全部回答。`service install`、`service ensure`、`doctor` 的 `store` 一行和会话开始时的提示都按同一条规则。
 
+`search` 和 `sessions search` 把每个位置参数当作一条查询，最多 8 条，每条最多 1024 个 UTF-8 字节。用引号把多个词作为一条查询，例如 `agent-whisker search "audit risk"`。
+
+`sessions search` 默认只搜用户和助手的对话；用 `--role all` 可包含工具。`sessions grep` 搜索保留的条目（包括工具调用和保留的结果）。`sessions read --results` 还可以从未改变的源文件读出未保留的结果。
+
 ## 安装与诊断
 
 `init` 创建数据目录，不碰数据目录以外的任何东西。密钥存储只保存重排服务的密钥：macOS 上默认存进钥匙串，其他系统默认不设密钥库（这时密钥来自 `AGENT_WHISKER_RERANK_KEY`）；要用文件保存，设置 `AGENT_WHISKER_KEYSTORE=file:/absolute/path/to/keys`；在 POSIX 系统上，密钥目录或密钥文件对同组用户或其他用户开放了权限时，会被拒绝，在 Windows 上，密钥文件的访问列表里出现你以外的账户时，也会被拒绝。存储默认在 `~/.agent-whisker`；`AGENT_WHISKER_HOME` 可以改变它。
@@ -68,7 +72,7 @@
 
 ## npm 包
 
-整个工具是一个 npm 包。`node scripts/package.ts pack <directory>` 用本检出目录里受 Git 跟踪的文件构建它，把 `agent-whisker-<version>.tgz` 写到那个目录：CLI 和它依赖的各个工作区是由 Node 自带的类型剥离生成的 JavaScript（Node 不处理 `node_modules` 下的 TypeScript），随包内联的运行时依赖（`jieba-wasm` 与 `yaml`），还有 `install` 交给各个 agent 程序的每个目录和各份指南；没有安装脚本。目前还没有发布。用 `npm install -g <tarball>` 安装之后（在 Unix 上，若 `npm prefix -g` 设为 `~/.local`，npm 创建的 `~/.local/bin/agent-whisker` 软链接会占用 `install` 拒绝覆盖的启动器路径，请使用 Node 默认全局前缀或其他前缀安装后再运行 `install --apply wrapper`）：
+整个工具是一个 npm 包。`node scripts/package.ts pack <directory>` 用本检出目录里受 Git 跟踪的文件构建它，把 `agent-whisker-<version>.tgz` 写到那个目录：CLI 和它依赖的各个工作区是由 Node 自带的类型剥离生成的 JavaScript（Node 不处理 `node_modules` 下的 TypeScript），随包内联的运行时依赖（`jieba-wasm` 与 `yaml`），还有 `install` 交给各个 agent 程序的每个目录和各份指南；没有安装脚本。用 `npm install -g <tarball>` 安装之后（在 Unix 上，若 `npm prefix -g` 设为 `~/.local`，npm 创建的 `~/.local/bin/agent-whisker` 软链接会占用 `install` 拒绝覆盖的启动器路径，请使用 Node 默认全局前缀或其他前缀安装后再运行 `install --apply wrapper`）：
 
 - 先运行 `agent-whisker install --dry-run`，再运行 `agent-whisker install --apply all`，安装方式和检出目录一样；它们交给 agent 程序的每个路径都在已安装的包里（`npm root -g` 给出它所在的目录），启动脚本运行的是其中的 `packages/cli/src/main.js`。
 - 更新时，用同样的方式安装新版本的包，然后运行 `agent-whisker install --apply all`：它替换 Codex、agy、dsh 和 Herdr 应用各自保存的副本，并重启后台服务；再重启各个 agent 程序，在此之前它们的 MCP 服务运行的还是旧代码。
@@ -86,6 +90,10 @@ agent-whisker install --remove all
 `--remove all` 移除 `install` 在这台 Mac 上放的东西，而且只移除这些：先是后台服务，然后是 Herdr 的 mod 和插件链接、规则块、每个程序的那一份和 MCP 条目（通过程序自己的移除命令）、Magpie 的条目（只在它运行启动脚本、且只留在这台电脑上时），最后是两个启动脚本；`--remove <steps>` 只移除指定的步骤。你自己的文件从不改动：规则块只取出标记之间的部分；你的文件里属于 agent-whisker 的条目或那一行，会指出来并给出要删的行。不是安装程序写的东西会被指出并保留。Herdr 的 pi 集成是 Herdr 自己的，会保留（`herdr integration uninstall pi`）；Herdr 只在运行时才能解除插件链接。只要还留着会运行启动脚本的东西，启动脚本也会留着；那些东西去掉之后，再运行一次这条命令。在 Windows 上，`--remove` 以同样的方式移除已在那里实现的步骤（后台服务，用它的停止文件停掉；启动脚本、MCP 条目，以及 Claude Code、Codex、Antigravity 的那一份），每个启动脚本的三个文件逐个处理，`.local\bin` 目录本身保留；对其他步骤，它会说明该步骤尚未支持 Windows，并视为没有可移除的东西；末尾的说明给出删除数据目录和任务状态的 PowerShell `Remove-Item` 命令，`AGENT_WHISKER_KEYSTORE=file:<folder>` 指向的密钥库目录会保留（Windows 上没有默认密钥库）。
 
 会留下的：数据目录（`~/.agent-whisker`，或 `AGENT_WHISKER_HOME`）、任务状态（`~/.local/state/agent-whisker-task`，`AGENT_WHISKER_TASK_HOME` 是绝对路径时为它；相对路径的值会被忽略，和 `taskstate` 一样）、密钥库里保存过的重排序密钥，以及安装程序建的目录（已经清空）。命令的最后几行给出删除这两个目录的 `rm -rf`，以及从 npm 安装时用的 `npm rm -g agent-whisker`；检出目录直接删除即可。
+
+## Linux
+
+Linux 上，`npm install -g agent-whisker` 会安装 `agent-whisker` 和 `taskstate`。运行 `agent-whisker init`，然后用 `agent-whisker sessions sync` 按需同步，或用 `agent-whisker service run` 在前台持续同步。要让它随登录启动，可在 systemd `--user` 服务的 `ExecStart` 里填写可执行文件的绝对路径及参数 `service run`。手动注册 MCP 时同样用绝对路径，参数为 `mcp`；Linux 不支持 `install --apply`。
 
 ## Windows
 

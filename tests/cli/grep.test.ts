@@ -484,9 +484,10 @@ test("grep names -F when the pattern is no regular expression, and reports core'
   const { run, hosts } = await library(t);
   const bad = await run(["(unclosed"]);
   assertExit(bad, 1, "an invalid regular expression");
-  assert.match(bad.stderr, /^error: InvalidArgument: [^\n]*(-F|fixed)[^\n]*\n$/);
+  assert.match(bad.stderr, /^error: InvalidArgument: [^\n]*pass -F[^\n]*\n$/);
   assert.equal(bad.stdout, "");
   assertExit(await run(["-F", "(unclosed"]), 0, "-F takes it as it is");
+  assert.match((await run(["-A", "25", "x"])).stderr, /-A\/--after-context must/);
   const tooMany = await run(["-m", "0", "x"]);
   assertExit(tooMany, 1, "-m 0");
   assert.match(tooMany.stderr, /^error: InvalidArgument: /);

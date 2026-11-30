@@ -23,8 +23,8 @@ import { checkBudget, checkIntegerFrom, checkQueryObject, firstLocator, growWind
 // Constants and types
 // ---------------------------------------------------------------------------
 
-/** Document version format: 64 lowercase hex characters. */
-const VERSION_PATTERN = /^[0-9a-f]{64}$/;
+/** Accepted explicit document version: full hash or cursor-length prefix. */
+const VERSION_PATTERN = /^(?:[0-9a-f]{12}|[0-9a-f]{64})$/;
 
 /**
  * readSection maxBytes: default 16384, no maximum, for the same reason as the catalog limit. A smaller value than 4,
@@ -539,7 +539,7 @@ function checkOffset(value: unknown, what: string): number | undefined {
 
 /**
  * Validate readSection arguments, choose the locator used, and return a copy with defaults filled.
- * Throws InvalidArgument for non-plain objects, extra fields, invalid scopes/docId/maxTier, supplied version not 64 lowercase hex characters,
+ * Throws InvalidArgument for non-plain objects, extra fields, invalid scopes/docId/maxTier, supplied version not a full hash or a cursor-length prefix,
  * supplied section not a non-negative safe integer, supplied start/end not integers, supplied page not a safe integer
  * >= 1, supplied chunk/before/after not non-negative safe integers, supplied from not a next as readSection writes it
  * (parseNext), version not starting with the prefix from carries, maxBytes not a safe integer, or supplied outline or
@@ -560,7 +560,7 @@ function checkReadSectionQuery(query: unknown): CheckedSectionQuery {
   const maxTier = checkTier(fields.maxTier);
   const version = fields.version;
   if (version !== undefined && (typeof version !== "string" || !VERSION_PATTERN.test(version))) {
-    throw invalidArgument("version must be 64 lowercase hexadecimal characters");
+    throw invalidArgument("version must be a full 64-character lowercase hexadecimal hash or its 12-character prefix");
   }
   const section = fields.section;
   if (section !== undefined && (typeof section !== "number" || !Number.isSafeInteger(section) || section < 0)) {
@@ -672,16 +672,18 @@ function pinVersion(db: DatabaseSync, query: CheckedSectionQuery): Lookup {
     const doc = documentRow.get(query.maxTier, scope, query.docId);
     if (doc === undefined) continue;
     let version: string | null;
-    if (query.version !== undefined) version = query.version;
-    else if (query.from !== undefined) {
+    const prefix = query.version ?? query.from?.version;
+    if (query.version !== undefined && query.version.length !== NEXT_VERSION_CHARS) version = query.version;
+    else if (prefix !== undefined) {
       // At most two rows tell none, one and several apart; the primary key keeps this to the document's own versions.
       const named = db
         .prepare(
           `SELECT version FROM versions
             WHERE max_tier = ? AND scope = ? AND doc_id = ? AND substr(version, 1, ?) = ? LIMIT 2`,
         )
-        .all(query.maxTier, scope, query.docId, NEXT_VERSION_CHARS, query.from.version);
-      if (named.length !== 1) return { missing: named.length === 0 ? "from" : "ambiguous", scope };
+        .all(query.maxTier, scope, query.docId, NEXT_VERSION_CHARS, prefix);
+      if (named.length !== 1)
+        return { missing: named.length > 1 ? "ambiguous" : query.version ? "version" : "from", scope };
       version = String(named[0]?.version);
     } else version = doc.current_version === null ? null : String(doc.current_version);
     if (version === null) return { missing: "no-version", scope };
@@ -711,6 +713,8 @@ function lookupError(query: CheckedSectionQuery, lookup: Exclude<Lookup, { found
     return fromInvalid(`document ${query.docId} has no version starting ${query.from?.version}`);
   }
   if (lookup.missing === "ambiguous") {
+    if (query.version)
+      return invalidArgument(`version ${query.version} starts several versions; give the full 64-character version`);
     return invalidArgument(
       `from names version ${query.from?.version}…, which starts several versions of document ${query.docId}; give version too`,
     );

@@ -78,17 +78,21 @@ const doctorRow = async (host: FakeHost, id: string) => {
   return checks.find((check) => check.id === id) ?? assert.fail(id);
 };
 
-test("nudge on Windows starts the service when it is not running, and its output and exit code are the same", async (t: TestContext) => {
+test("nudge on Windows starts the service when it is not running, and reports whether it is running yet", async (t: TestContext) => {
   const { machine, host, home, launcher } = await ready(t);
   const nudged = await machineCli(host, ["nudge", "--json"]);
   assert.equal(nudged.code, 0);
-  assert.deepEqual(JSON.parse(nudged.stdout), { nudged: true });
+  assert.deepEqual(JSON.parse(nudged.stdout), { nudged: true, running: false });
   assert.deepEqual(host.started, [expectedStart(host, launcher, home)]);
   assert.equal(host.started[0]?.args[0], wrapperPathOf(host), "the service package builds the path the CLI does");
 
   const refusing = windowsHost(machine, { startsDetached: false });
   const failed = await machineCli(refusing, ["nudge", "--json"]);
-  assert.deepEqual([failed.code, JSON.parse(failed.stdout)], [0, { nudged: true }], "a failed start changes nothing");
+  assert.deepEqual(
+    [failed.code, JSON.parse(failed.stdout)],
+    [0, { nudged: true, running: false }],
+    "a failed start changes nothing",
+  );
 
   const mac = machine.host();
   assert.equal((await machineCli(mac, ["nudge"])).code, 0);

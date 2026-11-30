@@ -421,6 +421,10 @@ export function serviceStatus(host: Host): ServiceStatus {
   return { initialised: true, running: serviceLockHeld(paths), state: readState(paths) };
 }
 
+export function serviceRunning(home: string): boolean {
+  return serviceLockHeld(servicePaths(home));
+}
+
 /**
  * Nudge via nudgeStore({ home: resolveHome(...), nowMs: host.now() }); the next tick sees the
  * changed mtime and runs. Return true if nudged, false without changes if home is not a store.

@@ -2,7 +2,7 @@
 // and synthetic configuration; every run checks that no command that changes installation state was called.
 import assert from "node:assert/strict";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
 import { initStore } from "../../packages/core/src/index.ts";
@@ -337,9 +337,11 @@ test("doctor changes nothing", { skip: MADE_UP_MACOS }, async (t: TestContext) =
     assert.deepEqual(treeState(machine.root), before, `doctor changed a file on ${what}`);
     assert.deepEqual(machine.mutations, [], `doctor ran a command that changes ${what}`);
     for (const call of host.calls.slice(callsBefore)) {
-      // Every command other than the keychain carries the 10-second deadline (private-key storage uses its own deadline,
-      // see keystore.ts; here the key uses the file implementation and runs no command).
-      assert.equal(call.timeoutMs, 10_000, `${call.command} ${call.args.join(" ")} runs with a 10 s deadline`);
+      // Only the two cold-start probes get more than ten seconds; this fixture uses file-backed keys.
+      const cold =
+        (basename(call.command) === "codex" && call.args.join(" ") === "plugin list --json") ||
+        call.args.join(" ") === "library mcp show agent-whisker";
+      assert.equal(call.timeoutMs, cold ? 120_000 : 10_000, `${call.command} ${call.args.join(" ")}`);
     }
     check?.();
     assertKnownCommandsOnly(machine);
@@ -396,11 +398,7 @@ test("on Windows doctor names the rows it cannot check there yet and runs no log
     "antigravity-plugin",
   ];
   for (const id of CHECK_IDS.filter((id) => !checked.includes(id))) {
-    assert.equal(
-      expect(result, id, "warn"),
-      "not on Windows yet: install sets this up, and doctor finds programs through a login shell, only on macOS and Linux",
-      id,
-    );
+    assert.equal(expect(result, id, "warn"), "doctor does not check this integration on Windows yet", id);
   }
   expect(result, "cli", "ok");
   expect(result, "store", "ok");
@@ -504,6 +502,22 @@ test("doctor reports which Herdr is installed and whether the mod is current", {
   }
 });
 
+test("Linux doctor recommends a foreground service and never the unsupported installer", async (t) => {
+  const machine = fakeMachine(t);
+  const host = machine.host({ platform: "linux" });
+  const result = await machineCli(host, ["doctor"]);
+  assert.match(result.stdout, /agent-whisker service run/);
+  assert.match(result.stdout, /agent-whisker sessions sync/);
+  assert.match(result.stdout, /agent-whisker init/);
+  assert.doesNotMatch(result.stdout, /install --apply/);
+  const home = join(machine.homeDir, ".agent-whisker");
+  initStore({ home, deviceId: "made-up" });
+  mkdirSync(join(home, "run"), { recursive: true });
+  writeFileSync(join(home, "run", "service.json"), JSON.stringify({ lastError: { code: "Busy", message: "locked" } }));
+  assert.match((await machineCli(host, ["doctor"])).stdout, /the last round failed at .* with Busy: locked/);
+  assert.deepEqual(machine.mutations, []);
+});
+
 // Guards doctor's converter check: an extra convert line reports whether pdftotext, qpdf and
 // pandoc are present and their versions (asked directly via PATH, the same way ingest runs them); missing pdftotext
 // or pandoc is warn (that format cannot be ingested), missing qpdf is warn (PDFs get no sections). Output is tested
@@ -514,9 +528,11 @@ test("doctor reports the converters, and each missing one is a warning", async (
   assert.equal(expect(await doctor(all.host()), "convert", "ok"), "pdftotext 26.03.0; qpdf 12.4.0; pandoc 3.10.2");
   assertKnownCommandsOnly(all);
   const says: Record<Converter, RegExp> = {
-    pdftotext: /^pdftotext not found, so \.pdf files cannot be ingested; qpdf 12\.4\.0; pandoc 3\.10\.2$/,
-    qpdf: /^pdftotext 26\.03\.0; qpdf not found, so PDF files are ingested without sections; pandoc 3\.10\.2$/,
-    pandoc: /^pdftotext 26\.03\.0; qpdf 12\.4\.0; pandoc not found, so \.docx files cannot be ingested$/,
+    pdftotext:
+      /^pdftotext not found, so \.pdf files cannot be ingested; install Poppler \(poppler on Homebrew, poppler-utils on Debian\/Ubuntu\); qpdf 12\.4\.0; pandoc 3\.10\.2$/,
+    qpdf: /^pdftotext 26\.03\.0; qpdf not found, so PDF files are ingested without sections; install qpdf; pandoc 3\.10\.2$/,
+    pandoc:
+      /^pdftotext 26\.03\.0; qpdf 12\.4\.0; pandoc not found, so \.docx files cannot be ingested; install pandoc$/,
   };
   for (const name of CONVERTERS) {
     const machine = fakeMachine(t, { converters: { [name]: false } });

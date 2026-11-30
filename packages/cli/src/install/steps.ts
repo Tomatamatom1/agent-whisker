@@ -3,7 +3,7 @@
 // changes happen only through explicitly named actions. Nothing is required: a step for a program that is not
 // installed has nothing to do.
 import { existsSync } from "node:fs";
-import { dirname } from "node:path";
+import { basename, dirname } from "node:path";
 import { AGENTS_ENV, HARNESS_NAMES, type Harness, type Host, RERANK_ENV, resolveHome } from "@agent-whisker/core";
 import { foreignPlist, installService, launchAgentState, restartService } from "@agent-whisker/service";
 import { type CommandContext, errorText } from "../command.ts";
@@ -78,6 +78,8 @@ import {
   HERDR_TUI,
   HERDR_TUI_NAME,
   herdrPluginIds,
+  isLauncherPath,
+  isWantedNode,
   LAUNCHER_NAME,
   LOGIN_NODE_SCRIPT,
   type Lookup,
@@ -90,9 +92,11 @@ import {
   runCommands,
   SERVER_NAME,
   StepFailure,
+  samePath,
   shellArgv,
   shellLine,
   unrecognised,
+  WANTED_NODE_TEXT,
 } from "./external.ts";
 import { APP_HOME_ENV, appHomeText, inspectMod, installMod, MOD_FILES } from "./herdr-mod.ts";
 import {
@@ -337,32 +341,42 @@ export function notOnWindows(host: Pick<Host, "platform">, id: StepId): Checked 
 
 const STEPS: readonly Step[] = [
   {
-    // Check: the chosen login shell (shellArgv) finds a node, of any version: pi and the Claude Code plugin's hooks
-    // run on it, and nothing this installer sets up needs it in agent-whisker's range (the launcher names the Node that
-    // ran install, and the pi extension starts the launcher). With both pi and Claude Code off, nothing needs it: it
-    // passes, asking nothing. No action: installing or switching the default Node affects the whole machine, so it is
-    // left to a person. A failure does not block other steps.
+    // Compare the host's Node with the shell's when pi or Claude Code uses it. Never switch Node for the user.
     id: "node",
     deps: [],
     hasAction: false,
     check(s) {
       if (isOff(s.ctx.agents, "pi") && isOff(s.ctx.agents, "claude")) {
+        if (!isWantedNode(s.ctx.host.nodeVersion)) {
+          return {
+            ok: false,
+            detail: `install runs node ${s.ctx.host.nodeVersion}; agent-whisker requires Node ${WANTED_NODE_TEXT}`,
+            ...NO_ACTION,
+          };
+        }
         const detail =
           "pi and Claude Code are off for agent-whisker, so nothing install sets up runs on the login shell's node";
         return { ok: true, detail, ...NO_ACTION };
       }
       const again = `check again with: ${s.ctx.host.platform === "win32" ? "node --version" : shellLine(shellArgv(s.ctx.host, true, LOGIN_NODE_SCRIPT))}`;
-      const found = loginNode(s.ctx.host);
+      const host = s.ctx.host;
+      const where = host.platform === "win32" ? "this process's PATH" : "the login shell";
+      const running = `install runs node ${host.nodeVersion} (${host.execPath})`;
+      const found = loginNode(host);
       if (found.kind === "unknown") return { ok: false, detail: `${found.why}; ${again}`, ...NO_ACTION };
       if (found.kind === "missing") {
         return {
           ok: false,
-          detail: `the login shell finds no node; install Node and make it the default node, then ${again}`,
+          detail: `${where} finds no node; ${running}; make a supported Node available there, then ${again}`,
           ...NO_ACTION,
         };
       }
       const { path, version } = found.node;
-      return { ok: true, detail: `the login shell runs node ${version} (${path})`, ...NO_ACTION };
+      const ok = isWantedNode(version) && isWantedNode(host.nodeVersion);
+      const detail = [`${where} runs node ${version} (${path})`];
+      if (version !== host.nodeVersion || !samePath(path, host.execPath)) detail.push(running);
+      if (!ok) detail.push(`agent-whisker requires Node ${WANTED_NODE_TEXT}`);
+      return { ok, detail: detail.join("; "), ...NO_ACTION };
     },
   },
   {
@@ -1093,14 +1107,28 @@ function keptText(
  * in place, since `command -v` finds no file that is not there and s.lookup keeps its first answer for the run.
  */
 function notFoundText(s: StepContext): string {
-  if (s.lookup(LAUNCHER_NAME).kind !== "missing") return "";
-  if (s.ctx.host.platform === "win32") {
+  const found = s.lookup(LAUNCHER_NAME);
+  const windows = s.ctx.host.platform === "win32";
+  if (found.kind === "unknown" || (found.kind === "found" && isLauncherPath(found.path, s.wrapper, windows))) return "";
+  const reason =
+    found.kind === "found"
+      ? `${found.path} takes precedence over ${s.wrapper}`
+      : `${dirname(s.wrapper)} is not on ${windows ? "this process's PATH" : "the login shell's PATH, so agent-whisker and taskstate are not found by name until it is"}`;
+
+  if (windows) {
     const dir = dirname(s.wrapper).replaceAll("'", "''");
-    const line = `[Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path', 'User') + ';${dir}', 'User')`;
-    return `${dirname(s.wrapper)} is not on this process's PATH, so ${LAUNCHER_NAME} and taskstate are not found by name until it is on your user PATH (install never changes PATH); in PowerShell: ${line}, then open a new terminal`;
+    const line = `[Environment]::SetEnvironmentVariable('Path', '${dir};' + [Environment]::GetEnvironmentVariable('Path', 'User'), 'User')`;
+    return `${reason}; put the launcher directory first on your user PATH (install never changes PATH); in PowerShell: ${line}, then open a new terminal`;
   }
-  const line = `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zprofile`;
-  return `${dirname(s.wrapper)} is not on the login shell's PATH, so ${LAUNCHER_NAME} and taskstate are not found by name until it is; for zsh: ${line}, then open a new terminal`;
+  const shell = basename(s.ctx.host.env.SHELL || "zsh");
+  if (!["fish", "bash", "sh", "zsh"].includes(shell))
+    return `${reason}; put ${dirname(s.wrapper)} first on your shell's PATH`;
+  const profile = shell === "bash" ? "~/.bash_profile" : shell === "sh" ? "~/.profile" : "~/.zprofile";
+  const line =
+    shell === "fish"
+      ? `echo 'fish_add_path --prepend --move "$HOME/.local/bin"' >> ~/.config/fish/config.fish`
+      : `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ${profile}`;
+  return `${reason}; for ${shell}: ${line}, then open a new terminal`;
 }
 
 /**

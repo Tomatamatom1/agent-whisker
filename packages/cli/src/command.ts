@@ -91,6 +91,7 @@ export type CommandContext = {
 export type Command = {
   name: string; // e.g. "project"; subcommands are split by the command
   summary: string; // one-line description listed in help
+  help?: string;
   usage: string; // usage, one or more lines
   needsStore: boolean; // the command needs an initialised data directory
   checksIntegrity: boolean; // run quick_check on open (init, ingest, project and doctor only)
@@ -141,8 +142,24 @@ export class CliError extends Error {
  * may carry file names, arguments and other outside text.
  * The stack and cause are not written: a person only needs the sentence. No side effects.
  */
-export function errorLine(error: unknown, prefix?: string): string {
-  const { code, message } = describeError(error);
+export function errorLine(error: unknown, prefix?: string, command?: string): string {
+  const { code, message: original } = describeError(error);
+  let message = original;
+  if (code === "InvalidArgument") {
+    if (command === "grep" || command === "sessions")
+      message = message.replace("; pass fixed to search", "; pass -F to search");
+    if (command === "grep")
+      message = message
+        .replace(/^after must /, "-A/--after-context must ")
+        .replace(/^before must /, "-B/--before-context must ");
+    if (command === "sessions")
+      message = message
+        .replace(/^cwd must /, "--cwd-prefix must ")
+        .replace(
+          /^role must be dialogue, user, assistant or tool$/,
+          "--role must be dialogue, user, assistant, tool or all",
+        );
+  }
   const said = prefix === undefined ? message : `${prefix}: ${message}`;
   return `error: ${code}: ${displayField(oneLine(said))}\n`;
 }
@@ -194,7 +211,7 @@ export function listOf(items: readonly string[]): string {
  * Writes a command's result: when ctx.json is true, value serialised as one JSON line (no whitespace) to stdout;
  * otherwise each line of text plus a newline to stdout. An empty text array writes nothing. Side effects: host.out only.
  */
-export function writeResult(ctx: CommandContext, value: unknown, text: readonly string[]): void {
+export function writeResult(ctx: Pick<CommandContext, "host" | "json">, value: unknown, text: readonly string[]): void {
   if (ctx.json) {
     ctx.host.out(`${JSON.stringify(value)}\n`);
     return;

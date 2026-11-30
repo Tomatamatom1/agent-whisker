@@ -63,7 +63,7 @@ background to be woken when another session has new entries or has stopped chang
 - `agents/recall.md`: the `agent-whisker:recall` subagent, for a question about earlier work asked in the user's own
   words: it searches the sessions and the library with several wordings, opens the hits, and answers with verbatim
   quotes and where each is (session and entry, document and page), so the searching stays out of the main
-  conversation. It runs on `haiku` and has every tool but `Write`, `Edit` and `NotebookEdit`.
+  conversation. It runs on `haiku` and can use only `ToolSearch` and the agent-whisker MCP tools (`mcp__agent-whisker__*`, `mcp__plugin_agent-whisker_agent-whisker__*`); `Write`, `Edit`, `NotebookEdit` and `Bash` are explicitly disabled.
 - `skills/task-state/SKILL.md`: the `agent-whisker:task-state` skill: when to open a task, how to state an
   expectation, what to report before a review, when and on which model to start the review, and how to wait for a
   review that runs in another session.

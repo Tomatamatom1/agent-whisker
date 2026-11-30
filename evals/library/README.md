@@ -16,7 +16,7 @@ evals/library/
 
 ## Corpus
 
-`corpus/` is a frozen snapshot of seven current product documents, copied byte for byte from `docs/` on 2026-11-23, keeping their paths relative to `docs/`:
+`corpus/` is a frozen snapshot of seven project documents as they stood at the time, copied byte for byte from `docs/` on 2026-11-23, keeping their paths relative to `docs/`:
 
 | Corpus file | Original |
 | --- | --- |
@@ -28,7 +28,7 @@ evals/library/
 | `specs/sessions.md` | `sessions.md`, a design note |
 | `specs/shared-primitives.md` | `shared-primitives.md`, a design note |
 
-The originals have since been rewritten in English; the corpus keeps the snapshot. The corpus is a copy rather than a read of `docs/` because the documents keep changing; evidence would move and scores would stop being comparable. **Do not edit files under `corpus/`** and do not sync newer versions in. Replacing the corpus means writing a new question set and baseline.
+These are historical sources, not a list of current project files. The evaluation reads the frozen copies rather than the live guides so that evidence and scores stay comparable. **Do not edit files under `corpus/`** or sync newer versions in. Replacing the corpus means writing a new question set and baseline.
 
 The corpus is mostly Chinese prose mixed with English terms, identifiers, table names and error codes, which is the mixed-language text search has to handle. One file (`architecture.md`) is English.
 
@@ -144,6 +144,6 @@ Missed in the top 8 (4): q15, q32, q39, q50.
 
 | Date | Change | Scores | Why accepted |
 | --- | --- | --- | --- |
-| 2026-11-23 | New corpus (seven current product documents) and 61 new questions replace the development-era corpus and its 81 questions | New baseline; not comparable with the old one | Development-era documents no longer live in this repository |
+| 2026-11-23 | New corpus (seven project documents as they stood at the time) and 61 new questions replace the development-era corpus and its 81 questions | New baseline; not comparable with the old one | Development-era documents no longer live in this repository |
 | 2026-11-29 | `t1` → `t3`: `jieba-wasm` word segmentation, overlapping bigrams in Han words of three or more characters, and Chinese question stopwords | Mixed-language recall@1 rose from 0.615 to 0.769 versus `t1`; question recall@3 rose from 0.680 to 0.800 versus `t2` | The unchanged corpus still rewards exact compounds, while a question about 那半行 now finds 半行: q31 moved from rank 8 to 2 and q36 from outside the top 8 to rank 4 versus `t2` |
 | 2026-11-30 | Ignore English question filler and normalize sentence punctuation in queries only; index stays at `t3` | q37 moved from rank 8 to 3; q61 entered at rank 8 | The other 59 ranks were unchanged; 9 of 24 metric cells improved and none fell |

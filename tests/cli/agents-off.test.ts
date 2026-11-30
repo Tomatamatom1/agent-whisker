@@ -101,7 +101,7 @@ test("with codex off, sessions sync, status, search, read and wait leave Codex a
   const status = run(w, ["sessions", "status"], off);
   assert.match(
     status.stdout,
-    /^codex {3}off \(AGENT_WHISKER_AGENTS\): 1 session kept, 2026-03-02 to 2026-03-02, not shown$/m,
+    /^codex {7}off \(AGENT_WHISKER_AGENTS\): 1 session kept, 2026-03-02 to 2026-03-02, not shown$/m,
   );
   const found = run(w, ["sessions", "search", "lantern"], off);
   assert.ok(found.stdout.includes("the lantern by the gate") && !found.stdout.includes("for the shed"), found.stdout);

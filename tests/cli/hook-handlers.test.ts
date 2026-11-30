@@ -2,7 +2,8 @@
 // `commandWindows` and its generated Antigravity cmd.exe line name the same program, subcommand and arguments. A handler
 // added to a file and not to the table, or the other way round, fails here.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
@@ -11,6 +12,7 @@ import {
   type Handler,
   windowsLine,
 } from "../../packages/cli/src/install/handlers.ts";
+import { tempRoot } from "./cli-helpers.ts";
 
 const PLUGINS = join(import.meta.dirname, "..", "..", "packages");
 const readJson = (...path: string[]): unknown => JSON.parse(readFileSync(join(PLUGINS, ...path), "utf8"));
@@ -68,9 +70,9 @@ test("Claude Code: every POSIX line is a row of the table, and the file has no W
   });
 });
 
-test("Codex: every POSIX line and its commandWindows name the row's program and words, the Windows line a plain call", () => {
+test("Codex: every POSIX line and its commandWindows name the row's program and words", () => {
   checkFile(nested(readJson("claude-plugin", "hooks", "codex.json")), "codex", (line, row) => {
-    assert.equal(line.commandWindows, windowsLine(row), "commandWindows is the plain call by name");
+    assert.equal(line.commandWindows, windowsLine(row));
     assert.equal(callOf(line.commandWindows ?? ""), same(row));
   });
 });
@@ -91,6 +93,34 @@ test("Antigravity: the committed file's POSIX lines and the cmd.exe file generat
   });
 });
 
-test("the Windows lines are plain calls: no POSIX shell syntax for cmd.exe or PowerShell to choke on", () => {
-  for (const row of HANDLERS) assert.doesNotMatch(windowsLine(row), /[;&|<>$"'`]|\/dev\/null/, windowsLine(row));
+test("the Windows lines use cmd for redirection and return success even if a hook is missing", () => {
+  for (const row of HANDLERS) {
+    const redirect = row.args[0] === "nudge" ? ">nul 2>&1" : "2>nul";
+    assert.equal(windowsLine(row), `cmd.exe /d /c "call ${[row.call, ...row.args].join(" ")} ${redirect} & exit /b 0"`);
+  }
+});
+
+test("cmd.exe hooks are silent when missing, preserve hook stdout and silence nudges", {
+  skip: process.platform !== "win32",
+}, (t) => {
+  const shell = process.env.ComSpec ?? "cmd.exe";
+  for (const row of rows("codex").filter((handler) => handler.event === "SessionStart" || handler.event === "Stop")) {
+    const cwd = tempRoot(t);
+    const run = () =>
+      spawnSync(shell, [windowsLine(row).slice("cmd.exe ".length)], {
+        cwd,
+        env: { SystemRoot: process.env.SystemRoot, PATH: cwd, PATHEXT: ".CMD" },
+        windowsVerbatimArguments: true,
+        encoding: "utf8",
+      });
+    for (const installed of [false, true]) {
+      if (installed)
+        writeFileSync(join(cwd, `${row.call}.cmd`), "@echo hook-output\r\n@echo error 1>&2\r\n@exit /b 42\r\n");
+      const result = run();
+      assert.ifError(result.error);
+      assert.equal(result.status, 0);
+      assert.equal(result.stderr, "");
+      assert.equal(result.stdout.trim(), installed && row.args[0] !== "nudge" ? "hook-output" : "");
+    }
+  }
 });

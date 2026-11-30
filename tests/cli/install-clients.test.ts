@@ -436,7 +436,14 @@ test("client commands run in an empty directory, so a project's local entry is n
     const where = call.cwd ?? "";
     assert.ok(where.startsWith(`${machine.tmp}${sep}`), `${call.command} ${call.args.join(" ")} ran in ${where}`);
     assert.equal(existsSync(where), false, `${where} was removed`);
-    assert.equal(call.timeoutMs, call.args.includes("add") ? 60_000 : 10_000);
+    assert.equal(
+      call.timeoutMs,
+      call.args.includes("add")
+        ? 60_000
+        : basename(call.command) === "codex" && call.args.join(" ") === "plugin list --json"
+          ? 120_000
+          : 10_000,
+    );
   }
   assert.deepEqual(machine.state.claude, { command: launcher, args: ["mcp"] });
   assertKnownCommandsOnly(machine);

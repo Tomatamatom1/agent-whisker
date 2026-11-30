@@ -1,7 +1,7 @@
 // The hook handlers of the three programs that run hooks, as one table: the single source of the Windows lines. A row
 // names the program (its session-source id), the event (and matcher), the program it calls, and the call's words after
 // it. The POSIX lines in
-// the plugin's hook files stay as they are; the Windows line of a row is the plain call by name, which Codex reads
+// the plugin's hook files stay as they are; the Windows line of a row is a quiet, best-effort call by name, which Codex reads
 // as `commandWindows` and which Antigravity gets in a hooks.json generated for cmd.exe at install. A test checks
 // every line of every hook file against these rows, so a copy that drifts fails it.
 import type { Harness } from "@agent-whisker/core";
@@ -56,9 +56,10 @@ export const HANDLERS: readonly Handler[] = [
   row("antigravity", "Stop", "agent-whisker", NUDGE),
 ];
 
-/** A row's Windows line: the program called by name and its words, nothing else (PATHEXT finds the `.cmd`). */
+/** A row's Windows line: a best-effort call that preserves hook output (PATHEXT finds the `.cmd`). */
 export function windowsLine(handler: Handler): string {
-  return [handler.call, ...handler.args].join(" ");
+  const redirect = handler.args[0] === "nudge" ? ">nul 2>&1" : "2>nul";
+  return `cmd.exe /d /c "call ${[handler.call, ...handler.args].join(" ")} ${redirect} & exit /b 0"`;
 }
 
 /**

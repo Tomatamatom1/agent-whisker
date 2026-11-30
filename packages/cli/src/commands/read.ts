@@ -49,7 +49,8 @@ export const readCommand: Command = {
   name: "read",
   summary: "Read a document's outline, chunk, PDF page, section, continuation, or byte range",
   usage:
-    "agent-whisker read <doc-id> [--version <version>] [--from <next> | --start <byte> [--end <byte>] | --chunk <n> | --page <n> | --section <n> [--before <n>] [--after <n>]] [--max-bytes <n>] [--outline]",
+    "agent-whisker read <doc-id> [--version <version>] [--from <next> | --start <byte> [--end <byte>] | (--chunk <n> | --page <n> | --section <n>) [--before <n>] [--after <n>]] [--max-bytes <n>] [--outline]",
+  help: "--version accepts a full hash or its unique 12-character cursor prefix. Competing locators use the first in the order shown; ignored options are reported. --outline alone returns an outline without text.",
   needsStore: true,
   checksIntegrity: false,
   run(ctx) {

@@ -95,12 +95,13 @@ export const sessionsCommand: Command = {
   usage: [
     "agent-whisker sessions status",
     "agent-whisker sessions sync",
-    "agent-whisker sessions search [<query>…] [--parent <session>] [--session <session>] [--harness <name>] [--cwd-prefix <dir>] [--since <date>] [--until <date>] [--limit <n>] [--role <dialogue|user|assistant|tool>] [--no-subagents] [--group session] [--project]",
-    "agent-whisker sessions grep [-F] [-i|-s] [-w] [-l|-c] [-m <n>] [-e <pattern>|--regexp=<pattern>] [--limit <n>] [--parent <session>] [--session <session>] [--harness <name>] [--cwd-prefix <dir>] [--since <date>] [--until <date>] [--role <dialogue|user|assistant|tool>] [--no-subagents] [--project] <pattern>",
+    "agent-whisker sessions search [<query>…] [--parent <session>] [--session <session>] [--harness <name>] [--cwd-prefix <dir>] [--since <date>] [--until <date>] [--limit <n>] [--role <dialogue|user|assistant|tool|all>] [--no-subagents] [--group session] [--project]",
+    "agent-whisker sessions grep [-F] [-i|-s] [-w] [-l|-c] [-m <n>] [-e <pattern>|--regexp=<pattern>] [--limit <n>] [--parent <session>] [--session <session>] [--harness <name>] [--cwd-prefix <dir>] [--since <date>] [--until <date>] [--role <dialogue|user|assistant|tool|all>] [--no-subagents] [--project] <pattern>",
     "agent-whisker sessions read <session> [--from <next> | --at <n> --before <n> | --tail <n>] [--after <n>] [--results]",
     ...WAIT_USAGE,
     "agent-whisker sessions forget <session> [--undo]",
   ].join("\n"),
+  help: "Search takes up to 8 queries, at most 1024 UTF-8 bytes each; quote a multi-word query. Search defaults to dialogue; grep searches all retained roles. Read --results can also recover tool output from an unchanged source file.",
   needsStore: true,
   checksIntegrity: false,
   run(ctx) {
@@ -157,9 +158,9 @@ function status(ctx: CommandContext, args: readonly string[]): number {
  */
 function statusText(result: SessionStatus): string[] {
   if (!result.present) return ["the session index has not been built yet (run: agent-whisker sessions sync)"];
+  const width = Math.max(...result.harnesses.map((h) => h.harness.length));
   const lines = result.harnesses.map((h) => {
-    // Ids up to seven characters line up; a longer one (antigravity) still gets its space.
-    const name = `${h.harness.padEnd(7)} `;
+    const name = `${h.harness.padEnd(width)} `;
     if (h.off === true) {
       const span =
         h.firstMs === null || h.lastMs === null
@@ -207,6 +208,7 @@ function search(ctx: CommandContext, args: readonly string[]): number {
   const filters = filterQuery(values, ctx.cwd);
   return withSessions(ctx, (store) => {
     const result = store.searchSessions({
+      ...(positionals.length && values.role === undefined ? { role: "dialogue" as const } : {}),
       ...filters,
       queries: positionals,
       ...(values.group === undefined ? {} : { group: values.group as "session" }),
@@ -245,7 +247,9 @@ function filterQuery(
     ...(values["cwd-prefix"] === undefined ? {} : { cwd: values["cwd-prefix"] }),
     ...(values.since === undefined ? {} : { since: values.since }),
     ...(values.until === undefined ? {} : { until: values.until }),
-    ...(values.role === undefined ? {} : { role: values.role as NonNullable<SessionSearchQuery["role"]> }),
+    ...(values.role === undefined || values.role === "all"
+      ? {}
+      : { role: values.role as NonNullable<SessionSearchQuery["role"]> }),
     ...(values["no-subagents"] ? { subagents: false } : {}),
     ...(values.project ? { projectCwd: cwd } : {}),
   };
@@ -590,13 +594,17 @@ function forget(ctx: CommandContext, args: readonly string[]): number {
     const result = store.forgetSession(positionals[0] ?? "", values.undo === true);
     const children = result.subagents?.length ?? 0;
     const text =
-      result.sourcePresent === undefined
-        ? `forgot ${result.session}${children === 0 ? "" : ` and ${children} subagent session${children === 1 ? "" : "s"} with it`}`
-        : `undid forget for ${result.session}; ${
-            result.sourcePresent
-              ? "the source file can be collected on the next sync"
-              : "the source file is gone, so the session cannot be collected again"
-          }`;
+      result.already === "forgotten"
+        ? `already forgot ${result.session}`
+        : result.already === "not-forgotten"
+          ? `no forget marker for ${displayField(result.session)}; nothing to undo`
+          : result.sourcePresent === undefined
+            ? `forgot ${result.session}${children === 0 ? "" : ` and ${children} subagent session${children === 1 ? "" : "s"} with it`}`
+            : `undid forget for ${result.session}; ${
+                result.sourcePresent
+                  ? "the source file can be collected on the next sync"
+                  : "the source file is gone, so the session cannot be collected again"
+              }`;
     writeResult(ctx, result, [text]);
     return EXIT.ok;
   });

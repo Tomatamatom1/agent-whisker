@@ -1,6 +1,6 @@
 // Reports the state of the current device, project, service, index and retained sessions, with optional JSON output.
 // Read-only; when the data directory cannot be opened it still reports the service state it can get independently.
-import { openStore, probeStore, type Store, StoreError } from "@agent-whisker/core";
+import { initCreatesStore, openStore, probeStore, type Store, StoreError } from "@agent-whisker/core";
 import { serviceStatus } from "@agent-whisker/service";
 import { type Command, type CommandContext, displayField, EXIT, parseCommandArgs, writeResult } from "../command.ts";
 import { VIEW_MAX_TIER } from "../store-access.ts";
@@ -43,7 +43,7 @@ type StatusReport = {
 export const statusCommand: Command = {
   name: "status",
   summary: "Report the state of agent-whisker on this device: data directory, project, index and service",
-  usage: "agent-whisker status [--json]",
+  usage: "agent-whisker status",
   needsStore: false,
   checksIntegrity: false,
   run(ctx) {
@@ -159,7 +159,10 @@ export function lastSyncFinished(status: Extract<ReturnType<Store["indexStatus"]
 function textLines(report: StatusReport): string[] {
   const row = (label: string, value: string) => `${label.padEnd(13)}${value}`;
   const lines = [row("home", displayField(report.home)), row("initialised", report.initialised ? "yes" : "no")];
-  if (!report.initialised) return lines;
+  if (!report.initialised) {
+    if (initCreatesStore(report.home)) lines.push("run: agent-whisker init");
+    return lines;
+  }
   const { project, index, service } = report;
   const projectText =
     project === null ? "none" : project.name === "" ? project.id : `${displayField(project.name)} (${project.id})`;

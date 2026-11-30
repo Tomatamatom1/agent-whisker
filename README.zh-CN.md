@@ -6,6 +6,8 @@
 
 ## 快速上手
 
+在 Linux 上请按[手动配置指南](packages/cli/README.zh-CN.md#linux)操作，无需运行下方的安装器命令。
+
 从源码检出安装（Node 直接运行 TypeScript；启动器指向该检出目录，请保留仓库位置）：
 
 ```sh
@@ -16,7 +18,7 @@ node packages/cli/src/main.ts install --dry-run
 node packages/cli/src/main.ts install --apply all
 ```
 
-从 npm 安装（正式发布后，或按 [npm 打包说明](packages/cli/README.zh-CN.md#npm-包) 使用 `npm install -g <tarball>` 安装本地构建包）：
+从 npm 安装（或按 [npm 打包说明](packages/cli/README.zh-CN.md#npm-包) 使用 `npm install -g <tarball>` 安装本地构建包）：
 
 ```sh
 npm install -g agent-whisker
@@ -25,7 +27,7 @@ agent-whisker install --apply all
 agent-whisker doctor
 ```
 
-`agent-whisker` 当前为预发布版本（`0.1.0`）。运行需要 Node `>=24.22.1 <25` 或 `>=26.13.0 <27`（macOS 上需将 `~/.local/bin` 加入 `PATH`）。Markdown 和纯文本直接导入；导入 PDF 文本需要 Poppler 的 `pdftotext`（装有 `qpdf` 时同时支持书签读取与页面切分），导入 DOCX 需要 Pandoc `>=2.15`。
+`agent-whisker` `0.1.0` 运行需要 Node `>=24.22.1 <25` 或 `>=26.13.0 <27`（macOS 上需将 `~/.local/bin` 加入 `PATH`）。Markdown 和纯文本直接导入；导入 PDF 文本需要 Poppler 的 `pdftotext`（装有 `qpdf` 时同时支持书签读取与页面切分），导入 DOCX 需要 Pandoc `>=2.15`。
 
 CI 在 macOS、Ubuntu 与 Windows 上运行检查。`agent-whisker install` 在 macOS 和 Windows 上配置启动器、后台同步及已安装的 agent 程序；在 Linux 上可直接使用 CLI、stdio MCP 服务与前台 `service run`。详见 [Windows 安装指南](packages/cli/README.zh-CN.md#windows)。
 

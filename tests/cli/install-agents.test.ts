@@ -295,7 +295,7 @@ test("a program that is off fails no row and is not started: doctor's pi and fra
   const started = host.calls.slice(from).filter((call) => off.includes(call.command) && call.args[0] === "--version");
   assert.deepEqual(started, [], "no program that is off is started for its version");
 
-  m.failNext((line) => line === "/bin/zsh -lc command -v pi", { code: null });
+  m.failNext((line) => line.endsWith("; command -v pi || exit 1"), { code: null });
   const install = await installJson(m.host({ env }), ["--dry-run"]);
   assert.equal(install.byId.node?.status, "ok", install.byId.node?.detail ?? "");
   assert.equal(

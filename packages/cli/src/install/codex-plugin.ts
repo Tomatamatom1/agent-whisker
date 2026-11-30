@@ -12,6 +12,7 @@ import { CLIENT, inEmptyDir, programHome } from "./clients.ts";
 import {
   ask,
   CHECK_TIMEOUT_MS,
+  COLD_CHECK_TIMEOUT_MS,
   exitedText,
   manifestVersion,
   REPO_ROOT,
@@ -115,13 +116,13 @@ export function lookCodexPlugin(host: Host): CodexPluginLook | { kind: "unknown"
 }
 
 /**
- * argv's stdout as JSON, or why not (the command's failure, or unrecognised output). A listing killed at the check
- * bound is said to be most likely Codex's own refresh of its plugin catalogue, with what to run: the first
- * `codex plugin list --json` after a while has been seen to take over a minute, and under a second the time after. The
- * bound is not raised for it: doctor shares it, and how long a refresh takes is up to Codex.
+ * argv's stdout as JSON, or why not. The first plugin list can take over a minute while Codex refreshes its
+ * catalogue, so install and doctor give that command a longer deadline. A timeout names the command to retry.
  */
 function codexJson(host: Host, argv: readonly string[]): { value: unknown } | { why: string } {
-  const answer = inEmptyDir(host, (cwd) => ask(host, argv, CHECK_TIMEOUT_MS, cwd));
+  const answer = inEmptyDir(host, (cwd) =>
+    ask(host, argv, argv === LIST ? COLD_CHECK_TIMEOUT_MS : CHECK_TIMEOUT_MS, cwd),
+  );
   if (answer.kind === "silent" && answer.started) {
     const line = shellLine(argv);
     return {

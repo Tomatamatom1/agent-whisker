@@ -4,6 +4,7 @@
 // does not open connections or classify identity errors. Regular tables are STRICT; FTS5
 // virtual tables cannot be.
 import type { DatabaseSync } from "node:sqlite";
+import { StoreError } from "./errors.ts";
 
 /** Schema and identity of one database. */
 export type Schema = {
@@ -459,4 +460,20 @@ export function applySchema(db: DatabaseSync, schema: Schema): void {
   db.exec(schema.ddl);
   // PRAGMA arguments cannot be bound. Both values are fixed integer constants.
   db.exec(`PRAGMA application_id = ${schema.applicationId}; PRAGMA user_version = ${schema.userVersion};`);
+}
+
+export function missingFtsSupport(cause: unknown): StoreError | undefined {
+  if (
+    cause instanceof Error &&
+    "code" in cause &&
+    cause.code === "ERR_SQLITE_ERROR" &&
+    /no such module: fts5|unrecognized (?:option|parameter): ["']?contentless_delete/i.test(cause.message)
+  ) {
+    return new StoreError(
+      "NotAvailable",
+      "the search index needs SQLite 3.43 or newer with FTS5 and contentless_delete; use a supported official Node build",
+      { cause },
+    );
+  }
+  return undefined;
 }

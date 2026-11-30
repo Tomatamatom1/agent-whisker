@@ -120,7 +120,7 @@ function runConverter(file: SourceFile, spec: ExtractorSpec, program: string, ar
     const kind = spec.extensions.join(", ");
     throw new StoreError(
       "NotAvailable",
-      `${program} is not installed (or could not be started), so ${kind} files cannot be ingested; install it and ingest again`,
+      `${program} is not installed (or could not be started), so ${kind} files cannot be ingested; install ${program === "pdftotext" ? "Poppler (poppler on Homebrew, poppler-utils on Debian/Ubuntu)" : "pandoc"} and ingest again`,
       { details: { program } },
     );
   }

@@ -80,7 +80,7 @@ Other fields are kept as they are. `prepare.py` adds `text`, the extracted file'
 
 ### `questions.jsonl`
 
-One JSON object per line, with exactly these fields; `validate.py` checks every rule in this table:
+One JSON object per line, with exactly these fields; `validate.py` checks the fields, lengths, counts and unique evidence matches. Review the wording and whether the evidence actually answers the question yourself:
 
 | Field | Meaning |
 | --- | --- |

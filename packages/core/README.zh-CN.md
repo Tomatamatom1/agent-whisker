@@ -2,7 +2,7 @@
 
 [English](README.md) · 简体中文
 
-core 负责本地存储：存储的身份标识、日志、blob、reducer、作用域与层级检查、导入、文档与会话检索，以及派生索引的重建。它唯一的运行时依赖是 `jieba-wasm`（WebAssembly 中文分词），也不加载任何 agent 框架。会话适配器解析本机文件；只有配置了重排服务并且开启了重排时，文档检索才会联系它。
+core 负责本地存储：存储的身份标识、日志、blob、reducer、作用域与层级检查、导入、文档与会话检索，以及派生索引的重建。它唯一的运行时依赖是 `jieba-wasm`（WebAssembly 中日韩分词），也不加载任何 agent 框架。会话适配器解析本机文件；只有配置了重排服务并且开启了重排时，文档检索才会联系它。
 
 其他包通过 `src/index.ts` 中的公开 API 打开和查询存储。只有 core 向日志追加事件。留存的会话历史使用另一个单独的权威数据库。`nudgeStore({ home, nowMs })` 更新 `nudgePath(home)` 返回的文件，既不打开存储，也不获取数据库锁。`store.ingestFile` 按[身份规则](../../docs/architecture.zh-CN.md#存储与检索)确定文件对应的文档，返回 `{ docId, version, status, removed, label }`：`status` 是 `added`、`moved`、`updated` 或 `unchanged`；`removed` 表示该文档已被移除（导入从不恢复它）；`label` 是目录和检索结果里显示为 `source` 的内容。
 

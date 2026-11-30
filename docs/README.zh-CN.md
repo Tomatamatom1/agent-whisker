@@ -14,7 +14,7 @@ README、各包指南、本页、架构页、路线图，以及内容评测和�
 | 看看 Codex、pi、Antigravity 或 dsh 在 MCP 服务之外还得到什么、得不到什么 | [CLI](../packages/cli/README.zh-CN.md#各-agent-程序) | `install --apply all`，再运行 `agent-whisker doctor` |
 | 添加文档，或把某个文件夹排除在文档库之外 | [CLI](../packages/cli/README.zh-CN.md#导入) | `agent-whisker ingest <path>`；在文件夹里放一个名为 `.agent-whisker-exclude` 的空文件 |
 | 给一个项目配上它自己的文档 | [CLI](../packages/cli/README.zh-CN.md#项目) | `agent-whisker project add`、`agent-whisker project path add <project-id>` |
-| 在终端里检索文档或会话 | [CLI](../packages/cli/README.zh-CN.md) | `agent-whisker search <words>`、`agent-whisker sessions search <words>` |
+| 在终端里检索文档或会话 | [CLI](../packages/cli/README.zh-CN.md) | `agent-whisker search <query>…`、`agent-whisker sessions search <query>…` |
 | 在客户端里手动注册 MCP 服务 | [MCP](../packages/mcp/README.zh-CN.md#手动注册) | `claude mcp add --scope user agent-whisker -- <launcher> mcp` |
 | 让 agent 在该调用工具时调用 | [CLI](../packages/cli/README.zh-CN.md#各-agent-程序)、[MCP](../packages/mcp/README.zh-CN.md#规则块) | `install --apply all`；`AGENT_WHISKER_LIBRARY_DESCRIPTION` |
 | 记录任务的预期和检查 | [Claude Code 插件](../packages/claude-plugin/README.zh-CN.md) | `taskstate open`、`taskstate run --for <E> -- <command>` |
@@ -27,6 +27,8 @@ README、各包指南、本页、架构页、路线图，以及内容评测和�
 | 接入一个 agent 程序的会话 | [core](../packages/core/README.zh-CN.md#接入一个-agent-程序) | 在 `packages/core/src/session-files.ts` 的 `SESSION_SOURCES` 里加一行，并附上虚构的测试数据 |
 | 评测工具调用流程 | [调用流程](../evals/flow/README.zh-CN.md) | `node evals/flow/run.ts` |
 | 交付之前检查一项改动 | [AGENTS.md](../AGENTS.md#commands) | `run typecheck`、`run lint`、`node --test <files>`；CI 运行 `run check` |
+
+`search` 和 `sessions search` 把每个位置参数当作一条查询，最多 8 条，每条最多 1024 个 UTF-8 字节。用引号把多个词作为一条查询，例如 `agent-whisker search "audit risk"`。
 
 ## 指南与设计
 

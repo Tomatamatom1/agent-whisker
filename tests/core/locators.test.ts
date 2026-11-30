@@ -693,6 +693,14 @@ test("next continues a cut read inside what was asked and on the same version", 
   assert.ok(rest.every((piece) => piece.version === guide.version));
   const pinned = store.readSection({ ...view, docId: guide.docId, from: next, version: guide.version, maxBytes: 1000 });
   assert.deepEqual(pinned, rest[0]);
+  assert.deepEqual(
+    store.readSection({ ...view, docId: guide.docId, from: next, version: guide.version.slice(0, 12), maxBytes: 1000 }),
+    pinned,
+  );
+  assert.equal(
+    store.readSection({ ...view, docId: guide.docId, version: guide.version.slice(0, 12) }).version,
+    guide.version,
+  );
   const other = throwsStoreError(
     () => store.readSection({ ...view, docId: guide.docId, from: next, version: changed.version }),
     "InvalidArgument",

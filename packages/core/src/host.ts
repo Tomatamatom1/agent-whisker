@@ -51,6 +51,7 @@ export type Host = {
   onFileOperation?: (operation: { op: "mkdir" | "write" | "rename" | "remove"; path: string; from?: string }) => void;
   platform: "darwin" | "linux" | "win32"; // any other process.platform value maps to "linux"
   env: Readonly<Record<string, string | undefined>>;
+  uid?: number;
   homeDir: string; // user's home directory, absolute
   cwd: string; // process working directory, absolute
   hostname: string;
@@ -186,6 +187,7 @@ export function systemHost(): Host {
   for (const name of WITHHELD_ENV) delete childEnv[name];
   const host: Host = {
     platform: platformOf(process.platform),
+    ...(process.getuid ? { uid: process.getuid() } : {}),
     env,
     homeDir: homedir(),
     cwd: process.cwd(),

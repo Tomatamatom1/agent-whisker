@@ -245,8 +245,8 @@ type Session = { where: Where; text: Promise<string>; view: string; views: Promi
  *   info with identifiers and counts, never a project's name or a document's title; warning for a data directory
  *   not initialised, a missing, slow or unknown launcher; error with the code otherwise.
  * - session_start starts `agent-whisker hook pi` and the first view (takeView) without waiting for them, then
- *   runs `agent-whisker nudge --json` (limits.check), which checks the data directory's layout without opening a
- *   database and nudges the service, and warns at most once per extension instance.
+ *   runs `agent-whisker nudge --json` (limits.check), which checks the layout and nudges the service without opening
+ *   the store, and warns at most once per extension instance.
  * - before_agent_start sets the section agent_whisker to the start text and agent_whisker_task to the task's view, each
  *   when there is one, once the answers started before the run are in or killed at their bound.
  * - tool_call gives a bash call that names taskstate to `taskstate hook pre-bash pi`, which names the writer in front
@@ -843,7 +843,7 @@ function notify(ctx: PiContext, notice: { message: string; type: "info" | "warni
 
 /**
  * Factory pi loads: the launcher and taskstate by their names on the PATH of pi's process. The start check waits 5
- * seconds: `nudge --json` opens no database and takes no lock, about 100 ms, and 5 seconds is what the Claude Code
+ * seconds: `nudge --json` does not wait for the store's maintenance lock, and 5 seconds is what the Claude Code
  * plugin's hooks get, as each hook child does here. /agent-whisker waits 10 seconds: `status --json` may wait 5 seconds
  * for a database lock held by maintenance, besides starting. A wait's child is killed 30 seconds past its own
  * --timeout: the command's own bound is that timeout plus one poll, which for --new may wait 5 seconds for a lock.

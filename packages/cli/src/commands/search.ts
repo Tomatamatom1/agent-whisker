@@ -55,6 +55,7 @@ export const searchCommand: Command = {
   summary: "Search the documents of the current project and the user's notes",
   usage:
     "agent-whisker search <query>… [--limit <n>] [--kind <kind>] [--folder <folder>] [--question <text>] [--no-rerank] [--group document] [--max-excerpt-bytes <n>] [--widen]",
+  help: "Supply up to 8 queries, at most 1024 UTF-8 bytes each; quote a multi-word query.",
   needsStore: true,
   checksIntegrity: false,
   async run(ctx) {

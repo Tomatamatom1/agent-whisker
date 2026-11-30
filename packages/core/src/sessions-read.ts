@@ -426,7 +426,23 @@ function checkRead(query: unknown): CheckedRead {
  * What a forget did: the stable id of the session forgotten and, of a main session, those of the subagent sessions
  * forgotten with it (linkedChildren), in id order; or, on undo, the id taken back and whether its source still exists.
  */
-export type ForgetResult = { session: string; subagents?: string[]; sourcePresent?: boolean };
+export type ForgetResult = {
+  session: string;
+  subagents?: string[];
+  sourcePresent?: boolean;
+  already?: "forgotten" | "not-forgotten";
+};
+
+const FORGOTTEN_ROWS = "SELECT id, path, native_id, main FROM forgotten";
+
+function forgottenRow(db: DatabaseSync, session: string) {
+  const byId = db.prepare(`${FORGOTTEN_ROWS} WHERE id = ?`).get(session);
+  if (byId) return byId;
+  const byNative = db.prepare(`${FORGOTTEN_ROWS} WHERE native_id = ? AND main = 1`).all(session);
+  // One session collected under several paths is one; main sessions of two sources sharing the id are not.
+  if (new Set(byNative.map((r) => sourcePrefix(String(r.id)))).size > 1) throw noSuchSession(session);
+  return byNative[0];
+}
 
 /**
  * Forget a session, with the subagent sessions the store links to it, or undo a forget.
@@ -448,19 +464,13 @@ export function storeForgetSession(ctx: CallContext, session: string, undo: bool
   try {
     if (undo) {
       return inKeptWriteTx(db, () => {
-        const columns = "SELECT id, path, native_id, main FROM forgotten";
-        const byId = db.prepare(`${columns} WHERE id = ?`).get(session);
-        const byNative =
-          byId === undefined ? db.prepare(`${columns} WHERE native_id = ? AND main = 1`).all(session) : [];
-        // One session collected under several paths is one; main sessions of two sources sharing the id are not.
-        const row =
-          byId ?? (new Set(byNative.map((r) => sourcePrefix(String(r.id)))).size === 1 ? byNative[0] : undefined);
-        if (row === undefined) throw noSuchSession(session);
+        const row = forgottenRow(db, session);
+        if (!row) return { session, already: "not-forgotten" };
         const id = String(row.id);
         const rows =
           row.main === 1 && typeof row.native_id === "string" && row.native_id !== ""
             ? db
-                .prepare(`${columns} WHERE native_id = ? AND substr(id, 1, ?) = ?`)
+                .prepare(`${FORGOTTEN_ROWS} WHERE native_id = ? AND substr(id, 1, ?) = ?`)
                 .all(row.native_id, sourcePrefix(id).length, sourcePrefix(id))
             : [row];
         const present = rows.some((r) => r.main === row.main && sourcePresent(String(r.path)));
@@ -470,7 +480,9 @@ export function storeForgetSession(ctx: CallContext, session: string, undo: bool
       });
     }
     db.exec("PRAGMA secure_delete = ON");
-    const result = inKeptWriteTx(db, () => {
+    const result = inKeptWriteTx(db, (): ForgetResult => {
+      const forgotten = forgottenRow(db, session);
+      if (forgotten) return { session: String(forgotten.id), already: "forgotten" };
       const found = findSession(db, session);
       const children = found.subagent ? [] : linkedChildren(db, found);
       const record = db.prepare("INSERT INTO forgotten VALUES (?, ?, ?, ?)");

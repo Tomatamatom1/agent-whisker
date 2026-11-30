@@ -7,7 +7,7 @@ export const extractCommand: Command = {
   name: "extract",
   summary: "Extract typed fields from a library document, local files, or supplied text with Clairic",
   usage:
-    "agent-whisker extract [<doc-or-path>…] --fields <json> [--pages 1,2] [--state <text>] [--source-only] [--reference-date YYYY-MM-DD] [--url <url>] [--model <model>] [--json]",
+    "agent-whisker extract [<doc-or-path>…] --fields <json> [--pages 1,2] [--state <text>] [--source-only] [--reference-date YYYY-MM-DD] [--url <url>] [--model <model>]",
   needsStore: false,
   checksIntegrity: false,
   async run(ctx) {
@@ -31,7 +31,7 @@ export const extractCommand: Command = {
     } catch {
       throw new UsageError("--fields must be valid JSON");
     }
-    if (values.pages !== undefined && !/^\d+(,\d+)*$/.test(values.pages))
+    if (values.pages !== undefined && !/^[1-9]\d*(,[1-9]\d*)*$/.test(values.pages))
       throw new UsageError("--pages requires comma-separated positive page numbers");
     const input = {
       fields: validateExtractFields(parsed),
@@ -42,6 +42,8 @@ export const extractCommand: Command = {
       url: values.url,
       model: values.model,
     };
+    if (!positionals.length && !values.state?.trim())
+      throw new UsageError("extract needs a document, a file, or --state <text>");
     const docId = positionals.length === 1 ? positionals[0] : undefined;
     const result = await (docId && /^(?:do|dp|ds)_[A-Za-z0-9_-]{22}$/.test(docId)
       ? withStore(ctx, (store) =>

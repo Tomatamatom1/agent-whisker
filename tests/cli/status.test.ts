@@ -158,7 +158,7 @@ test("status answers with the eight fields in order, matching the fixtures", asy
 
   // Not initialized.
   assert.equal((await statusJson(host)).line, expectedLine("uninitialised", home));
-  assert.deepEqual(await statusText(host), [row("home", home), row("initialised", "no")]);
+  assert.deepEqual(await statusText(host), [row("home", home), row("initialised", "no"), "run: agent-whisker init"]);
 
   // Initialized, nothing else yet. The working directory is the home directory, outside any project.
   await init(host);

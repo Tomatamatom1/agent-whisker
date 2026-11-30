@@ -38,7 +38,7 @@ const MCP_GROUP = "mcp";
 /** The `install` entry in the command table. */
 export const installCommand: Command = {
   name: "install",
-  summary: "Check each step that puts agent-whisker into this Mac's agent programs, and apply the ones named",
+  summary: "Check each step that puts agent-whisker into this user's agent programs, and apply the ones named",
   usage: `${LAUNCHER_NAME} install [--dry-run] [--apply <steps> | --remove <steps>] [--via ${MAGPIE}]`,
   needsStore: false,
   checksIntegrity: false,
@@ -65,6 +65,17 @@ export const installCommand: Command = {
       throw new CliError(
         "NotAvailable",
         `install is only available on macOS and Windows for now; this host is ${ctx.host.platform}, nothing was checked`,
+      );
+    }
+    if (
+      ctx.host.platform !== "win32" &&
+      ctx.host.uid === 0 &&
+      !values["dry-run"] &&
+      (named.size || removing !== null)
+    ) {
+      throw new CliError(
+        "NotAvailable",
+        "install changes per-user files; run it as the intended user, not root (without sudo)",
       );
     }
     // On Windows each step that is not built there yet refuses by itself (steps.ts), apply and remove alike.

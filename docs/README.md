@@ -16,7 +16,7 @@ pages are written in English, each with a Chinese version beside it (`*.zh-CN.md
 | See what Codex, pi, Antigravity or dsh gets beyond the server, and what it does not | [CLI](../packages/cli/README.md#agent-programs) | `install --apply all`, then `agent-whisker doctor` |
 | Add documents, or keep a folder out of the library | [CLI](../packages/cli/README.md#ingest) | `agent-whisker ingest <path>`; an empty file named `.agent-whisker-exclude` in the folder |
 | Give a project its own documents | [CLI](../packages/cli/README.md#projects) | `agent-whisker project add`, `agent-whisker project path add <project-id>` |
-| Search documents or sessions from a terminal | [CLI](../packages/cli/README.md) | `agent-whisker search <words>`, `agent-whisker sessions search <words>` |
+| Search documents or sessions from a terminal | [CLI](../packages/cli/README.md) | `agent-whisker search <query>…`, `agent-whisker sessions search <query>…` |
 | Register the MCP server in a client by hand | [MCP](../packages/mcp/README.md#manual-registration) | `claude mcp add --scope user agent-whisker -- <launcher> mcp` |
 | Make agents call the tools when they should | [CLI](../packages/cli/README.md#agent-programs), [MCP](../packages/mcp/README.md#the-rule-block) | `install --apply all`; `AGENT_WHISKER_LIBRARY_DESCRIPTION` |
 | Keep a task's expectations and checks | [Claude Code plugin](../packages/claude-plugin/README.md) | `taskstate open`, `taskstate run --for <E> -- <command>` |
@@ -29,6 +29,8 @@ pages are written in English, each with a Chinese version beside it (`*.zh-CN.md
 | Add an agent program's sessions | [core](../packages/core/README.md#adding-an-agent-program) | one row of `SESSION_SOURCES` in `packages/core/src/session-files.ts`, with made-up fixtures |
 | Measure tool-call flow | [flow](../evals/flow/README.md) | `node evals/flow/run.ts` |
 | Check a change before handing it off | [AGENTS.md](../AGENTS.md#commands) | `run typecheck`, `run lint`, `node --test <files>`; CI runs `run check` |
+
+`search` and `sessions search` take one query per positional argument: up to 8 queries, each at most 1024 UTF-8 bytes. Quote multiple words to make one query, e.g. `agent-whisker search "audit risk"`.
 
 ## Guides and design
 

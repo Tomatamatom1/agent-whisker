@@ -7,19 +7,19 @@
 // Output: text `agent-whisker <version> (node <node version>)`; with --json, `{ "version": <version>, "node": <node version> }`.
 // Needs no data directory (needsStore is false) and touches no file. Takes no arguments; any extra is a usage error.
 import manifest from "../../package.json" with { type: "json" };
-import { type Command, EXIT, parseCommandArgs, writeResult } from "../command.ts";
+import { type Command, type CommandContext, EXIT, parseCommandArgs, writeResult } from "../command.ts";
 
 /** The `version` entry in the command table. */
-export const versionCommand: Command = {
+export const versionCommand = {
   name: "version",
   summary: "Print the version of agent-whisker and of the Node it runs on",
   usage: "agent-whisker version",
   needsStore: false,
   checksIntegrity: false,
-  run(ctx) {
+  run(ctx: Pick<CommandContext, "args" | "host" | "json">) {
     parseCommandArgs(ctx.args, {}, { min: 0, max: 0 });
     const node = ctx.host.nodeVersion;
     writeResult(ctx, { version: manifest.version, node }, [`agent-whisker ${manifest.version} (node ${node})`]);
     return EXIT.ok;
   },
-};
+} satisfies Command;

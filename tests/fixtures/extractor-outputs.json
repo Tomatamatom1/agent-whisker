@@ -606,7 +606,7 @@
     },
     "pdftotext absent": {
       "code": "NotAvailable",
-      "message": "pdftotext is not installed (or could not be started), so .pdf files cannot be ingested; install it and ingest again",
+      "message": "pdftotext is not installed (or could not be started), so .pdf files cannot be ingested; install Poppler (poppler on Homebrew, poppler-utils on Debian/Ubuntu) and ingest again",
       "details": {
         "program": "pdftotext"
       }
@@ -635,7 +635,7 @@
     },
     "pandoc absent": {
       "code": "NotAvailable",
-      "message": "pandoc is not installed (or could not be started), so .docx files cannot be ingested; install it and ingest again",
+      "message": "pandoc is not installed (or could not be started), so .docx files cannot be ingested; install pandoc and ingest again",
       "details": {
         "program": "pandoc"
       }

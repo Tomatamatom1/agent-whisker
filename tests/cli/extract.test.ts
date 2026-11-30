@@ -74,6 +74,15 @@ test("extract works without init for state and local files; JSON preserves the r
   assert.equal(existsSync(join(root, ".agent-whisker")), false);
 });
 
+test("extract reports missing inputs before requesting a configured backend", async (t) => {
+  const host = fakeHost({ homeDir: tempRoot(t) });
+  const run = (...args: string[]) => cli(host, ["extract", "--fields", fields, ...args]);
+  assert.match((await run()).stderr, /needs a document, a file, or --state/);
+  assert.match((await run("missing.txt")).stderr, /MissingSource/);
+  assert.match((await run("--pages", "2x")).stderr, /--pages requires/);
+  assert.deepEqual(host.fetches, []);
+});
+
 test("extract resolves a library ID in the current view and a URL override cannot bypass the remote tier block", async (t) => {
   const root = tempRoot(t);
   const host = fakeHost({

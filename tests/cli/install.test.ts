@@ -19,6 +19,7 @@ import {
   isWantedNode,
   loginNode,
   lookupCommand,
+  lookupOnce,
   shellArgv,
   WANTED_NODE_TEXT,
 } from "../../packages/cli/src/install/external.ts";
@@ -120,7 +121,9 @@ test("shell probes honor overrides and supported user shells", () => {
       env,
       fallback: (call) => {
         assert.equal(call.command, shell);
-        return call.args[1]?.includes("&&") ? { stdout: "/node\nv26.20.3\n" } : { stdout: "/tool\n" };
+        return {
+          stdout: `Welcome back\nagent-whisker:lookup\n${call.args[1]?.includes("&&") ? "/node\nv26.20.3\n" : "/tool\n"}`,
+        };
       },
     });
     assert.equal(loginNode(host).kind, "found");
@@ -135,6 +138,71 @@ test("shell probes honor overrides and supported user shells", () => {
   const result = loginNode(broken);
   assert.equal(result.kind, "unknown");
   assert.ok(result.kind === "unknown" && result.why.includes("/missing/bash"));
+});
+
+test("a failed command lookup is distinct from a missing shell; macOS also checks the invoking PATH", {
+  skip: MADE_UP_MACOS,
+}, (t) => {
+  const homeDir = tempRoot(t);
+  const binary = fileAt(join(homeDir, "bin", "pi"), "");
+  chmodSync(binary, 0o755);
+  const fallback = ({ args }: { args: readonly string[] }) => {
+    const script = args[1] ?? assert.fail("missing shell command");
+    const result = spawnSync("/bin/sh", ["-c", script.replace("command -v pi", "(exit 127)")], {
+      env: { PATH: "" },
+      encoding: "utf8",
+    });
+    return { code: result.status, stdout: result.stdout, stderr: result.stderr };
+  };
+  const mac = fakeHost({ homeDir, env: { PATH: dirname(binary) }, fallback });
+  assert.deepEqual(lookupCommand(mac, "pi", true), { kind: "missing" });
+  assert.deepEqual(lookupOnce(mac)("pi"), { kind: "found", path: binary });
+  chmodSync(binary, 0o644);
+  assert.deepEqual(lookupOnce(mac)("pi"), { kind: "missing" });
+  const linux = fakeHost({ homeDir, platform: "linux", fallback });
+  assert.deepEqual(lookupCommand(linux, "pi", true), { kind: "missing" });
+  assert.equal(lookupCommand(fakeHost({ homeDir }), "pi", true).kind, "unknown");
+});
+
+test("install refuses a root apply before probing or writing; dry-run remains available", {
+  skip: MADE_UP_MACOS,
+}, async (t) => {
+  const machine = fakeMachine(t);
+  const host = { ...machine.host(), uid: 0 };
+  const before = treeState(machine.root);
+  for (const args of [
+    ["--apply", "all"],
+    ["--remove", "wrapper"],
+  ]) {
+    const result = await machineCli(host, ["install", ...args]);
+    assert.equal(result.code, 1);
+    assert.match(result.stderr, /intended user, not root/);
+  }
+  assert.deepEqual(host.calls, []);
+  assert.deepEqual(treeState(machine.root), before);
+  assert.equal((await machineCli(host, ["install", "--dry-run"])).code, 0);
+});
+
+test("the macOS launcher carries custom program homes when the service has no shell environment", {
+  skip: MADE_UP_MACOS,
+}, (t) => {
+  const homeDir = tempRoot(t);
+  const names = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR", "DSH_HOME"];
+  const env = Object.fromEntries(names.map((name) => [name, join(homeDir, "custom locations", name)]));
+  const wrapper = wrapperContent(fakeHost({ homeDir, env }), join(homeDir, ".agent-whisker"));
+  const assignments = wrapper.split('exec "')[0];
+  const print = `printf '%s\\n' ${names.map((name) => `"$${name}"`).join(" ")}`;
+  for (const override of [undefined, join(homeDir, "override")]) {
+    const result = spawnSync("/bin/sh", ["-c", `${assignments}\n${print}`], {
+      env: override ? { CODEX_HOME: override } : {},
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(
+      result.stdout.trimEnd().split("\n"),
+      names.map((name) => (name === "CODEX_HOME" && override ? override : env[name])),
+    );
+  }
 });
 
 // Without SHELL, or with a shell the probes do not know (fish), a system that is not macOS gets /bin/sh, which every
@@ -665,8 +733,7 @@ test("registering the MCP before init is blocked", { skip: MADE_UP_MACOS }, asyn
 // - no state-changing command, and no file under the temp directory is added, removed or changed;
 // - every step that is not done is pending, its detail gives the command to run (external commands verbatim,
 //   `agent-whisker install --apply <id>`), and commands holds the commands to run;
-// - node in the login shell may be any version (24.18.0 here): node is ok and names it, since nothing the installer
-//   sets up needs it in agent-whisker's range (the pi extension starts the launcher); with a program missing,
+// - an unsupported login-shell Node is reported alongside the Node running install; with a program missing,
 //   frameworks is still ok and the detail says which is not installed;
 // - an unknown id in --apply, a step without an action, `--agents` (removed), or a `--via` other than magpie: usage
 //   error (exit code 2), nothing is checked;
@@ -683,7 +750,7 @@ test("install without --apply changes nothing", { skip: MADE_UP_MACOS }, async (
     const run = await installJson(host, args);
     assert.equal(run.code, 0, `${what}: ${run.result.stdout}`);
     assert.deepEqual(statuses(run.steps), {
-      node: "ok",
+      node: "manual",
       frameworks: "ok",
       sessions: "ok",
       wrapper: "pending",
@@ -702,7 +769,8 @@ test("install without --apply changes nothing", { skip: MADE_UP_MACOS }, async (
       service: "pending",
     });
     const node = run.byId.node?.detail ?? "";
-    assert.equal(node, `the login shell runs node 24.18.0 (${machine.node24})`);
+    assert.ok(node.startsWith(`the login shell runs node 24.18.0 (${machine.node24}); install runs node `), node);
+    assert.match(node, /requires Node/);
     assert.deepEqual(run.byId.node?.commands, []);
     for (const id of [
       "wrapper",
@@ -742,7 +810,7 @@ test("install without --apply changes nothing", { skip: MADE_UP_MACOS }, async (
   }
   const text = await machineCli(host, ["install", "--dry-run"]);
   assertExit(text, 0, "install --dry-run");
-  assert.match(text.stdout, /^ok +node +/m);
+  assert.match(text.stdout, /^manual +node +/m);
   assert.match(text.stdout, /^pending +mcp-claude +.*claude mcp add --scope user agent-whisker -- /m);
   assert.deepEqual(machine.mutations, [], "nothing that changes the machine was run");
   assert.deepEqual(treeState(machine.root), empty, "no file was written");
@@ -902,6 +970,15 @@ test("the wrapper step says when the login shell does not find the launchers by 
   const again = await installJson(machine.host(), []);
   assert.equal(again.byId.wrapper?.status, "ok");
   assert.ok(again.byId.wrapper?.detail.includes(said), again.byId.wrapper?.detail);
+  for (const [shell, hint] of [
+    ["bash", "~/.bash_profile"],
+    ["fish", "~/.config/fish/config.fish"],
+  ] as const) {
+    const plan = await installJson(machine.host({ env: { SHELL: `/bin/${shell}` } }), []);
+    assert.ok(plan.byId.wrapper?.detail.includes(hint), plan.byId.wrapper?.detail ?? shell);
+  }
+  const interactive = await installJson(machine.host({ env: { PATH: dir } }), []);
+  assert.ok(interactive.byId.wrapper?.detail.includes(said), interactive.byId.wrapper?.detail ?? "missing wrapper");
   machine.state.localBinOnPath = true;
   const found = await installJson(machine.host(), []);
   assert.equal(found.byId.wrapper?.status, "ok");
@@ -1530,7 +1607,7 @@ test("the herdr plugin manifest has every field herdr requires", { skip: MADE_UP
 // ---------------------------------------------------------------------------
 
 /** A `command -v <name>` in the login shell (as the fake machine records it: arguments joined by spaces). */
-const lookupLine = (name: string) => `/bin/zsh -lc command -v ${name}`;
+const lookupLine = (name: string) => `/bin/zsh -lc printf '\\nagent-whisker:lookup\\n'; command -v ${name} || exit 1`;
 /** The same command as written in a detail (shell-quoted, see shown). */
 const lookupShown = (name: string) => shown(["/bin/zsh", "-lc", `command -v ${name}`]);
 /** Detail of the two TUI steps on a machine without the TUI (verbatim from the supplementary specification). */
@@ -1718,7 +1795,10 @@ test("a command that cannot be looked up is not treated as missing", {
   assert.equal(lookups(from, "herdr"), 1, "herdr was looked up once");
 
   // herdr's output is unrecognisable: also "unknown". When not named it is pending, with the command in the detail.
-  machine.failNext((entry) => entry === lookupLine("herdr"), { code: 0, stdout: "/a/bin/herdr\n/b/bin/herdr\n" });
+  machine.failNext((entry) => entry === lookupLine("herdr"), {
+    code: 0,
+    stdout: "\nagent-whisker:lookup\n/a/bin/herdr\n/b/bin/herdr\n",
+  });
   const garbled = await installJson(host, []);
   assert.equal(garbled.byId["herdr-pi"]?.status, "pending");
   assert.ok(garbled.byId["herdr-pi"]?.detail.includes(`unrecognised output from ${lookupShown("herdr")}`));

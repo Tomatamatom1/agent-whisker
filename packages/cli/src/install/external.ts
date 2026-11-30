@@ -1,7 +1,7 @@
 // Queries external commands, versions and repository paths for install and doctor, and describes command failures.
 // External commands run through Host with a deadline; checks are read-only, and the caller explicitly chooses when
 // actions run.
-import { readFileSync, realpathSync } from "node:fs";
+import { accessSync, constants, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, extname, isAbsolute, join, resolve, win32 } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { envValue, findProgram, type Host, isPlainObject } from "@agent-whisker/core";
@@ -12,11 +12,14 @@ import { envValue, findProgram, type Host, isPlainObject } from "@agent-whisker/
  */
 export const SERVER_NAME = "agent-whisker";
 
+export { isWantedNode, WANTED_NODE_TEXT } from "../node-version.ts";
+
 /** The launcher's file name, in `<home>/.local/bin`, and the command name messages tell a person to run. */
 export const LAUNCHER_NAME = "agent-whisker";
 
-/** Deadline for each external command in a check: 10 seconds (doctor's limit; install's checks use the same value). */
+/** Deadline for an ordinary external check. */
 export const CHECK_TIMEOUT_MS = 10_000;
+export const COLD_CHECK_TIMEOUT_MS = 120_000;
 
 /**
  * Deadline for each external command in an install action: 60 seconds. Not specified elsewhere: actions run only
@@ -47,32 +50,6 @@ export function tempBase(host: Pick<Host, "env" | "platform">): string {
     "TEMP, TMP and TMPDIR name no absolute folder, so there is nowhere to make a temporary folder; set TEMP to one, as Windows does for every user",
     [],
   );
-}
-
-/**
- * The Node versions agent-whisker supports, the same range as `engines` in the root package.json
- * (`>=24.22.1 <25 || >=26.13.0 <27`): per major line, its first supported release as [major, minor, patch].
- * 24 starts at 24.22.1, the first 24 release with V8's fix for a JSON.parse defect: after an object key holding a
- * backslash, a later escaped key of the same decoded length can come back as that earlier key (nodejs/node#66916; V8
- * commit 93cd21e8254b, backported in 24.22.1). 25 is left out: an odd release, no longer supported upstream.
- */
-const SUPPORTED_NODE: readonly (readonly [number, number, number])[] = [
-  [24, 22, 1],
-  [26, 13, 0],
-];
-
-/** Three-part numeric format of a stable Node version; prerelease suffixes and leading zeros do not match. */
-const NODE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
-
-/** The human-readable Node requirement used in messages. */
-export const WANTED_NODE_TEXT = "24.22.1 or later below 25, or 26.13.0 or later below 27";
-
-/** Whether a version without a leading v is a stable release in SUPPORTED_NODE; no side effects, does not throw, needs no lock or transaction. */
-export function isWantedNode(version: string): boolean {
-  const match = NODE_VERSION.exec(version);
-  if (match === null) return false;
-  const [major, minor, patch] = [Number(match[1]), Number(match[2]), Number(match[3])];
-  return SUPPORTED_NODE.some(([m, n, p]) => major === m && (minor > n || (minor === n && patch >= p)));
 }
 
 // ---------------------------------------------------------------------------
@@ -155,16 +132,15 @@ export type Answer =
 /**
  * Runs argv through host.run (the first element is the program; no shell) with deadline timeoutMs, in cwd when given
  * (otherwise this process's working directory). Does not throw (host.run itself does not). 127 counts as "failed to
- * start": Host's convention is code 127 when a command is not found. A program genuinely exiting 127 would be read the
- * same way; none of the programs used here (zsh, node, the four agent programs, magpie, herdr, launchctl) uses 127 to
- * mean anything else.
+ * start": Host's convention is code 127 when a command is not found. The login-shell probes turn a missing inner
+ * command into exit 1 so it is not mistaken for a missing shell.
  */
-export function ask(host: Host, argv: readonly string[], timeoutMs: number, cwd?: string): Answer {
+export function ask(host: Host, argv: readonly string[], timeoutMs: number, cwd?: string, shown = argv): Answer {
   const [command, ...args] = argv;
   if (command === undefined) throw new Error("ask needs a command");
   const result = host.run(command, args, cwd === undefined ? { timeoutMs } : { timeoutMs, cwd });
   if (result.code === null) {
-    return { kind: "silent", why: `${shellLine(argv)} did not finish within ${timeoutMs / 1000} s`, started: true };
+    return { kind: "silent", why: `${shellLine(shown)} did not finish within ${timeoutMs / 1000} s`, started: true };
   }
   if (result.code === 127) {
     // Only core's Windows rule says why a call never started (stderr of a refused `.cmd` call); it is never retried.
@@ -174,7 +150,7 @@ export function ask(host: Host, argv: readonly string[], timeoutMs: number, cwd?
       ?.trim();
     return {
       kind: "silent",
-      why: `${shellLine(argv)} could not start${reason === undefined ? "" : `: ${reason}`}`,
+      why: `${shellLine(shown)} could not start${reason === undefined ? "" : `: ${reason}`}`,
       started: false,
     };
   }
@@ -292,6 +268,27 @@ export function shellArgv(host: Pick<Host, "env" | "platform">, login: boolean, 
   return [shell, login ? "-lc" : "-c", script];
 }
 
+const LOOKUP_MARKER = "agent-whisker:lookup";
+
+function shellProbe(host: Host, argv: string[]): Answer {
+  const script = `printf '\\n${LOOKUP_MARKER}\\n'; ${argv.at(-1)} || exit 1`;
+  const answer = ask(host, [...argv.slice(0, -1), script], CHECK_TIMEOUT_MS, undefined, argv);
+  if (answer.kind === "silent") return answer;
+  const marker = `\n${LOOKUP_MARKER}\n`;
+  const start = answer.stdout.lastIndexOf(marker);
+  if (start < 0) return { kind: "silent", why: unrecognised(argv), started: true };
+  return { ...answer, stdout: answer.stdout.slice(start + marker.length) };
+}
+
+export function executable(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK);
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The result of looking up a command in the shell: found (the line found, usually an absolute path), missing (not
  * found), unknown (no answer or unrecognised; why is a sentence naming the whole command).
@@ -328,7 +325,15 @@ export function lookupOnce(host: Host): (name: string) => Lookup {
   return (name) => {
     const known = seen.get(name);
     if (known !== undefined) return known;
-    const found = lookupCommand(host, name, true);
+    let found = lookupCommand(host, name, true);
+    if (found.kind === "missing" && host.platform === "darwin" && name !== LAUNCHER_NAME) {
+      const path = (host.env.PATH ?? "")
+        .split(":")
+        .filter(isAbsolute)
+        .map((dir) => join(dir, name))
+        .find(executable);
+      if (path !== undefined) found = { kind: "found", path };
+    }
     seen.set(name, found);
     return found;
   };
@@ -367,7 +372,7 @@ export function lookupCommand(host: Host, name: string, login: boolean): Lookup 
     return path === null ? { kind: "missing" } : { kind: "found", path };
   }
   const argv = shellArgv(host, login, `command -v ${name}`);
-  const answer = ask(host, argv, CHECK_TIMEOUT_MS);
+  const answer = shellProbe(host, argv);
   if (answer.kind === "silent") return { kind: "unknown", why: answer.why };
   const lines = nonEmptyLines(answer.stdout);
   if (answer.code === 0 && lines.length === 1) return { kind: "found", path: lines[0] ?? "" };
@@ -398,7 +403,7 @@ export function loginNode(host: Host): LoginNode {
       : { kind: "found", node: { path: found.path, version: version.version } };
   }
   const argv = shellArgv(host, true, LOGIN_NODE_SCRIPT);
-  const answer = ask(host, argv, CHECK_TIMEOUT_MS);
+  const answer = shellProbe(host, argv);
   if (answer.kind === "silent") return { kind: "unknown", why: answer.why };
   const lines = nonEmptyLines(answer.stdout);
   const version = /^v(\d+\.\d+\.\d+\S*)$/.exec(lines[1] ?? "");
@@ -607,6 +612,12 @@ export function samePath(a: string, b: string): boolean {
   } catch {
     return false;
   }
+}
+
+export function isLauncherPath(path: string, wrapper: string, windows: boolean): boolean {
+  return windows
+    ? win32.normalize(path).toLowerCase() === win32.join(win32.dirname(wrapper), `${LAUNCHER_NAME}.cmd`).toLowerCase()
+    : samePath(path, wrapper);
 }
 
 /**

@@ -39,6 +39,7 @@ const ROOT = resolve(import.meta.dirname, "..");
 const CLI_DIR = "packages/cli";
 /** The CLI's entry, as the launcher and npm's bin run it in the package. */
 const ENTRY = `${CLI_DIR}/src/main.js`;
+const TASKSTATE = "packages/claude-plugin/bin/taskstate";
 /** Files outside packages/ that the package holds. */
 const ROOT_FILES = [".claude-plugin/marketplace.json", "README.md", "README.zh-CN.md", "LICENSE"];
 /** Deadline for each child: npm, the command, a server. */
@@ -322,7 +323,7 @@ export function pack(out: string): {
       ...(root.keywords === undefined ? {} : { keywords: root.keywords }),
       ...(root.repository === undefined ? {} : { repository: root.repository }),
       type: "module",
-      bin: { [LAUNCHER_NAME]: ENTRY },
+      bin: { [LAUNCHER_NAME]: ENTRY, taskstate: TASKSTATE },
       files: ["packages/", ".claude-plugin/"],
       engines: root.engines,
       os: [...PLATFORMS],
@@ -455,7 +456,8 @@ process.stdout.write(answer.out); process.stderr.write(answer.err); process.exit
   }
   // The login shell: `command -v node && node -v` gives this Node; `command -v <name>` a stub, else the launcher when
   // install wrote it, else nothing.
-  const shell = `${head}const script = process.argv[3] ?? "";
+  const shell = `${head}const script = (process.argv[3] ?? "").split("; ").pop().replace(/ \\|\\| exit 1$/, "");
+process.stdout.write("welcome\\nagent-whisker:lookup\\n");
 if (script === "command -v node && node -v") { process.stdout.write(${JSON.stringify(process.execPath)} + "\\nv" + process.versions.node + "\\n"); process.exit(0); }
 const asked = /^command -v ([a-z-]+)$/.exec(script);
 if (asked === null) { process.stderr.write("stub shell: unrecognised: " + script + "\\n"); process.exit(2); }
@@ -510,12 +512,18 @@ export async function check(tarball: string): Promise<Record<string, unknown>> {
     const windows = process.platform === "win32";
     if (windows) {
       // npm's layout on Windows: executables go "directly into {prefix}", as a script, a `.cmd` and a `.ps1`.
-      for (const shim of [LAUNCHER_NAME, `${LAUNCHER_NAME}.cmd`, `${LAUNCHER_NAME}.ps1`])
+      for (const shim of [LAUNCHER_NAME, "taskstate"].flatMap((bin) => [bin, `${bin}.cmd`, `${bin}.ps1`]))
         assert.ok(existsSync(join(prefix, shim)), `npm wrote no ${shim} into ${prefix}`);
     } else {
       // npm's layout on Unix: "executables are linked into {prefix}/bin".
-      const link = join(prefix, "bin", LAUNCHER_NAME);
-      assert.equal(realpathSync(link), realpathSync(join(installed, ENTRY)), `${link} links the entry`);
+      for (const [bin, target] of [
+        [LAUNCHER_NAME, ENTRY],
+        ["taskstate", TASKSTATE],
+      ] as const) {
+        const link = join(prefix, "bin", bin);
+        assert.equal(realpathSync(link), realpathSync(join(installed, target)), `${link} links the entry`);
+        assert.ok(statSync(link).mode & 0o111, `${bin} is executable`);
+      }
     }
 
     const { converted } = workspaces();
@@ -535,6 +543,21 @@ export async function check(tarball: string): Promise<Record<string, unknown>> {
       ...(process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR }),
     };
     const entry = join(installed, ENTRY);
+    const preload = `import { registerHooks } from "node:module";
+      Object.defineProperty(process.versions, "node", { value: "20.19.0" });
+      Object.defineProperty(process, "version", { value: "v20.19.0" });
+      registerHooks({ resolve(spec, ctx, next) {
+        if (spec === "node:sqlite") throw Error("early sqlite import");
+        return next(spec, ctx);
+      } });`;
+    const unsupported = run(
+      process.execPath,
+      ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, entry, "version"],
+      env,
+    );
+    assert.equal(unsupported.code, 1);
+    assert.match(unsupported.stderr, /requires Node .*running v20\.19\.0/);
+    assert.doesNotMatch(unsupported.stderr, /early sqlite import|ERR_UNKNOWN_BUILTIN_MODULE/);
     const imports = [...Object.keys(dependencies), ...modules.map((file) => `./${file.slice(0, -3)}.js`)];
     const probe = spawnSync(process.execPath, ["--input-type=module", "-"], {
       cwd: installed,
@@ -544,7 +567,7 @@ export async function check(tarball: string): Promise<Record<string, unknown>> {
       input: `for (const spec of ${JSON.stringify(imports)}) await import(spec);`,
     });
     assert.equal(probe.status, 0, probe.stderr || probe.error?.message || "installed module probe failed");
-    const taskstate = run(process.execPath, [join(installed, "packages/claude-plugin/bin/taskstate"), "--help"], env);
+    const taskstate = run(process.execPath, [join(installed, TASKSTATE), "--help"], env);
     assert.equal(taskstate.code, 0, taskstate.stderr);
     assert.match(taskstate.stdout, /^taskstate:/);
     // On Windows an MCP server starts the service, a process of the made-up home that would keep its folder.

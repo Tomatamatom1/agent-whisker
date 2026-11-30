@@ -6,7 +6,6 @@ The generated table below locates passages in the installed pi package that this
 - [Anchors](code-map.anchors.tsv) supply each path, regular expression, and note. The first match determines the line. Run `node scripts/code-map.ts` after changing anchors or updating pi. `node scripts/code-map.ts --check` verifies the generated table.
 - The script finds pi through `PI_PKG_DIR` or the global npm package directory.
 - When pi is not installed, both modes reuse the last row matched by path and note and warn that it was not verified; such a check shows that the table matches its anchors, not that the lines are still there in pi. Missing repository files and mismatches in an installed pi still fail.
-- Follow the licensing rules in [AGENTS.md](../AGENTS.md).
 
 <!-- anchors:begin -->
 

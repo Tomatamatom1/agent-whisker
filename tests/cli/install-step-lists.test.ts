@@ -23,8 +23,7 @@ import {
 } from "./fake-machine.ts";
 
 /** The detail of a doctor row that is not checked on Windows (the test's own copy of doctor's sentence). */
-const DOCTOR_NOT_YET =
-  "not on Windows yet: install sets this up, and doctor finds programs through a login shell, only on macOS and Linux";
+const DOCTOR_NOT_YET = "doctor does not check this integration on Windows yet";
 
 /** Whether the step is not built for Windows, as install and `install --remove` decide it there. */
 const notBuilt = (id: StepId) => notOnWindows({ platform: "win32" }, id) !== null;

@@ -47,6 +47,7 @@ export const catalogCommand: Command = {
   summary: "List the documents of the current project and the user's notes",
   usage:
     "agent-whisker catalog [--kind <kind>] [--title <substring>] [--folder <folder>] [--limit <n>] [--after <cursor>]",
+  help: "The default --limit is 50.",
   needsStore: true,
   checksIntegrity: false,
   run(ctx) {
@@ -77,6 +78,7 @@ function catalogText(result: CatalogResult): string[] {
     (doc) =>
       `${doc.docId}  ${doc.scope}  ${doc.docKind}  ${doc.bytes}  ${displayField(doc.source)}  ${displayField(doc.title)}`,
   );
+  lines.unshift("doc  scope  kind  bytes  source  title");
   if (result.next !== undefined) lines.push(`next: agent-whisker catalog --after '${displayField(result.next)}'`);
   return lines;
 }

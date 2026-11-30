@@ -29,6 +29,7 @@ import {
   JOURNAL_SCHEMA,
   KEPT_SESSIONS_SCHEMA,
   LOCK_SCHEMA,
+  missingFtsSupport,
   readIdentity,
   type Schema,
   SESSIONS_SCHEMA,
@@ -353,6 +354,8 @@ function quickCheck(db: DatabaseSync, file: string): void {
  */
 function mapOpenError(error: unknown, file: string): unknown {
   if (error instanceof StoreError) return error;
+  const unavailable = missingFtsSupport(error);
+  if (unavailable) return unavailable;
   const code = sqliteErrcode(error);
   if (code === undefined) return fileSystemFailed(error, file) ?? error;
   if (code === SQLITE_BUSY) {
@@ -1032,7 +1035,7 @@ export function createDatabaseFile(path: string, schema: Schema, fill?: (db: Dat
       db.exec("COMMIT");
     } catch (error) {
       rollbackQuietly(db);
-      throw error;
+      throw missingFtsSupport(error) ?? error;
     }
   } finally {
     db.close();
@@ -1296,6 +1299,8 @@ export function withImmediateTransaction<T>(db: DatabaseSync, fn: () => T, mapEr
  */
 export function derivedDbError(error: unknown, file: "index.db" | "sessions.db"): unknown {
   if (error instanceof StoreError) return error;
+  const unavailable = missingFtsSupport(error);
+  if (unavailable) return unavailable;
   const code = sqliteErrcode(error);
   if (code === SQLITE_BUSY) {
     return new StoreError("Busy", `${file} is locked by another process; try again`, {
