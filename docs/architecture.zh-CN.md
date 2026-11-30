@@ -11,7 +11,7 @@
 | 包 | 负责 |
 | --- | --- |
 | [`core`](../packages/core/README.zh-CN.md) | 存储的身份标识、日志、blob、reducer、作用域、导入、文档目录、文档与会话检索、派生索引重建，以及可选的段落重排与页面字段提取。 |
-| [`cli`](../packages/cli/README.zh-CN.md) | `agent-whisker` 可执行文件、密钥库的选择、诊断和安装。 |
+| [`cli`](../packages/cli/README.zh-CN.md) | `agent-whisker` 可执行文件、密钥库的选择、诊断、安装，以及 `src/tui/` 里的终端界面：它通过 CLI 自己的命令（带 `--json`）和 `taskstate` 读取数据，空闲时不持有任何锁。 |
 | [`mcp`](../packages/mcp/README.zh-CN.md) | 标准输入输出协议、客户端根目录，以及七个只读检索工具（配置提取端点后额外开放 `library_extract`）。 |
 | [`service`](../packages/service/README.zh-CN.md) | 后台索引、进程协调和 LaunchAgent 管理。 |
 | [`pi-extension`](../packages/pi-extension/README.zh-CN.md) | pi 包：会话开始时把 agent-whisker 里有什么、什么时候调用它和开场提示放进系统提示的一个段落；任务视图；在 `taskstate` 调用里记下写入者；任务状态技能；工具 `agent_whisker_wait`；`/agent-whisker` 命令；提醒后台服务。每件事都通过启动 CLI 或 `taskstate` 完成，只导入 Node 自带的模块，所以从 Git 或 npm 安装它时不需要解析任何依赖。 |

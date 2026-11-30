@@ -28,6 +28,7 @@ import {
   UsageError,
   writeResult,
 } from "../command.ts";
+import { documentPath, markerChecker } from "../exclusion.ts";
 import { currentView, VIEW_MAX_TIER, withStore } from "../store-access.ts";
 import { docKindOption } from "./catalog.ts";
 
@@ -42,6 +43,17 @@ const OPTIONS = {
   widen: { type: "boolean" },
   "eval-reserve-per-query": { type: "string" },
 } as const;
+
+/** The most hidden documents of the view looked at for the avoided counts: 100 000. */
+const AVOIDED_MAX = 100_000;
+
+/**
+ * What --json reports the search could not see: the hidden documents (doc.delete: `document remove`, `exclude add
+ * --hide-ingested`) in the view and filters it searched (scopes, tier ceiling, kind, folder), as two counts:
+ * excluded, those whose file lies under a directory holding .agent-whisker-exclude, and removed, the rest. Text output
+ * leaves it out, so its bytes stay as they were; MCP's answers do not carry it.
+ */
+type Avoided = { removed: number; excluded: number };
 
 /** The current project's identity in JSON output; null for an unregistered working directory. No side effects. */
 type SearchProject = { projectId: string; name: string } | null;
@@ -67,7 +79,7 @@ export const searchCommand: Command = {
     const limit = integerOption(values.limit, "limit");
     const maxExcerptBytes = integerOption(values["max-excerpt-bytes"], "max-excerpt-bytes");
     const evalReservePerQuery = integerOption(values["eval-reserve-per-query"], "eval-reserve-per-query");
-    const { pending, project, sources } = withStore(ctx, (store) => {
+    const { pending, project, sources, hidden, resolved } = withStore(ctx, (store) => {
       const view = currentView(store, ctx.cwd);
       const docKinds: DocKind[] | undefined = kind === undefined ? undefined : [kind];
       // `group` is validated at core's query boundary so the CLI and MCP do not each keep a copy of the rule.
@@ -94,11 +106,28 @@ export const searchCommand: Command = {
         maxTier: view.maxTier,
         docs: pending.found.hits.map(({ scope, docId, version }) => ({ scope, docId, version })),
       });
-      return { pending, project: projectOf(store, view.project), sources };
+      const hidden = ctx.json
+        ? store.catalog({
+            scopes: view.scopes,
+            maxTier: view.maxTier,
+            removed: true,
+            limit: AVOIDED_MAX,
+            ...(docKinds === undefined ? {} : { docKinds }),
+            ...(values.folder === undefined ? {} : { folder: values.folder }),
+          }).documents
+        : [];
+      return { pending, project: projectOf(store, view.project), sources, hidden, resolved: view.project };
     });
     const result = await finishLibrarySearch(pending, ctx.host);
     const mark = sourceMarks(sources, ctx.host.homeDir);
-    writeResult(ctx, { ...withMarks(result, mark), project }, searchText(result, project, ctx.cwd, mark));
+    const marked = markerChecker();
+    const avoided: Avoided = { removed: 0, excluded: 0 };
+    for (const doc of hidden) {
+      const path = documentPath(doc, ctx.host.homeDir, resolved);
+      if (path !== null && marked(path)) avoided.excluded++;
+      else avoided.removed++;
+    }
+    writeResult(ctx, { ...withMarks(result, mark), project, avoided }, searchText(result, project, ctx.cwd, mark));
     return EXIT.ok;
   },
 };

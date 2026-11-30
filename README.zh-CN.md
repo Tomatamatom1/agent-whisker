@@ -27,7 +27,7 @@ agent-whisker install --apply all
 agent-whisker doctor
 ```
 
-`agent-whisker` `0.1.0` 运行需要 Node `>=24.22.1 <25` 或 `>=26.13.0 <27`（macOS 上需将 `~/.local/bin` 加入 `PATH`）。Markdown 和纯文本直接导入；导入 PDF 文本需要 Poppler 的 `pdftotext`（装有 `qpdf` 时同时支持书签读取与页面切分），导入 DOCX 需要 Pandoc `>=2.15`。
+当前版本为 `0.1.0`，已以 `agent-whisker` 为包名发布到 npm。运行需要 Node `>=24.22.1 <25` 或 `>=26.13.0 <27`（macOS 上需将 `~/.local/bin` 加入 `PATH`）。Markdown 和纯文本直接导入；导入 PDF 文本需要 Poppler 的 `pdftotext`（装有 `qpdf` 时同时支持书签读取与页面切分），导入 DOCX 需要 Pandoc `>=2.15`。
 
 CI 在 macOS、Ubuntu 与 Windows 上运行检查。`agent-whisker install` 在 macOS 和 Windows 上配置启动器、后台同步及已安装的 agent 程序；在 Linux 上可直接使用 CLI、stdio MCP 服务与前台 `service run`。详见 [Windows 安装指南](packages/cli/README.zh-CN.md#windows)。
 
@@ -97,6 +97,13 @@ agent-whisker sessions sync
 agent-whisker sessions search "upload retry budget" --project --group session
 ```
 
+在一个终端界面里浏览任务、文档库、会话、agent 接入状态和 `doctor`（需要交互式终端；每个写操作都先询问，并显示实际执行的命令，见[终端界面](packages/cli/README.zh-CN.md#终端界面)）：
+
+```sh
+agent-whisker tui
+agent-whisker tui --page sessions
+```
+
 调用只读 MCP 服务（`tools/call` 请求参数）：
 
 ```json
@@ -151,7 +158,7 @@ agent-whisker extract "$DOC_ID" --pages 1,2 --fields '{"invoice_total":{"type":"
 
 ## 发布说明
 
-[`main`](https://github.com/Tomatamatom1/agent-whisker/commits/main/) 是日常开发分支。运行 `node scripts/package.ts pack <directory>` 可从受管文件构建自包含的 npm 包，推送 `v*.*.*` 标签后由 GitHub Actions 发布至 npm。
+[`main`](https://github.com/Tomatamatom1/agent-whisker/commits/main/) 是日常开发分支。运行 `node scripts/package.ts pack <directory>` 可从受管文件构建自包含的 npm 包，推送 `v*.*.*` 标签后由 GitHub Actions 发布至 npm。首个版本 `0.1.0`（标签 `v0.1.0`）已以 `agent-whisker` 为包名发布在 npm 上。
 
 ## 许可证
 

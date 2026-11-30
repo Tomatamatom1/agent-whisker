@@ -7,10 +7,11 @@ The `agent-whisker` CLI manages the local library and session index. See the [qu
 | Task | Commands |
 | --- | --- |
 | Set up and diagnose | `init`, `install` (macOS, Windows), `doctor`, `status`, `version` |
-| Manage the library | `project`, `ingest`, `document remove\|restore`, `index` |
+| Manage the library | `project`, `ingest`, `exclude add\|remove`, `document remove\|restore`, `index` |
 | Look up documents | `catalog`, `search`, `grep`, `read` |
 | Work with session history | `sessions status\|sync\|search\|grep\|read\|wait\|forget` |
 | Run integrations | `mcp`, `service`, `nudge`, `hook` |
+| Browse it all in a terminal | `tui` ([below](#terminal-interface)) |
 
 `hook claude` is what the Claude Code plugin's hooks run: it reads the hook's JSON on stdin and prints, at session start and at a subagent's start, a pointer line on the sessions recorded in the directory, or nothing; at session start, when the data directory is not initialised, a notice the person sees and the model does not; at a prompt, one line when earlier main sessions hold two of the prompt's rare words (in Chinese or Japanese, pairs of adjacent characters) together, naming them, the count, the latest date and the search for them, or nothing; `AGENT_WHISKER_PROMPT_POINTER` turns that line off when it is `off` and is its budget when it is a whole number of milliseconds from 50 to 5000 (else 300) ([plugin guide](../claude-plugin/README.md#parts)). `hook codex`, `hook pi` and `hook antigravity` answer those programs' session start in their own form: for Codex and pi what agent-whisker holds and when to call it, and the pointer line when there is one; for Antigravity the pointer line only; `hook dsh`, which dsh's plugin runs at a root session's start, prints the pointer line alone, as plain text, counting the sessions of the directory and those below it, since dsh's model has the server's instructions in full; `hook codex` and `hook antigravity` give `hook claude`'s notice for a data directory that is not initialised. Without a session index (before the first session sync) or with no earlier session in the directory, `hook codex` and `hook pi` print the sentences alone; without a data directory `hook pi` prints nothing, and for a store that does not open (newer than the code, held by maintenance) each prints nothing. `sessions wait` is for an agent that waits for another session: run as a background command, it ends when that session has new entries or has stopped changing, or a new one begins in the directory, with the call that reads it ([below](#waiting-for-another-session)).
 
@@ -72,7 +73,7 @@ Run `agent-whisker index gc` to reclaim unused blob files under the exclusive ma
 
 ## The npm package
 
-The whole tool is one npm package. `node scripts/package.ts pack <directory>` builds it from this checkout's tracked files and writes `agent-whisker-<version>.tgz` there: the CLI and the workspaces it depends on as JavaScript made by Node's own type stripper (Node refuses TypeScript under `node_modules`), bundled runtime dependencies (`jieba-wasm` and `yaml`), every folder `install` hands to the agent programs, and the guides, with no install script. `npm install -g <tarball>` installs it (on Unix, if `npm prefix -g` is `~/.local`, npm's `~/.local/bin/agent-whisker` symlink occupies the launcher path `install` refuses to overwrite, so install under Node's default global prefix or another prefix before running `install --apply wrapper`), and then:
+The whole tool is one npm package. `node scripts/package.ts pack <directory>` builds it from this checkout's tracked files and writes `agent-whisker-<version>.tgz` there: the CLI and the workspaces it depends on as JavaScript made by Node's own type stripper (Node refuses TypeScript under `node_modules`), bundled runtime dependencies (`jieba-wasm` and `yaml`), every folder `install` hands to the agent programs, and the guides, with no install script. Each `v*.*.*` tag publishes that package to npm as `agent-whisker`, starting with `0.1.0`. `npm install -g agent-whisker` installs the published package and `npm install -g <tarball>` a locally packed one (on Unix, if `npm prefix -g` is `~/.local`, npm's `~/.local/bin/agent-whisker` symlink occupies the launcher path `install` refuses to overwrite, so install under Node's default global prefix or another prefix before running `install --apply wrapper`), and then:
 
 - `agent-whisker install --dry-run`, then `agent-whisker install --apply all`, set it up as from a checkout; every path they give an agent program lies in the installed package (`npm root -g` names its folder), and the launcher runs its `packages/cli/src/main.js`.
 - To update, install the newer package the same way, then run `agent-whisker install --apply all`, which replaces the copies Codex, agy, dsh and the Herdr app keep and restarts the service, and restart the agent programs, whose MCP servers run the old code until then.
@@ -172,9 +173,13 @@ Give one library document ID, or explicitly select local PDF, PNG, JPEG, WebP, M
 
 A directory that holds an entry named `.agent-whisker-exclude` (an empty file will do; its content is never read) is kept out with everything below it. A directory walk does not enter it and reports `ingest: excluded directories skipped: <n>` on stderr (`excludedDirectories` in `--json`); an argument that is such a directory, or lies anywhere below one, also through a symbolic link, fails alone with `Excluded`. A document ingested before its folder was marked keeps its stored versions and is no longer refreshed; `document remove` takes it out of catalog, search and reads.
 
+`exclude add <dir>` writes that marker, an empty `.agent-whisker-exclude`, into `<dir>` (one already there is left as it is), so that ingest skips the directory and everything below it from then on. With `--hide-ingested` it also hides the documents already ingested from there that are visible now, as `document remove` does (`document restore` brings each back), and reports how many it hid. `exclude remove <dir>` deletes the marker, and only when it is an empty regular file, so it never deletes a file of yours; without a marker it succeeds and reports `removed: false`. It takes no `--hide-ingested` and does not restore the documents an `exclude add --hide-ingested` hid. Both need an initialised data directory and take `--json`. Their errors: `NotFound` when `<dir>` does not exist, `NotADirectory` when it is not a directory, `NotAMarker` when the marker's name holds a directory or a symbolic link, and, for `remove`, `NotEmpty` when the marker has content.
+
 The last line on stderr is `ingest: <n> added, <n> moved, <n> updated, <n> unchanged, <n> failed`. A file moved and edited between two ingests becomes a new document; `ingest --doc <doc-id> <file>` gives it to the old document instead, which must have no file on this machine other than this one. Ingest never restores a removed document: it prints `note: document <doc-id> is removed; restore it with: agent-whisker document restore <doc-id> --scope user` on stderr, and for a project document says to run it from inside the project with `--scope project`. The [architecture page](../../docs/architecture.md#storage-and-retrieval) says how ingest picks a file's document.
 
 `document remove <doc-id>` takes a document out of `catalog`, `search` and `read`, for agents too: MCP `library_read` answers for it, by any version, as for a document that does not exist, and `read` fails with `NoSuchDocument`, naming the `document restore` command that brings it back. Older versions of a document that is not removed stay readable with `read --version`. Removal does not delete the extracted text or outline in `truth/blobs/`, the title or path in the journal, or the original file at its source.
+
+`catalog --removed` lists, reading only, the documents of the current view that are hidden (by `document remove` or `exclude add --hide-ingested`), in the form and pages of `catalog` and with its tier limit, `personal`, and `no hidden documents` when there are none; with `--json` each document also has `excluded: true|false`, whether its file lies under a directory marked with `.agent-whisker-exclude`. `search --json` gives `avoided: { removed, excluded }` with its result: how many hidden documents lie within the search's view and filters (the current project's and the user scope, the tier limit `personal`, `--kind`, `--folder`), which the search could not see since a hidden document is not in the index; it does not say whether any of them would have matched. `excluded` counts those whose source file lies under a marked directory, `removed` the rest. The text output of `search` and the MCP tools are unchanged.
 
 Without `--kind`, a document's kind is inferred from its source and its extracted text, with no model; `--kind` always wins. A `kind: note|paper|web|skill` line in front matter gives the kind; a file named `SKILL.md` is a `skill`; a front-matter `url:` or `source:` holding an HTTP(S) URL makes it `web`. It is a `paper` when an `Abstract` or `摘要` heading starts a line in its first 128,000 characters and there is one more sign: a `References`, `Bibliography` or `参考文献` heading in its last 64,000 characters, or an arXiv identifier or DOI in the first 128,000 (in a PDF, a letter-spaced `A b s t r a c t` counts only with an arXiv identifier or DOI). Everything else is a `note`. A document keeps the kind it was ingested with: `agent-whisker index reclassify-kinds` judges every `note` again, under the maintenance barrier and by appending ordinary events, and `agent-whisker index` then brings the index up to date.
 
@@ -224,6 +229,66 @@ agent-whisker: the Codex session "Review the uploader's retry change" has 3 new 
 
 The exit status is 0 when what it waited for happened, 124 at the timeout (with a line saying so), 1 when it cannot tell (no such session, no session index, the session's file not found or gone, or for `--new` the service not running), 2 for a usage error and 3 without a data directory. `--json` prints one object instead, with `result` (`entries`, `quiet`, `new` or `timeout`). The wait never syncs, refreshes a session or nudges the service, and writes no file; a signal ends it at once.
 
+## Terminal interface
+
+`agent-whisker tui [--page tasks|library|sessions|agents|doctor]` opens one terminal screen over the task state, the library, the sessions, the agent programs' setup and `doctor`. It has no dependency beyond Node. It needs an interactive terminal, with standard input and standard output both a TTY and `TERM` other than `dumb`; elsewhere it exits with status 1 and `error: NotATerminal: …`, and writes nothing to standard output.
+
+```sh
+agent-whisker tui
+agent-whisker tui --page library   # start on another page
+alias awt='agent-whisker tui'      # a shell alias of your own; the CLI has none built in
+```
+
+What it shows comes from the CLI's own commands with `--json`, called in process, and from `taskstate … --json`. Each call opens the store and closes it again, so the interface holds no `store.lock` while it waits for a key, and `index repair` can run beside it. Every 2 seconds, or every 10 seconds after 5 minutes without a key, it only compares the store's file stamps, without a lock (`storeStamp` in [core](../core/README.md)), and loads again when they changed. Until all three are done, the Agents and Models & doctor pages start with three first steps, each checked against the real state: `init`, `project add` or `ingest`, and `install`.
+
+### Pages
+
+- `1` Tasks: the tasks `taskstate` keeps. Each expectation has three columns, baseline, evidence and conclusion, marked `◆` met or passing, `◇` to be reviewed or without a red baseline, `⊘` no longer valid, and `✕` not met. A stale conclusion is marked, and so is a self-review: a conclusion written by the session that recorded a run it rests on. A claim is shown as what the agent says of its own work, never as evidence. A gap's proposed command is shown as text and never run.
+- `2` Library: at the top, where documents go: personal and project documents, then the line of what the MCP server admits (N visible, M hidden), then the boundary of this machine (`◎` `personal`, this machine only; `◯` `open`, usable by a cloud endpoint). Below, a flat list of documents by facet: all visible, `◎` `personal`, `◯` `open`, and hidden or excluded.
+- `3` Sessions: the sessions of the five agent programs, filtered by program, with full-text search, a mark on a session whose source file is gone and whose retained copy stays, a full-screen reader, and jumps to and from Tasks.
+- `4` Agents: each of the five programs' setup and the `install --dry-run` preview. It previews and never applies.
+- `5` Models & doctor: the read-time model paths, Decide and Extract, whether `pdftotext`, `qpdf` and `pandoc` are found, and `D`, which runs `doctor` once.
+
+### Keys
+
+| Key | Does |
+| --- | --- |
+| `1`–`5` | Switch page |
+| `Ctrl+K` or `/` | Search as an agent: while you type, a quick search with `--no-rerank`; `Enter` runs it again with the view the MCP server has. The bottom line says how many hidden or excluded documents lay out of the search's sight (`avoided`). |
+| `j`/`k`, arrow keys | Move |
+| `g`/`G` | First, last |
+| `Enter`, `Esc` | Open, back |
+| `Tab` | Switch column on a wide screen |
+| `r` | Refresh |
+| `?` | Help |
+| `q` | Quit |
+| `Ctrl+C` | Quit at once, at any level |
+| `Ctrl+Z` | Suspend |
+
+The bottom line shows the keys of the screen in order of priority; those that do not fit are under `?`.
+
+### Writes and the confirmation bar
+
+Every write first asks on a confirmation bar at the bottom, and the `$ …` command on the bar is the argv that runs.
+
+- Tasks, `H`: hand the task off, `taskstate hold <T>`.
+- Tasks, `P`: park or resume it, `taskstate park <T>` or `taskstate unpark <T>`.
+- Tasks, `C`: close it, `taskstate close <T>`. Only `y` confirms; `Enter` does not.
+- Library, `x`: hide or restore a document, `agent-whisker document remove <doc-id>` or `agent-whisker document restore <doc-id>`.
+- Library, `u`: undo the last write.
+- Library, `E`: exclude a folder, `agent-whisker exclude add <dir> [--hide-ingested]`; the space bar switches whether its ingested documents are hidden too.
+- Library, `A`: add a folder, `agent-whisker ingest <dir> --tier <tier>`, where the tier, `open` or `personal`, must be chosen.
+
+The interface never runs `taskstate run`, `conclude`, `expect` or `gap`. When it exits, it prints the writes it ran, each with its equivalent command, to standard error as a record.
+
+### Terminal and colour
+
+- At 100 columns or more, a list and its detail stand side by side. From 40 to 99 columns (designed at 57, for a phone or a split pane), one column shows at a time, with `Enter` and `Esc` moving through a stack of pages. Below 40×12, the screen only says that the terminal is too small.
+- Colour is the 16-colour foregrounds 31, 32 and 33 with bold, dim and reverse, and `NO_COLOR` turns it off. Without a UTF-8 locale, or with `AGENT_WHISKER_TUI_ASCII=1`, the symbols are ASCII.
+- The width of East Asian Ambiguous characters is measured at start with `\x1b[6n`; `AGENT_WHISKER_TUI_AMBIGUOUS=wide` or `narrow` sets it instead.
+- `AGENT_WHISKER_LANG=en` or `zh-CN` chooses the language of the screen; without it, `LC_ALL` and `LANG` do, and the default is English.
+- Control characters in untrusted text, such as a session's, are shown as `?`, so that the text cannot send escape sequences to the terminal. The interface does not capture the mouse.
+
 ## Implementation
 
-`src/main.ts` calls `runCli` with the system Host. `src/commands/index.ts` registers commands; the `index` command is in `index-command.ts`. Shared parsing and diagnostics live in `src/command.ts`, store access in `src/store-access.ts`, and the key store (the rerank key) in `src/keystore.ts`. The CLI depends on core, MCP, and service.
+`src/main.ts` calls `runCli` with the system Host. `src/commands/index.ts` registers commands; the `index` command is in `index-command.ts`. Shared parsing and diagnostics live in `src/command.ts`, store access in `src/store-access.ts`, and the key store (the rerank key) in `src/keystore.ts`. The terminal interface is in `src/tui/` and reads only through the CLI's commands and `taskstate` ([terminal interface](#terminal-interface)). The CLI depends on core, MCP, and service.

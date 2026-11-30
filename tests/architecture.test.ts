@@ -53,6 +53,17 @@ const ENVIRONMENT_ALLOWED = {
   "packages/core/src/host.ts": ["homedir", "node:child_process", "process.env"],
   "packages/core/src/crashpoints.ts": ["process.env", "process.exit"],
 };
+// The process's terminal streams, its signal and error listeners, and signals to processes: Host.tty owns them for the
+// terminal interface (host.ts); the other uses below are the entry points that own a stream or a signal by design (mcp
+// speaks JSON-RPC on stdin and stdout, hook reads its input from stdin, service and sessions wait stop on a signal).
+const PROCESS_IO_ALLOWED = {
+  "packages/cli/src/commands/hook.ts": ["process.stdin"],
+  "packages/cli/src/commands/mcp.ts": ["process.stdin", "process.stdout"],
+  "packages/cli/src/commands/service.ts": ["process.off", "process.on"],
+  "packages/cli/src/session-wait.ts": ["process.off", "process.on"],
+  "packages/core/src/host.ts": ["process.kill", "process.off", "process.on", "process.stdin", "process.stdout"],
+};
+const PROCESS_IO_KEYS = new Set(["stdin", "stdout", "on", "once", "off", "addListener", "prependListener", "kill"]);
 const CORE_PLATFORM_READS = {
   "packages/core/src/atomic-file.ts": 2,
   "packages/core/src/blobs.ts": 1,
@@ -87,11 +98,14 @@ function inspect(source: string, path?: string) {
   const ast = program(source, path);
   const specs = [...moduleLiterals(ast, true)].map((literal) => literal.value);
   const environment = new Set<string>();
+  const io = new Set<string>();
   const processKey = (key?: string) => {
     if (key === "env" || key === "exit") environment.add(`process.${key}`);
+    if (key !== undefined && PROCESS_IO_KEYS.has(key)) io.add(`process.${key}`);
   };
   if (specs.some((spec) => spec === "node:child_process" || spec === "child_process"))
     environment.add("node:child_process");
+  if (specs.some((spec) => spec === "node:tty" || spec === "tty")) io.add("node:tty");
   for (const stmt of ast.body) {
     if (stmt.type !== "ImportDeclaration" || stmt.importKind === "type") continue;
     const name = stmt.source.value.replace(/^node:/u, "");
@@ -152,7 +166,7 @@ function inspect(source: string, path?: string) {
       for (const word of text.match(/\b[A-Z][A-Z_]+\b/g) ?? []) if (HOME_VARIABLES.has(word)) homeVars.add(word);
     }
   }
-  return { specs, environment: [...environment].sort(), platform, homeVars: [...homeVars].sort() };
+  return { specs, environment: [...environment].sort(), io: [...io].sort(), platform, homeVars: [...homeVars].sort() };
 }
 
 const sources = files(["packages/**/*.{ts,js,mjs,cjs}", taskstate]).map((path) => ({
@@ -189,6 +203,61 @@ test("only Host and crashpoints access the process environment, home or child pr
         .map((source) => [source.path, source.environment]),
     ),
     ENVIRONMENT_ALLOWED,
+  );
+});
+test("only Host.tty and the stream-owning entry points touch the terminal streams, signals or node:tty", () => {
+  assert.deepEqual(
+    Object.fromEntries(
+      sources
+        .filter((source) => hostPackages.has(source.pkg) && source.io.length)
+        .map((source) => [source.path, source.io]),
+    ),
+    PROCESS_IO_ALLOWED,
+  );
+  assert.deepEqual(inspect("process.stdout.write(''); globalThis.process.on('x'); import 'node:tty';").io, [
+    "node:tty",
+    "process.on",
+    "process.stdout",
+  ]);
+  assert.deepEqual(inspect("const {stdin} = process; process.kill(1); `process.stdin`; // process.on").io, [
+    "process.kill",
+    "process.stdin",
+  ]);
+});
+test("the terminal interface never records evidence: no taskstate run, conclude, expect or gap", () => {
+  const tui = files(["packages/cli/src/tui/**/*.ts", "packages/cli/src/commands/tui.ts"]);
+  assert.ok(tui.length > 5, "the terminal interface sources are found");
+  const forbidden = /(["'`])(?:run|conclude|expect|gap|claim|attach)\1|\bconclude\b/u;
+  const bad = tui.flatMap((path) => {
+    const strings = nodesOf(program(read(path), path), "StringLiteral", "TemplateElement").map((node) =>
+      node.type === "StringLiteral" ? node.value : node.value.raw,
+    );
+    const hits = strings.filter((text) => /^(?:run|conclude|expect|gap|claim|attach)$/u.test(text));
+    return [...hits.map((text) => `${path}: "${text}"`), ...(forbidden.test(read(path)) ? [`${path}: text`] : [])];
+  });
+  assert.deepEqual(bad, []);
+  // The taskstate verbs the interface may name are exactly the read and handoff ones.
+  const verbs = tui.flatMap((path) =>
+    [...read(path).matchAll(/taskstateArgv\(\s*"([a-z]+)"/gu)].map((match) => match[1] ?? ""),
+  );
+  assert.ok(verbs.length > 0, "the interface names its taskstate calls through taskstateArgv");
+  assert.deepEqual(
+    [...new Set(verbs)].filter(
+      (verb) => !["list", "show", "facts", "where", "hold", "park", "unpark", "close"].includes(verb),
+    ),
+    [],
+  );
+});
+test("the terminal kernel imports only Node built-ins and itself, so it knows nothing of the product", () => {
+  const kernel = sources.filter((source) => source.path.startsWith("packages/cli/src/tui/term/"));
+  assert.ok(kernel.length >= 4, "the kernel's files are found");
+  assert.deepEqual(
+    kernel.flatMap(({ path, specs }) =>
+      specs
+        .filter((spec) => !spec.startsWith("node:") && !/^\.\/[a-z-]+\.ts$/u.test(spec))
+        .map((spec) => `${path}: ${spec}`),
+    ),
+    [],
   );
 });
 test("Host gate checks member access, destructuring and builtin imports, not launcher text", () => {

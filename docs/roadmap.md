@@ -11,7 +11,8 @@ Where agent-whisker is going, in three horizons. Work that is paused is not list
 - The task state in every agent program agent-whisker sets up, each as far as its own mechanism allows: the
   expectations stated before the work, the checks that really ran, and a review on another model.
 - A smaller MCP tool surface with fewer rules for the calling model to remember.
-- The whole tool from one npm package, built from the tree and checked against it, published at the release.
+- The whole tool as one npm package, `agent-whisker`, published since `0.1.0`: each release built from the tree and
+  checked against it.
 
 ## Next
 

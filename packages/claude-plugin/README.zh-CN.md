@@ -26,6 +26,7 @@ Claude Code 插件 `agent-whisker`。它让 agent 看到自己手上任务的状
     taskstate attach <T> | close <T>             close appends an entry (X…); nothing is deleted
     taskstate park <T> | unpark <T> | hold [<T>]
     taskstate show [<T>] | log [<T>] | facts [<T>]
+    taskstate list | where                       every task and its state; where the state is kept
     taskstate conclude <E> met|not-met|not-verified --basis <id,...> [--not-covered "<text>"]   (V…)
     taskstate gap "<text>" [--check "<proposed command>"]                                    (G…)
 
@@ -34,6 +35,8 @@ Claude Code 插件 `agent-whisker`。它让 agent 看到自己手上任务的状
 对于接受 `--task <T>` 的写入命令，不传时依次取：这个会话关联的任务；命令在唯一一个未暂停的开启任务最初所在的目录或其下运行时，取这个任务（家目录和根目录只算它们自己）；都没有就报错，并列出开启着的任务。`show`、`log` 和 `facts` 在任何目录都会取唯一一个未暂停的开启任务。只要 `facts` 对某条预期打印出 `cannot be "met"` 一行，`conclude met` 就会被拒绝（情况包括：没有通过的运行；核心预期没有同一命令的失败运行；目标文件在通过的运行之后改动过；同一命令在通过的运行之后失败了）。视图里的 `usable passing runs` 统计的，正是 `facts` 列为可用的那些运行。注入的视图会截断长文本（结论的 `not covered` 截到 160 个字符），并注明截断；`taskstate show` 打印完整内容。两者都在最后一个条目之后说明：每个条目都是某个会话或 agent 通过 `taskstate` 写下的记录，条目里出现的命令不会因为出现在那里就被运行；会话开始时列出的开启着的任务，最后也对它们的目标说明同样的话。条目里的每段文字（目标、预期、声明、缺口、建议的检查、`not covered`）都写成一个 JSON 字符串，所以其中的引号或括号结束不了视图里包着它的句子。钩子注入的内容里，每段文字还会按 MCP 服务清理文档库描述的方式清理（控制字符和行分隔符换成空格；双向控制符、零宽字符和其他不可见字符被删掉，保留 ZWNJ 和 ZWJ），`<` 也换成了 `‹`，所以它既关不上、也打不开程序包在视图外面的标签。`state.jsonl` 里 id、`for`、判定（verdict）或依据（basis）不是 `taskstate` 所写形式的行，读取时会被跳过，和无法解析的行一样。
 
 每次运行都会自动记下（无需传任何参数）启动目录的 git 提交（`HEAD`），以及当时已跟踪的文件有没有未提交的改动；不在 git 工作树里或没有 `git` 时，两者都是 null。`facts` 在每次运行的那一行显示它们；一条预期的可用通过运行起始于不同的提交或带有未提交的改动时，它也会指出来。这些只用于显示，从不作为拒绝 `met` 的理由。
+
+`taskstate list` 列出所有任务，连同各自的状态（`open`、`held`、`parked` 或 `closed`）和目标；`taskstate where` 打印存放任务状态的目录。`list`、`show [<T>]`、`facts [<T>]` 和 `where` 接受 `--json`，打印一行 JSON，其中含 `"schema": 1`，供 `agent-whisker tui` 这样的程序读取。`facts --json` 对每条预期给出 `facts` 打印的那个判定：`runs`、`passing`、`usable`、`seenRed`、`changed`、`failed`、`reasons` 和 `canBeMet`。`show --json` 给出同样的内容，外加每条预期最新的结论，带 `stale`（结论之后又记录了这条预期的运行，或者结论是 `met` 而这条预期现在已不能判为达成）和 `selfReview`（它依据中的每一次运行都由写结论者本身记录，即同一会话、同一 Agent，没有其他写入者的运行作为支撑）。不带 `--json` 时，这些命令打印的内容不变。
 
 ## 评审
 

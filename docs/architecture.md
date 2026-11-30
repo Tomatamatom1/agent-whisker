@@ -11,7 +11,7 @@ Each workspace package is named `@agent-whisker/<directory>`.
 | Package | Owns |
 | --- | --- |
 | [`core`](../packages/core/README.md) | Store identity, journal, blobs, reducers, scopes, ingestion, catalog, document and session search, derived index rebuilds, optional passage reranking, and page-level field extraction. |
-| [`cli`](../packages/cli/README.md) | The `agent-whisker` executable, keystore selection, diagnostics, and installation. |
+| [`cli`](../packages/cli/README.md) | The `agent-whisker` executable, keystore selection, diagnostics, installation, and the terminal interface in `src/tui/`, which reads through the CLI's own commands with `--json` and through `taskstate`, and holds no lock while idle. |
 | [`mcp`](../packages/mcp/README.md) | Stdio protocol, client roots, and seven read-only retrieval tools (plus `library_extract` when configured). |
 | [`service`](../packages/service/README.md) | Background indexing, process coordination, and LaunchAgent management. |
 | [`pi-extension`](../packages/pi-extension/README.md) | The pi package: at session start what agent-whisker holds, when to call it and the start line, as a system-prompt section; the task's view; the writer named in a `taskstate` call; the task-state skill; the tool `agent_whisker_wait`; `/agent-whisker`; the nudges. It starts the CLI and `taskstate` for each and imports only Node's own modules, so a Git or npm install of it resolves nothing. |

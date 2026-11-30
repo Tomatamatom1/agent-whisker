@@ -886,7 +886,7 @@ test("only doctor and the commands that append to the journal open the store wit
   const keyStore = memoryKeyStore();
   assertExit(await cli(host, ["init"], { keyStore }), 0, "init");
 
-  const withCheck = ["doctor", "document", "ingest", "init", "project"];
+  const withCheck = ["doctor", "document", "exclude", "ingest", "init", "project"];
   for (const command of commands) {
     assert.equal(typeof command.checksIntegrity, "boolean", `${command.name} declares checksIntegrity`);
     assert.equal(command.checksIntegrity, withCheck.includes(command.name), `checksIntegrity of ${command.name}`);

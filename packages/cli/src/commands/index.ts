@@ -4,6 +4,7 @@ import type { Command } from "../command.ts";
 import { catalogCommand } from "./catalog.ts";
 import { doctorCommand } from "./doctor.ts";
 import { documentCommand } from "./document.ts";
+import { excludeCommand } from "./exclude.ts";
 import { extractCommand } from "./extract.ts";
 import { grepCommand } from "./grep.ts";
 import { hookCommand } from "./hook.ts";
@@ -19,6 +20,7 @@ import { searchCommand } from "./search.ts";
 import { serviceCommand } from "./service.ts";
 import { sessionsCommand } from "./sessions.ts";
 import { statusCommand } from "./status.ts";
+import { tuiCommand } from "./tui.ts";
 import { versionCommand } from "./version.ts";
 
 /** Every command, sorted by name. Frozen: nothing can be added at runtime. */
@@ -26,6 +28,7 @@ export const commands: readonly Command[] = Object.freeze([
   catalogCommand,
   doctorCommand,
   documentCommand,
+  excludeCommand,
   extractCommand,
   grepCommand,
   hookCommand,
@@ -41,5 +44,6 @@ export const commands: readonly Command[] = Object.freeze([
   serviceCommand,
   sessionsCommand,
   statusCommand,
+  tuiCommand,
   versionCommand,
 ]);

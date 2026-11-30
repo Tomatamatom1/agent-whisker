@@ -496,6 +496,7 @@ test("the public entry exposes only the implemented part of the spec's interface
     "sourceMarks",
     "sqliteErrcode",
     "startLibrarySearch",
+    "storeStamp",
     "systemHost",
     "tierOfId",
     "unreadSessions",

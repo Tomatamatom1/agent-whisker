@@ -127,6 +127,12 @@ export type CatalogQuery = {
    * pass back as folder.
    */
   countBy?: "kind" | "folder" | "both";
+  /**
+   * Optional: true lists (or counts) the hidden documents instead, those doc.delete took out of catalog and search,
+   * in the same view and order; false or omitted lists the visible ones. The CLI's `catalog --removed`; MCP never
+   * passes it.
+   */
+  removed?: boolean;
 };
 
 /** One catalog entry. */
@@ -175,6 +181,7 @@ const CATALOG_FIELDS: ReadonlySet<string> = new Set([
   "title",
   "folder",
   "countBy",
+  "removed",
 ]);
 
 /** checkCatalogQuery result: defaults filled, after split into two parts (null if omitted), folder in stored form. */
@@ -187,6 +194,8 @@ type CheckedCatalogQuery = {
   title: string | undefined;
   folder: string | undefined;
   countBy: "kind" | "folder" | "both" | undefined;
+  /** Whether hidden documents are listed instead of visible ones. */
+  removed: boolean;
   /** Fields given but not used: limit and after, in that order, when countBy is given. */
   ignored: string[];
 };
@@ -264,7 +273,10 @@ function checkCatalogQuery(query: unknown): CheckedCatalogQuery {
     throw invalidArgument("countBy must be kind, folder or both");
   const ignored =
     countBy === undefined ? [] : (["limit", "after"] as const).filter((name) => fields[name] !== undefined);
+  if (fields.removed !== undefined && typeof fields.removed !== "boolean")
+    throw invalidArgument("removed must be a boolean");
   return {
+    removed: fields.removed === true,
     scopes,
     maxTier,
     docKinds,
@@ -353,7 +365,7 @@ const FOLDER_SQL = "agent_whisker_folder";
  */
 function catalogFilter(query: CheckedCatalogQuery, windows: boolean): { sql: string; params: (string | number)[] } {
   const params: (string | number)[] = [query.maxTier, ...query.scopes];
-  let sql = `WHERE d.max_tier = ? AND d.deleted = 0 AND d.scope IN (${placeholders(query.scopes.length)})`;
+  let sql = `WHERE d.max_tier = ? AND d.deleted = ${query.removed ? 1 : 0} AND d.scope IN (${placeholders(query.scopes.length)})`;
   if (query.docKinds !== undefined) {
     sql += ` AND d.doc_kind IN (${placeholders(query.docKinds.length)})`;
     params.push(...query.docKinds);

@@ -11,7 +11,7 @@ From a checkout, `agent-whisker install --apply pi-package` runs `pi install <ch
     pi install git:github.com/Tomatamatom1/agent-whisker
     pi install npm:agent-whisker
 
-A Git install clones the whole repository, whose root `package.json` names this extension and its skill. The npm package `agent-whisker` is the whole tool in one package, whose manifest names them the same way; until it is published, install from Git. Install it one way only: pi loads each source as its own copy, and with two copies `/agent-whisker` becomes `/agent-whisker:1` and `/agent-whisker:2` (remove one with `pi remove <source>`). `agent-whisker install` adds no second copy when pi already has the extension from Git or npm, and with two copies its `pi-package` step names the one to remove.
+A Git install clones the whole repository, whose root `package.json` names this extension and its skill. The npm package `agent-whisker` is the whole tool in one package, whose manifest names them the same way; it is on npm since `0.1.0`. Install it one way only: pi loads each source as its own copy, and with two copies `/agent-whisker` becomes `/agent-whisker:1` and `/agent-whisker:2` (remove one with `pi remove <source>`). `agent-whisker install` adds no second copy when pi already has the extension from Git or npm, and with two copies its `pi-package` step names the one to remove.
 
 ## What it does
 

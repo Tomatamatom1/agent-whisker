@@ -11,7 +11,7 @@
     pi install git:github.com/Tomatamatom1/agent-whisker
     pi install npm:agent-whisker
 
-从 Git 安装会克隆整个仓库，仓库根目录的 `package.json` 指向这个扩展和它的技能。npm 上的 `agent-whisker` 是把整个工具打成的一个包，它的清单也同样指向它们；这个包发布之前，请从 Git 安装。只用一种方式安装：pi 把每个来源各当作一份副本加载，有两份副本时，`/agent-whisker` 会变成 `/agent-whisker:1` 和 `/agent-whisker:2`（用 `pi remove <source>` 移除其中一份）。pi 已经从 Git 或 npm 装了这个扩展时，`agent-whisker install` 不会再加第二份；已有两份时，它的 `pi-package` 步骤会说出该移除哪一份。
+从 Git 安装会克隆整个仓库，仓库根目录的 `package.json` 指向这个扩展和它的技能。npm 上的 `agent-whisker` 是把整个工具打成的一个包，它的清单也同样指向它们；从 `0.1.0` 起，这个包已发布在 npm 上。只用一种方式安装：pi 把每个来源各当作一份副本加载，有两份副本时，`/agent-whisker` 会变成 `/agent-whisker:1` 和 `/agent-whisker:2`（用 `pi remove <source>` 移除其中一份）。pi 已经从 Git 或 npm 装了这个扩展时，`agent-whisker install` 不会再加第二份；已有两份时，它的 `pi-package` 步骤会说出该移除哪一份。
 
 ## 它做什么
 

@@ -26,6 +26,7 @@ import type { BlobObserver, SessionObserver, StateOpenObserver } from "./observe
  * - fetch(url, init): sends an HTTP request, see HostFetch. The process's only way out to the network; only
  *   reranking (and doctor's rerank check) uses it.
  * - out(text), err(text): write to stdout and stderr verbatim, with no added newline.
+ * - tty: the interactive terminal, optional and lazy (HostTty). Only `agent-whisker tui` uses it.
  */
 export type Host = {
   /** Per-stage observers for storage I/O; when omitted nothing is observed and errors propagate along the original call path. */
@@ -78,6 +79,41 @@ export type Host = {
   fetch: HostFetch; // sends an HTTP request
   out(text: string): void; // standard output
   err(text: string): void; // standard error
+  /** The interactive terminal; absent in a Host that has none (tests' fakeHost, an embedded call). See HostTty. */
+  tty?: HostTty;
+};
+
+/**
+ * Host.tty: the interactive terminal on the process's stdin and stdout, for `agent-whisker tui` alone.
+ *
+ * Lazy by contract: creating it touches nothing, and only calling one of its methods reaches process.stdin,
+ * process.stdout or process.on. `agent-whisker mcp` speaks JSON-RPC over the same stdin and stdout and never calls
+ * these methods, so its streams are never put in raw mode, decoded or paused by this object. Every method is a plain
+ * function (no getter), so copying a Host with `{ ...host }` (runCli does) calls none of them.
+ *
+ * - isTTY(): whether both stdin and stdout are terminals.
+ * - size(): the terminal's columns and rows (80×24 when the terminal does not say).
+ * - write(bytes): writes to stdout as is; a write the terminal refuses (EIO, EPIPE after a hang-up) is dropped.
+ * - setRaw(on): raw mode on stdin (no echo, no line editing, Ctrl+C arrives as byte 3).
+ * - onInput(fn): stdin decoded as UTF-8, a character split across chunks kept whole; resumes stdin, and the returned
+ *   function removes the listener and pauses stdin again so the process can end.
+ * - onResize(fn): stdout's resize event (Node emits it on SIGWINCH, and by polling on Windows).
+ * - onSignal(signal, fn): a listener for SIGTERM, SIGHUP, SIGINT or SIGCONT; returns its removal.
+ * - onFatal(fn): fn runs on an uncaught exception or unhandled rejection, and on the process's exit event, so a
+ *   terminal can be restored before the error is printed; after an uncaught error the listener is removed and the
+ *   error thrown again on the next turn, so the process still ends as Node ends it (code 1, the error on stderr).
+ * - suspend(): stops the process as Ctrl+Z does in a shell (SIGTSTP to itself); a SIGCONT listener sees the resume.
+ */
+export type HostTty = {
+  isTTY(): boolean;
+  size(): { cols: number; rows: number };
+  write(bytes: string): void;
+  setRaw(on: boolean): void;
+  onInput(fn: (chunk: string) => void): () => void;
+  onResize(fn: () => void): () => void;
+  onSignal(signal: "SIGTERM" | "SIGHUP" | "SIGINT" | "SIGCONT", fn: () => void): () => void;
+  onFatal(fn: (error: unknown) => void): () => void;
+  suspend(): void;
 };
 
 /**
@@ -236,8 +272,74 @@ export function systemHost(): Host {
     err: (text) => {
       process.stderr.write(text);
     },
+    tty: systemTty(),
   };
   return Object.freeze(host);
+}
+
+/**
+ * The real HostTty over process.stdin and process.stdout. Creating it reads nothing; see HostTty for each method.
+ * Writes go through process.stdout.write, which is synchronous on a terminal on every platform Node supports.
+ */
+function systemTty(): HostTty {
+  const tty: HostTty = {
+    isTTY: () => process.stdin.isTTY === true && process.stdout.isTTY === true,
+    size: () => ({ cols: process.stdout.columns || 80, rows: process.stdout.rows || 24 }),
+    write(bytes) {
+      try {
+        process.stdout.write(bytes);
+      } catch {
+        // A terminal that hung up (EIO, EPIPE): nothing more can be shown on it.
+      }
+    },
+    setRaw(on) {
+      if (typeof process.stdin.setRawMode === "function") process.stdin.setRawMode(on);
+    },
+    onInput(fn) {
+      const decoder = new TextDecoder("utf-8");
+      const listener = (chunk: Buffer | string) => {
+        const text = typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true });
+        if (text !== "") fn(text);
+      };
+      process.stdin.on("data", listener);
+      process.stdin.resume();
+      return () => {
+        process.stdin.off("data", listener);
+        process.stdin.pause();
+      };
+    },
+    onResize(fn) {
+      process.stdout.on("resize", fn);
+      return () => process.stdout.off("resize", fn);
+    },
+    onSignal(signal, fn) {
+      process.on(signal, fn);
+      return () => process.off(signal, fn);
+    },
+    onFatal(fn) {
+      const fatal = (error: unknown) => {
+        remove();
+        fn(error);
+        setImmediate(() => {
+          throw error;
+        });
+      };
+      const exit = () => fn(null);
+      const remove = () => {
+        process.off("uncaughtException", fatal);
+        process.off("unhandledRejection", fatal);
+        process.off("exit", exit);
+      };
+      process.on("uncaughtException", fatal);
+      process.on("unhandledRejection", fatal);
+      process.on("exit", exit);
+      return remove;
+    },
+    suspend: () => {
+      process.kill(process.pid, "SIGTSTP");
+    },
+  };
+  return Object.freeze(tty);
 }
 
 /** Maps process.platform to Host's three platforms: darwin and win32 as is, anything else (linux, freebsd, aix, ...) as linux. */

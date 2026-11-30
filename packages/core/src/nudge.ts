@@ -1,7 +1,7 @@
 // Prompts the background service to run soon by touching the modification time of run/nudge.
 // Opens no database and takes no maintenance lock; it only reports whether the prompt was left and
 // triggers neither indexing nor maintenance.
-import { utimesSync } from "node:fs";
+import { lstatSync, utimesSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { lockLayout } from "./barrier.ts";
 import { createPrivateFile, isErrno, makePrivateDir, requireLayout, storePaths } from "./db.ts";
@@ -93,4 +93,37 @@ export function nudgeStore(options: NudgeStoreOptions): boolean {
   const seconds = nowMs / 1000;
   utimesSync(file, seconds, seconds);
   return true;
+}
+
+/**
+ * A fingerprint of what the store's writers last touched, for an interface deciding whether to read again: for each of
+ * `truth/journal.db`, `truth/journal.db-wal`, `truth/sessions.db`, `truth/sessions.db-wal` and `run/nudge`, in that
+ * order, its size and modification time in milliseconds (`<size>:<mtimeMs>`), or `-` when it is absent or cannot be
+ * looked up, joined by `|`. Equal stamps mean none of them changed; a different stamp means something may have.
+ *
+ * Parameter home: the data directory path (resolveHome's result), checked as nudgeStore checks it.
+ * Opens no database and takes no lock (neither store.lock nor service.lock): it only lstats five paths, so it answers
+ * at once even while maintenance holds the store, and never blocks `index repair`. A home that is not a data
+ * directory gives a stamp of dashes. Throws InvalidEvent for an invalid home; no other error (a failed lstat is `-`).
+ * No side effects.
+ */
+export function storeStamp(home: string): string {
+  const paths = storePaths(checkHome({ home }));
+  const files = [
+    paths.journal,
+    `${paths.journal}-wal`,
+    paths.keptSessions,
+    `${paths.keptSessions}-wal`,
+    join(paths.home, "run", "nudge"),
+  ];
+  return files
+    .map((file) => {
+      try {
+        const stat = lstatSync(file);
+        return `${stat.size}:${stat.mtimeMs}`;
+      } catch {
+        return "-";
+      }
+    })
+    .join("|");
 }

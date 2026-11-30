@@ -88,6 +88,7 @@ twice, under `mcp__agent-whisker__…` and `mcp__plugin_agent-whisker_agent-whis
     taskstate attach <T> | close <T>             close appends an entry (X…); nothing is deleted
     taskstate park <T> | unpark <T> | hold [<T>]
     taskstate show [<T>] | log [<T>] | facts [<T>]
+    taskstate list | where                       every task and its state; where the state is kept
     taskstate conclude <E> met|not-met|not-verified --basis <id,...> [--not-covered "<text>"]   (V…)
     taskstate gap "<text>" [--check "<proposed command>"]                                    (G…)
 
@@ -119,6 +120,15 @@ Each run records, with nothing passed for it, the git commit (`HEAD`) of the dir
 whether tracked files had uncommitted changes then; both are null outside a git work tree or without `git`.
 `facts` shows them on each run's line and says when an expectation's usable passing runs started on different
 commits or with uncommitted changes. These are shown, never a reason that refuses `met`.
+
+`taskstate list` prints every task with its state (`open`, `held`, `parked` or `closed`) and its goal, and
+`taskstate where` the directory that holds the state. `list`, `show [<T>]`, `facts [<T>]` and `where` take `--json`,
+which prints one line of JSON with `"schema": 1` for programs such as `agent-whisker tui`. `facts --json` gives, for
+each expectation, the decision `facts` prints: `runs`, `passing`, `usable`, `seenRed`, `changed`, `failed`, `reasons`
+and `canBeMet`. `show --json` gives the same and each expectation's latest conclusion, with `stale` (a run of the
+expectation was recorded after the conclusion, or the conclusion is `met` and the expectation cannot be met now) and
+`selfReview` (every run its basis names was recorded by the writer of the conclusion itself, the same session and agent, so no other writer's run stands behind it). Without `--json`, what the
+commands print is unchanged.
 
 ## Review
 

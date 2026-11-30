@@ -7,10 +7,11 @@
 | 任务 | 命令 |
 | --- | --- |
 | 设置与诊断 | `init`、`install`（macOS、Windows）、`doctor`、`status`、`version` |
-| 管理文档库 | `project`、`ingest`、`document remove\|restore`、`index` |
+| 管理文档库 | `project`、`ingest`、`exclude add\|remove`、`document remove\|restore`、`index` |
 | 查找文档 | `catalog`、`search`、`grep`、`read` |
 | 处理会话历史 | `sessions status\|sync\|search\|grep\|read\|wait\|forget` |
 | 运行集成 | `mcp`、`service`、`nudge`、`hook` |
+| 在终端里浏览全部内容 | `tui`（见[下文](#终端界面)） |
 
 `hook claude` 是 Claude Code 插件的钩子所运行的命令：它从标准输入读取钩子的 JSON，在会话开始和子代理启动时，打印一行关于该目录中已记录会话的指引，或者什么也不打印；会话开始时，如果数据目录尚未初始化，它给出一条提示，人能看到，模型看不到；提交提示词时，以前的主会话在同一个条目里含有提示词中两个罕见的词（中文或日文里是相邻的两个字）时，它打印一行，给出这两个词、会话数、最近的日期和搜索它们的调用，否则什么也不打印；`AGENT_WHISKER_PROMPT_POINTER` 是 `off` 时关掉这一行，是 50 到 5000 之间的整数时是它的时间预算（毫秒，否则是 300）（[插件指南](../claude-plugin/README.zh-CN.md#组成部分)）。`hook codex`、`hook pi` 和 `hook antigravity` 以各自程序的形式回应会话开始：对 Codex 和 pi，说明 agent-whisker 里有什么、什么时候调用它，有指引行时再加上它；对 Antigravity，只给指引行；`hook dsh` 由 dsh 的插件在根会话开始时运行，因为 dsh 的模型能看到服务的完整说明，它只打印指引行，用纯文本，计入这个目录及其下各目录的会话；数据目录尚未初始化时，`hook codex` 和 `hook antigravity` 给出与 `hook claude` 相同的提示。没有会话索引（第一次会话同步之前）、或者这个目录里没有以前的会话时，`hook codex` 和 `hook pi` 只打印那几句说明；没有数据目录时，`hook pi` 什么也不打印；存储打不开时（比代码新，或者正被维护占用），它们都什么也不打印。`sessions wait` 供等待另一个会话的 agent 使用：作为后台命令运行时，那个会话有新条目或不再变化、或者这个目录里开始了一个新会话，它就结束，并给出读取该会话的调用（见[下文](#等待另一个会话)）。
 
@@ -72,7 +73,7 @@
 
 ## npm 包
 
-整个工具是一个 npm 包。`node scripts/package.ts pack <directory>` 用本检出目录里受 Git 跟踪的文件构建它，把 `agent-whisker-<version>.tgz` 写到那个目录：CLI 和它依赖的各个工作区是由 Node 自带的类型剥离生成的 JavaScript（Node 不处理 `node_modules` 下的 TypeScript），随包内联的运行时依赖（`jieba-wasm` 与 `yaml`），还有 `install` 交给各个 agent 程序的每个目录和各份指南；没有安装脚本。用 `npm install -g <tarball>` 安装之后（在 Unix 上，若 `npm prefix -g` 设为 `~/.local`，npm 创建的 `~/.local/bin/agent-whisker` 软链接会占用 `install` 拒绝覆盖的启动器路径，请使用 Node 默认全局前缀或其他前缀安装后再运行 `install --apply wrapper`）：
+整个工具是一个 npm 包。`node scripts/package.ts pack <directory>` 用本检出目录里受 Git 跟踪的文件构建它，把 `agent-whisker-<version>.tgz` 写到那个目录：CLI 和它依赖的各个工作区是由 Node 自带的类型剥离生成的 JavaScript（Node 不处理 `node_modules` 下的 TypeScript），随包内联的运行时依赖（`jieba-wasm` 与 `yaml`），还有 `install` 交给各个 agent 程序的每个目录和各份指南；没有安装脚本。每个 `v*.*.*` 标签都会把这个包以 `agent-whisker` 为名发布到 npm，第一个版本是 `0.1.0`。用 `npm install -g agent-whisker` 安装已发布的包，或用 `npm install -g <tarball>` 安装本地构建的包，之后（在 Unix 上，若 `npm prefix -g` 设为 `~/.local`，npm 创建的 `~/.local/bin/agent-whisker` 软链接会占用 `install` 拒绝覆盖的启动器路径，请使用 Node 默认全局前缀或其他前缀安装后再运行 `install --apply wrapper`）：
 
 - 先运行 `agent-whisker install --dry-run`，再运行 `agent-whisker install --apply all`，安装方式和检出目录一样；它们交给 agent 程序的每个路径都在已安装的包里（`npm root -g` 给出它所在的目录），启动脚本运行的是其中的 `packages/cli/src/main.js`。
 - 更新时，用同样的方式安装新版本的包，然后运行 `agent-whisker install --apply all`：它替换 Codex、agy、dsh 和 Herdr 应用各自保存的副本，并重启后台服务；再重启各个 agent 程序，在此之前它们的 MCP 服务运行的还是旧代码。
@@ -172,9 +173,13 @@ agent-whisker extract --state 'Total: $12.50' --fields '{"total":{"type":"number
 
 目录里有一个名为 `.agent-whisker-exclude` 的条目（空文件即可；从不读取它的内容）时，这个目录及其下的全部内容都会被排除。遍历目录时不进入它，并在标准错误上报告 `ingest: excluded directories skipped: <n>`（在 `--json` 中是 `excludedDirectories`）；命令行参数本身是这样的目录，或位于这样的目录之下的任何位置（经由符号链接也算）时，这个参数单独以 `Excluded` 失败。文件夹被标记之前就已导入的文档，保留已存的版本，但不再更新；用 `document remove` 把它从目录、检索和读取中去掉。
 
+`exclude add <dir>` 在 `<dir>` 里写入这个标记，即一个空的 `.agent-whisker-exclude`（已经有了就保持不变），此后导入会跳过这个目录及其下的全部内容。加上 `--hide-ingested` 时，它还把从那里已经导入、当前可见的文档隐藏起来，与 `document remove` 的效果相同（用 `document restore` 逐个找回），并报告隐藏了几篇。`exclude remove <dir>` 删除这个标记，而且只在它是一个空的普通文件时才删，所以绝不会删掉你的文件；没有标记时它照样成功，报告 `removed: false`。它不接受 `--hide-ingested`，也不会恢复 `exclude add --hide-ingested` 隐藏的文档。两者都需要已初始化的数据目录，都接受 `--json`。错误码：`<dir>` 不存在时是 `NotFound`，不是目录时是 `NotADirectory`，标记的位置上是目录或符号链接时是 `NotAMarker`；对 `remove`，标记有内容时是 `NotEmpty`。
+
 标准错误上的最后一行是 `ingest: <n> added, <n> moved, <n> updated, <n> unchanged, <n> failed`。在两次导入之间既被移动又被修改的文件，会成为一个新文档；`ingest --doc <doc-id> <file>` 则把它归给原来的文档，前提是那个文档在本机上除了这个文件没有别的文件。导入从不恢复已移除的文档：它在标准错误上打印 `note: document <doc-id> is removed; restore it with: agent-whisker document restore <doc-id> --scope user`；如果是项目文档，则提示在项目内部用 `--scope project` 运行。导入如何为一个文件选定文档，见[架构页](../../docs/architecture.zh-CN.md#存储与检索)。
 
 `document remove <doc-id>` 把一个文档从 `catalog`、`search` 和 `read` 中去掉，对 agent 也一样：MCP 的 `library_read` 对它的任何版本，都像对一个不存在的文档那样回答；`read` 以 `NoSuchDocument` 失败，并给出能把它找回来的 `document restore` 命令。没有被移除的文档，旧版本仍可以用 `read --version` 读取。移除操作不会删除 `truth/blobs/` 中的提取文本和大纲、日志中的标题和路径，或原位置的源文件。
+
+`catalog --removed` 只读地列出当前视角里已隐藏的文档（由 `document remove` 或 `exclude add --hide-ingested` 隐藏），输出格式和分页与 `catalog` 相同，分级上限也同为 `personal`，一篇都没有时打印 `no hidden documents`；带 `--json` 时，每篇文档还多一个 `excluded: true|false`，表示它的文件是否位于带 `.agent-whisker-exclude` 标记的目录之下。`search --json` 的结果里附带 `avoided: { removed, excluded }`：在这次检索的视角和筛选条件（当前项目与用户作用域、分级上限 `personal`、`--kind`、`--folder`）之内有多少篇已隐藏的文档。已隐藏的文档根本不在索引里，所以这是这次检索看不到的文档数，并不说明其中有没有本来会匹配的。源文件位于带标记目录之下的计入 `excluded`，其余的计入 `removed`。`search` 的文本输出和 MCP 工具的回答都不变。
 
 不给 `--kind` 时，文档的种类根据它的来源和提取出的文本推断，不用任何模型；给了 `--kind` 就总以它为准。front matter 里的一行 `kind: note|paper|web|skill` 直接给出种类；名为 `SKILL.md` 的文件是 `skill`；front matter 里的 `url:` 或 `source:` 是 HTTP(S) 网址时，是 `web`。前 128,000 个字符里有一个位于行首的 `Abstract` 或 `摘要` 标题，并且还有一个标志时，是 `paper`：最后 64,000 个字符里有 `References`、`Bibliography` 或 `参考文献` 标题，或者前 128,000 个字符里有 arXiv 编号或 DOI（PDF 里字母分开的 `A b s t r a c t` 只有在同时有 arXiv 编号或 DOI 时才算）。其余的都是 `note`。文档保留导入时得到的种类：`agent-whisker index reclassify-kinds` 在维护屏障下、以追加普通事件的方式重新判定每个 `note`，之后运行 `agent-whisker index` 让索引跟上。
 
@@ -224,6 +229,66 @@ agent-whisker: the Codex session "Review the uploader's retry change" has 3 new 
 
 退出码：等待的事情发生了是 0；超时是 124（同时打印一行说明）；无法判断时是 1（没有这个会话、没有会话索引、找不到或丢失了会话的文件，或者 `--new` 时后台服务没有运行）；用法错误是 2；没有数据目录是 3。`--json` 改为打印一个对象，其中 `result` 是 `entries`、`quiet`、`new` 或 `timeout`。等待从不同步、不刷新会话、不提醒后台服务，也不写任何文件；收到信号时立即结束。
 
+## 终端界面
+
+`agent-whisker tui [--page tasks|library|sessions|agents|doctor]` 在一个终端界面里呈现任务状态、文档库、会话、各 agent 程序的接入情况和 `doctor`。它除了 Node 不依赖任何东西。它需要交互式终端：标准输入和标准输出都是 TTY，且 `TERM` 不是 `dumb`；否则以退出码 1 退出，报 `error: NotATerminal: …`，标准输出上什么也不写。
+
+```sh
+agent-whisker tui
+agent-whisker tui --page library   # 从另一个页签开始
+alias awt='agent-whisker tui'      # 你自己的 shell 别名；CLI 没有内建别名
+```
+
+它显示的内容都来自在进程内调用的 CLI 自己的命令（带 `--json`），以及 `taskstate … --json`。每次调用都是打开存储、用完即关，所以界面在等待按键时不持有 `store.lock`，`index repair` 可以同时运行。每 2 秒（5 分钟没有按键之后改为每 10 秒），它只比较存储文件的文件戳，不加锁（见 [core](../core/README.zh-CN.md) 的 `storeStamp`），有变化时才重新加载。在三项都完成之前，Agent 页和「模型与诊断」页顶部列出三项起步清单，每一项都按真实状态判断：`init`、`project add` 或 `ingest`，以及 `install`。
+
+### 页签
+
+- `1` Tasks：`taskstate` 记录的任务。每条期望有三列：基线、证据、结论，用形状标出：`◆` 达标或通过，`◇` 待复核或缺红灯基线，`⊘` 已失效，`✕` 未达标。已过期的结论会标出来，自审也会：写结论的会话，正是记录其所依据的运行的那个会话。声明只作为 agent 对自己工作的自述显示，从不算作证据。缺口的建议命令只以文本显示，从不运行。
+- `2` Library：顶部是文档的流向：个人与项目文档，然后是 MCP 服务的准入线（可见 N 篇、已隐藏 M 篇），然后是本机边界（`◎` `personal`，仅限本机；`◯` `open`，云端端点可用）。下方是按切面筛选的平铺文档列表：全部可见、`◎` `personal`、`◯` `open`，以及已隐藏与不收录。
+- `3` Sessions：五个 agent 程序的会话，可按程序筛选，可全文检索；源文件已删除、但留存副本还在的会话带有标记；还有全屏阅读器，以及与 Tasks 之间的互相跳转。
+- `4` Agents：五个程序各自的接入状态，以及 `install --dry-run` 的预览。它只预览，从不应用。
+- `5` Models & doctor：读取时的模型路径 Decide 和 Extract，`pdftotext`、`qpdf` 和 `pandoc` 是否找得到，以及 `D`：运行一次 `doctor`。
+
+### 键位
+
+| 键 | 作用 |
+| --- | --- |
+| `1`–`5` | 切换页签 |
+| `Ctrl+K` 或 `/` | 以 agent 视角试搜：输入时用 `--no-rerank` 快速检索；`Enter` 用与 MCP 服务相同的视角重新运行。底栏显示有多少篇已隐藏或已排除的文档不在这次检索的视野里（`avoided`）。 |
+| `j`/`k`、方向键 | 移动 |
+| `g`/`G` | 首项、末项 |
+| `Enter`、`Esc` | 进入、返回 |
+| `Tab` | 宽屏时切换栏 |
+| `r` | 刷新 |
+| `?` | 帮助 |
+| `q` | 退出 |
+| `Ctrl+C` | 在任何一层立即退出 |
+| `Ctrl+Z` | 挂起 |
+
+底栏按优先级显示当前屏幕的键位；放不下的收进 `?`。
+
+### 写操作与确认条
+
+每个写操作都先在底部的确认条上询问，确认条上显示的 `$ …` 命令就是实际执行的 argv。
+
+- Tasks，`H`：交接任务，`taskstate hold <T>`。
+- Tasks，`P`：暂挂或恢复任务，`taskstate park <T>` 或 `taskstate unpark <T>`。
+- Tasks，`C`：结案，`taskstate close <T>`。只有 `y` 算确认；`Enter` 无效。
+- Library，`x`：隐藏或恢复一篇文档，`agent-whisker document remove <doc-id>` 或 `agent-whisker document restore <doc-id>`。
+- Library，`u`：撤销上一次写操作。
+- Library，`E`：排除一个目录，`agent-whisker exclude add <dir> [--hide-ingested]`；空格键切换是否同时隐藏其中已导入的文档。
+- Library，`A`：加入一个目录，`agent-whisker ingest <dir> --tier <tier>`，分级必须明确选择 `open` 或 `personal`。
+
+界面从不运行 `taskstate run`、`conclude`、`expect` 或 `gap`。退出时，它把本次执行过的写操作连同各自的等价命令打印到标准错误，作为审计记录。
+
+### 终端与配色
+
+- 宽度在 100 列及以上时，列表与详情左右并排。40 到 99 列时（设计基准为 57 列，适合手机或分屏），一次只显示一栏，用 `Enter` 和 `Esc` 在页面栈里前进后退。小于 40×12 时，屏幕只提示终端太小。
+- 配色只用 16 色前景 31、32 和 33，加上粗体、dim 和反色；`NO_COLOR` 关闭配色。非 UTF-8 语言环境下，或设置了 `AGENT_WHISKER_TUI_ASCII=1` 时，符号改用 ASCII。
+- East Asian Ambiguous 字符的宽度在启动时用 `\x1b[6n` 实测；`AGENT_WHISKER_TUI_AMBIGUOUS=wide` 或 `narrow` 可以直接指定。
+- `AGENT_WHISKER_LANG=en` 或 `zh-CN` 选择界面语言；不设置时看 `LC_ALL` 和 `LANG`，默认是英文。
+- 会话正文等不可信文本里的控制字符一律显示为 `?`，这样文本无法向终端发送转义序列。界面不开启鼠标捕获。
+
 ## 实现
 
-`src/main.ts` 用系统 Host 调用 `runCli`。`src/commands/index.ts` 注册各个命令；`index` 命令在 `index-command.ts` 里。共用的解析和诊断代码在 `src/command.ts`，存储访问在 `src/store-access.ts`，密钥库（重排密钥）在 `src/keystore.ts`。CLI 依赖 core、MCP 和 service。
+`src/main.ts` 用系统 Host 调用 `runCli`。`src/commands/index.ts` 注册各个命令；`index` 命令在 `index-command.ts` 里。共用的解析和诊断代码在 `src/command.ts`，存储访问在 `src/store-access.ts`，密钥库（重排密钥）在 `src/keystore.ts`。终端界面在 `src/tui/`，只通过 CLI 的命令和 `taskstate` 读取数据（见[终端界面](#终端界面)）。CLI 依赖 core、MCP 和 service。

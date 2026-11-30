@@ -1,5 +1,6 @@
-// `agent-whisker catalog [--kind <kind>] [--title <substring>] [--folder <folder>] [--limit <n>] [--after <cursor>]`:
-// lists the visible documents.
+// `agent-whisker catalog [--kind <kind>] [--title <substring>] [--folder <folder>] [--limit <n>] [--after <cursor>]
+// [--removed]`: lists the visible documents, or with --removed the hidden ones (`document remove`, `exclude add
+// --hide-ingested`), read-only, in the same view, tier ceiling and output.
 //
 // The view is the current project plus user, or user alone when no project is found; the tier ceiling is personal
 // (currentView in store-access.ts). Arguments go to store.catalog as given: --kind becomes a one-item docKinds,
@@ -23,6 +24,7 @@ import {
   UsageError,
   writeResult,
 } from "../command.ts";
+import { documentPath, markerChecker } from "../exclusion.ts";
 import { currentView, withStore } from "../store-access.ts";
 
 /** The --kind value: one of core's DOC_KINDS, or undefined when not given. Throws UsageError. ingest and grep use it too. */
@@ -39,6 +41,7 @@ const OPTIONS = {
   after: { type: "string" },
   title: { type: "string" },
   folder: { type: "string" },
+  removed: { type: "boolean" },
 } as const;
 
 /** The `catalog` entry in the command table. */
@@ -46,7 +49,7 @@ export const catalogCommand: Command = {
   name: "catalog",
   summary: "List the documents of the current project and the user's notes",
   usage:
-    "agent-whisker catalog [--kind <kind>] [--title <substring>] [--folder <folder>] [--limit <n>] [--after <cursor>]",
+    "agent-whisker catalog [--kind <kind>] [--title <substring>] [--folder <folder>] [--limit <n>] [--after <cursor>] [--removed]",
   help: "The default --limit is 50.",
   needsStore: true,
   checksIntegrity: false,
@@ -64,21 +67,35 @@ export const catalogCommand: Command = {
         ...(values.after === undefined ? {} : { after: values.after }),
         ...(values.title === undefined ? {} : { title: values.title }),
         ...(values.folder === undefined ? {} : { folder: values.folder }),
+        ...(values.removed === true ? { removed: true } : {}),
       });
-      writeResult(ctx, result, catalogText(result));
+      if (values.removed !== true) {
+        writeResult(ctx, result, catalogText(result, false));
+        return EXIT.ok;
+      }
+      // A hidden document says whether its file lies under an exclusion marker (exclude add), so a view can tell a
+      // document hidden on its own from one kept out with its directory.
+      const marked = markerChecker();
+      const documents = result.documents.map((doc) => {
+        const path = documentPath(doc, ctx.host.homeDir, view.project);
+        return { ...doc, excluded: path !== null && marked(path) };
+      });
+      writeResult(ctx, { ...result, documents }, catalogText(result, true));
       return EXIT.ok;
     });
   },
 };
 
 /** Text output of catalog, as described in the file header. */
-function catalogText(result: CatalogResult): string[] {
-  if (result.documents.length === 0 && result.next === undefined) return ["no documents"];
+function catalogText(result: CatalogResult, removed: boolean): string[] {
+  if (result.documents.length === 0 && result.next === undefined)
+    return [removed ? "no hidden documents" : "no documents"];
   const lines = result.documents.map(
     (doc) =>
       `${doc.docId}  ${doc.scope}  ${doc.docKind}  ${doc.bytes}  ${displayField(doc.source)}  ${displayField(doc.title)}`,
   );
   lines.unshift("doc  scope  kind  bytes  source  title");
-  if (result.next !== undefined) lines.push(`next: agent-whisker catalog --after '${displayField(result.next)}'`);
+  if (result.next !== undefined)
+    lines.push(`next: agent-whisker catalog${removed ? " --removed" : ""} --after '${displayField(result.next)}'`);
   return lines;
 }

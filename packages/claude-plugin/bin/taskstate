@@ -496,6 +496,127 @@ function factsText(st, T) {
   return lines.join("\n");
 }
 
+// ---------- JSON: the same facts for programs (a terminal or desktop interface), schema 1 ----------
+// Each --json answer is one line of JSON with "schema": 1. Nothing is computed here that factsFor does not decide:
+// an interface shows these fields and never recomputes a verdict. Text fields are the entries' own, unquoted and
+// uncut, since JSON escapes them; an interface sanitises them before it draws them.
+const JSON_SCHEMA = 1;
+const outJson = (value) => out(JSON.stringify({ schema: JSON_SCHEMA, ...value }));
+// A task's state: closed, parked, held (offered for handoff) or open.
+const stateOf = (st, T) => (st.closed.has(T) ? "closed" : st.parked.has(T) ? "parked" : st.held.has(T) ? "held" : "open");
+// The sessions that wrote to the task, by the ids their programs gave them, latest first.
+const sessionIds = (es) => {
+  const ids = [];
+  for (const e of [...es].reverse()) if (SAFE_ID.test(e.session ?? "") && !ids.includes(e.session)) ids.push(e.session);
+  return ids;
+};
+const runJson = (r) => ({
+  id: r.id,
+  exit: r.exit,
+  expectFail: !!r.expect_fail,
+  ok: r.ok === true,
+  command: String(r.command ?? ""),
+  commit: shortCommit(r.commit),
+  dirty: r.dirty === true,
+  at: r.at ?? null,
+  started: r.started ?? null,
+  session: r.session ?? null,
+  agent: agentLabel(r.agent),
+  log: typeof r.log === "string" ? r.log : null,
+  targets: (r.targets || []).map((t) => t.path),
+});
+// factsFor of E as JSON: the runs, which pass and which of those are usable, the red runs on a usable run's command,
+// the targets changed and the commands failed again since a passing run, and the reasons E cannot be concluded "met"
+// (canBeMet is their absence).
+function factsJson(st, E) {
+  const f = factsFor(st, E);
+  return {
+    id: E.id,
+    core: !!E.core,
+    text: String(E.text ?? ""),
+    runs: f.runs.map(runJson),
+    passing: f.passing.map((r) => r.id),
+    usable: f.usable.map((r) => r.id),
+    seenRed: f.seenRed.map((r) => r.id),
+    changed: Object.fromEntries(f.changed),
+    failed: Object.fromEntries(f.failed),
+    reasons: f.reasons,
+    canBeMet: f.reasons.length === 0,
+  };
+}
+// The latest conclusion of E as JSON, or null. stale: a run of E was recorded after the conclusion, or the conclusion
+// is "met" and E cannot be concluded "met" now (a target changed or the command failed again). selfReview: every run
+// its basis names was recorded by the writer of the conclusion itself (the same session and the same agent), so no
+// other writer's run stands behind it. A review that runs a recorded command again and names both runs, as the review
+// agent does, is not a self-review; a subagent has an agent of its own, so it is not its main session.
+function conclusionJson(st, es, E, facts) {
+  const v = es.filter((e) => e.kind === "conclusion" && e.for === E.id).pop();
+  if (!v) return null;
+  const at = es.indexOf(v);
+  const later = es.slice(at + 1).some((e) => e.kind === "run" && e.for === E.id);
+  const basisRuns = v.basis.map((b) => st.byId.get(b)).filter((e) => e?.kind === "run");
+  return {
+    id: v.id,
+    verdict: v.verdict,
+    basis: v.basis,
+    notCovered: v.not_covered ?? null,
+    at: v.at ?? null,
+    session: v.session ?? null,
+    agent: agentLabel(v.agent),
+    stale: later || (v.verdict === "met" && facts.reasons.length > 0),
+    selfReview:
+      !!v.session &&
+      basisRuns.length > 0 &&
+      basisRuns.every((r) => r.session === v.session && agentLabel(r.agent) === agentLabel(v.agent)),
+  };
+}
+function taskJson(st, T) {
+  const es = ofTask(st, T);
+  const t = st.byId.get(T);
+  const last = lastOf(st, T);
+  return {
+    id: T,
+    goal: String(t.goal ?? ""),
+    state: stateOf(st, T),
+    at: t.at ?? null,
+    last: last?.at ?? null,
+    cwd: typeof t.cwd === "string" ? t.cwd : null,
+    sessions: sessionIds(es),
+  };
+}
+function listJson(st) {
+  const tasks = st.entries
+    .filter((e) => e.kind === "task")
+    .map((t) => {
+      const es = ofTask(st, t.id);
+      const exps = es.filter((e) => e.kind === "expectation");
+      const marks = exps.map((E) => {
+        const facts = factsFor(st, E);
+        const v = conclusionJson(st, es, E, facts);
+        return { id: E.id, core: !!E.core, verdict: v?.verdict ?? null, stale: v?.stale ?? false, usable: facts.usable.length };
+      });
+      return { ...taskJson(st, t.id), expectations: marks, gaps: es.filter((e) => e.kind === "gap").length };
+    });
+  return { home: HOME, tasks };
+}
+function showJson(st, T) {
+  const es = ofTask(st, T);
+  const expectations = es
+    .filter((e) => e.kind === "expectation")
+    .map((E) => {
+      const facts = factsJson(st, E);
+      return { ...facts, conclusion: conclusionJson(st, es, E, facts) };
+    });
+  const claims = es
+    .filter((e) => e.kind === "claim")
+    .map((c) => ({ id: c.id, for: c.for ?? null, text: String(c.text ?? ""), at: c.at ?? null, session: c.session ?? null, agent: agentLabel(c.agent) }));
+  const gaps = es
+    .filter((e) => e.kind === "gap")
+    .map((g) => ({ id: g.id, text: String(g.text ?? ""), check: g.check ?? null, at: g.at ?? null, session: g.session ?? null }));
+  return { task: taskJson(st, T), expectations, claims, gaps };
+}
+const whereJson = () => ({ home: HOME, state: STATE, runs: RUNS, sessions: SESSIONS });
+
 // ---------- the view ----------
 // The sessions that wrote to the task, by the ids their programs gave them, latest first: the first few, and a count
 // of the rest.
@@ -696,6 +817,8 @@ const USAGE = `taskstate: the task state of agent sessions (state in ${HOME})
   taskstate park <T> | unpark <T>                 exclude or restore an open task for automatic selection
   taskstate hold [<T>]                            attach and offer this task for cross-directory handoff
   taskstate show [<T>] | log [<T>] | facts [<T>]
+  taskstate list | where                         every task and its state; where the state is kept
+  (list, show, facts and where take --json: one line of JSON with "schema": 1)
   taskstate conclude <E> met|not-met|not-verified --basis <id,id...> [--not-covered "<text>"]
   taskstate gap "<text>" [--check "<proposed command>"]
 Pass --task <T> to name the task explicitly on an evidence write.`;
@@ -709,6 +832,7 @@ const OPTIONS = {
   basis: { type: "string" },
   "not-covered": { type: "string" },
   check: { type: "string" },
+  json: { type: "boolean" },
 };
 const ALLOWED = {
   open: [],
@@ -720,9 +844,11 @@ const ALLOWED = {
   unpark: ["task"],
   hold: ["task"],
   close: [],
-  show: ["task"],
+  show: ["task", "json"],
   log: ["task"],
-  facts: ["task"],
+  facts: ["task", "json"],
+  list: ["json"],
+  where: ["json"],
   conclude: ["task", "basis", "not-covered"],
   gap: ["task", "check"],
 };
@@ -847,14 +973,29 @@ function cli(argv) {
       if (typeof result === "string") return out(result);
       return out(`attached this session to ${result.T}\n${viewText(result.st, result.T)}`);
     }
+    case "list":
+    case "where": {
+      if (p.length) fail(`${cmd} takes no arguments`);
+      if (cmd === "where") return o.json ? outJson(whereJson()) : out(HOME);
+      const st = load();
+      if (o.json) return outJson(listJson(st));
+      const tasks = st.entries.filter((e) => e.kind === "task");
+      if (!tasks.length) return out("no task");
+      return out(
+        tasks.map((t) => `${t.id}  ${stateOf(st, t.id)}  ${quoted(oneLine(t.goal)).text}`).join("\n"),
+      );
+    }
     case "show":
     case "log":
     case "facts": {
       const st = load();
       const T = p[0] || resolveTask(st, o.task);
       if (!isTask(st, T)) fail(`no task ${T}`);
-      if (cmd === "show") return out(viewText(st, T));
-      if (cmd === "facts") return out(factsText(st, T));
+      if (cmd === "show") return o.json ? outJson(showJson(st, T)) : out(viewText(st, T));
+      if (cmd === "facts")
+        return o.json
+          ? outJson({ task: T, expectations: ofTask(st, T).filter((e) => e.kind === "expectation").map((E) => factsJson(st, E)) })
+          : out(factsText(st, T));
       return out(
         ofTask(st, T)
           .map((e) => JSON.stringify(e))

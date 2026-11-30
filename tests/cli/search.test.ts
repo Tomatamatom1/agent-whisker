@@ -125,6 +125,8 @@ function noProjectLine(cwd: string): string {
 }
 
 /** The last line of text output when the result is stale (search in the command table). */
+/** search --json's avoided counts when nothing in the view is hidden. */
+const NONE_AVOIDED = { removed: 0, excluded: 0 };
 const STALE_LINE =
   "note: the index has not caught up with the store, so results may be incomplete (run: agent-whisker index)\n";
 
@@ -370,7 +372,7 @@ test("search and index print what the store returns, rebuild on request and say 
   assert.equal(zh.stale, false);
   const zhJson = await testCli(t, host, ["search", "--json", "同步 防重放", "--cwd", app]);
   assertExit(zhJson, 0, "search --json");
-  assert.deepEqual(jsonOf(zhJson), plain({ ...zh, project }));
+  assert.deepEqual(jsonOf(zhJson), plain({ ...zh, project, avoided: NONE_AVOIDED }));
   const zhText = await testCli(t, host, ["search", "同步 防重放", "--cwd", join(app, "docs")]);
   assertExit(zhText, 0, "search");
   assert.equal(zhText.stderr, "");
@@ -416,7 +418,7 @@ test("search and index print what the store returns, rebuild on request and say 
     app,
   ]);
   assertExit(multiJson, 0, "search with two queries and --limit");
-  assert.deepEqual(jsonOf(multiJson), plain({ ...multi, project }));
+  assert.deepEqual(jsonOf(multiJson), plain({ ...multi, project, avoided: NONE_AVOIDED }));
   const multiText = await testCli(t, host, ["search", "维护屏障", "maintenance barrier", "--limit", "3", "--cwd", app]);
   assert.equal(multiText.stdout, hitsText(multi));
 
@@ -426,12 +428,15 @@ test("search and index print what the store returns, rebuild on request and say 
   assert.deepEqual([...new Set(papers.hits.map((hit) => hit.docId))], [ids.replay]);
   assert.deepEqual(
     jsonOf(await testCli(t, host, ["search", "replay", "--kind", "paper", "--json", "--cwd", app])),
-    plain({ ...papers, project }),
+    plain({ ...papers, project, avoided: NONE_AVOIDED }),
   );
   const notes = jsonOf(
     await testCli(t, host, ["search", "replay", "--kind", "note", "--json", "--cwd", app]),
   ) as SearchResult;
-  assert.deepEqual(notes, plain({ ...search({ queries: ["replay"], docKinds: ["note"] }), project }));
+  assert.deepEqual(
+    notes,
+    plain({ ...search({ queries: ["replay"], docKinds: ["note"] }), project, avoided: NONE_AVOIDED }),
+  );
   assert.ok(notes.hits.every((hit) => hit.docKind === "note") && notes.hits.some((hit) => hit.docId === ids.todo));
 
   // --folder: only the documents under that folder, in the catalog's forms; it combines with --kind, and a folder that
@@ -440,14 +445,18 @@ test("search and index print what the store returns, rebuild on request and say 
   assert.deepEqual([...new Set(inPapers.hits.map((hit) => hit.docId))], [ids.replay]);
   assert.deepEqual(
     jsonOf(await testCli(t, host, ["search", "replay", "--folder", "papers/", "--json", "--cwd", app])),
-    plain({ ...inPapers, project }),
+    plain({ ...inPapers, project, avoided: NONE_AVOIDED }),
   );
   const inNotes = jsonOf(
     await testCli(t, host, ["search", "maintenance", "--folder", "~/notes", "--kind", "note", "--json", "--cwd", app]),
   ) as SearchResult;
   assert.deepEqual(
     inNotes,
-    plain({ ...search({ queries: ["maintenance"], folder: "notes", docKinds: ["note"] }), project }),
+    plain({
+      ...search({ queries: ["maintenance"], folder: "notes", docKinds: ["note"] }),
+      project,
+      avoided: NONE_AVOIDED,
+    }),
   );
   assert.deepEqual([...new Set(inNotes.hits.map((hit) => hit.docId))], [ids.todo]);
   assert.equal((await testCli(t, host, ["search", "replay", "--folder", "pap", "--cwd", app])).stdout, "no results\n");
@@ -498,7 +507,7 @@ test("search and index print what the store returns, rebuild on request and say 
   assertExit(staleJson, 0, "search while the sync is busy");
   const staleResult = jsonOf(staleJson) as SearchResult;
   assert.equal(staleResult.stale, true);
-  assert.deepEqual(staleResult, plain({ ...staleExpected, project }));
+  assert.deepEqual(staleResult, plain({ ...staleExpected, project, avoided: NONE_AVOIDED }));
   const staleText = await whileSyncBusy(t, () => testCli(t, host, ["search", "lateword", "maintenance", "--cwd", app]));
   assertExit(staleText, 0, "search text while the sync is busy");
   assert.equal(staleText.stdout, `${hitsText(staleExpected)}${STALE_LINE}`, "the last line says the index is stale");
@@ -621,6 +630,7 @@ test("the search command sees only the project of the working directory and the 
     plain({
       ...withStore(t, home, (store) => store.search({ scopes, maxTier: "personal", queries })),
       project: projectValue,
+      avoided: NONE_AVOIDED,
     });
   const alphaProject = { projectId: a.projectId, name: "alpha" };
   const betaProject = { projectId: b.projectId, name: "beta" };
