@@ -1353,7 +1353,7 @@ test("the package manifests: pi finds the extension and the skill in its package
   const pkgRoot = join(packages, "pi-extension");
   const pkg = JSON.parse(readFileSync(join(pkgRoot, "package.json"), "utf8"));
   assert.equal(pkg.private, undefined, "the package can be published");
-  assert.equal(pkg.version, "0.1.0");
+  assert.equal(pkg.version, "0.2.0");
   assert.equal(pkg.license, "MIT");
   assert.deepEqual(pkg.keywords, ["pi-package"]);
   assert.deepEqual(pkg.pi, { extensions: ["./src/extension.ts"], skills: ["./skills"] });
@@ -1387,7 +1387,7 @@ test("the package manifests: pi finds the extension and the skill in its package
     top: {
       id: "agent-whisker",
       name: "agent-whisker",
-      version: "0.1.0",
+      version: "0.2.0",
       min_herdr_version: "0.9.0",
       platforms: ["macos", "linux"],
     },

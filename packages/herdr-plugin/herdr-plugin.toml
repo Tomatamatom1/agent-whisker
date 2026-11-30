@@ -2,7 +2,7 @@
 # No memory-approval panel; commands never read event contents.
 id = "agent-whisker"
 name = "agent-whisker"
-version = "0.1.0"
+version = "0.2.0"
 # Minimum supported Herdr version; this plugin only registers events and startup hooks.
 min_herdr_version = "0.9.0"
 platforms = ["macos", "linux"]

@@ -228,7 +228,7 @@ test("the module is a Cordis plugin: name and apply, no default export", async (
   const manifest: unknown = JSON.parse(readFileSync(join(PLUGIN, "..", "package.json"), "utf8"));
   assert.deepEqual(manifest, {
     name: "@agent-whisker/dsh-plugin",
-    version: "0.1.0",
+    version: "0.2.0",
     license: "MIT",
     private: true,
     type: "module",
