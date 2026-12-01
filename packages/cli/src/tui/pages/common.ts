@@ -38,10 +38,13 @@ export function noteRow(text: string): Row {
 /** The user's home shown as `~`. */
 export function tilde(model: Model, path: string): string {
   const home = model.homeDir;
-  if (path === home) return "~";
-  if (path.startsWith(`${home}/`) || path.startsWith(`${home}\\`)) {
-    return `~${path.slice(home.length).replaceAll("\\", "/")}`;
-  }
+  // A Windows home (drive or share form) names the same folder in any case: c:\users\me is C:\Users\me.
+  const windows = /^(?:[A-Za-z]:[\\/]|\\\\)/u.test(home);
+  const head = path.slice(0, home.length);
+  if (!(windows ? head.toLowerCase() === home.toLowerCase() : head === home)) return path;
+  const rest = path.slice(home.length);
+  if (rest === "") return "~";
+  if (rest.startsWith("/") || rest.startsWith("\\")) return `~${rest.replaceAll("\\", "/")}`;
   return path;
 }
 

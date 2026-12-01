@@ -98,6 +98,14 @@ export class KeyDecoder {
     if (first !== 0x1b) return { key: plain(char), used: char.length };
     if (s.length === 1) return timedOut ? { key: { name: "escape" }, used: 1 } : null;
     const second = s[1] ?? "";
+    if (second === "[" && s[2] === "[") {
+      // The Linux console's F1–F5 (`\x1b[[A` … `\x1b[[E`), which libuv's Windows console reader also sends when the
+      // console has no VT input: one key, never an unknown sequence followed by the letter A–E as a key of its own.
+      const letter = s[3];
+      if (letter === undefined) return timedOut ? { key: { name: "unknown" }, used: 3 } : null;
+      const index = "ABCDE".indexOf(letter);
+      return { key: { name: index < 0 ? "unknown" : `f${index + 1}` }, used: 4 };
+    }
     if (second === "[" || second === "O") {
       // CSI: parameters 0x30–0x3f, intermediates 0x20–0x2f, one final byte 0x40–0x7e.
       const match = CSI.exec(s);

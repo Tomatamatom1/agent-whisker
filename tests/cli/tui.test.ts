@@ -17,6 +17,7 @@ import { hostRunner } from "../../packages/cli/src/tui/data/call.ts";
 import { TABLES } from "../../packages/cli/src/tui/i18n.ts";
 import { confirmArgv } from "../../packages/cli/src/tui/model.ts";
 import { documentParentDir, tilde } from "../../packages/cli/src/tui/pages/common.ts";
+import { expectationRows, taskDetailRows } from "../../packages/cli/src/tui/pages/tasks.ts";
 import { ESC_WAIT_MS, KeyDecoder } from "../../packages/cli/src/tui/term/keys.ts";
 import { encodeRow, flush } from "../../packages/cli/src/tui/term/screen.ts";
 import { ENTER, LEAVE, Terminal } from "../../packages/cli/src/tui/term/term.ts";
@@ -258,6 +259,22 @@ test("keys: split sequences, a lone Esc after its wait, modifiers, paste and the
   assert.deepEqual(reports, [3]);
 });
 
+test("keys: a Windows console's keys never arrive as letters (F1–F5 as \\x1b[[A–E, Backspace as \\x08)", () => {
+  const decoder = new KeyDecoder();
+  // libuv's Windows console reader (when the console has no VT input) sends the Linux console's F1–F5; their last
+  // letter must not reach the pages as A, C or E (add a path, close a task, exclude a folder).
+  assert.deepEqual(decoder.feed("\x1b[[A\x1b[[C\x1b[[E", 0), [{ name: "f1" }, { name: "f3" }, { name: "f5" }]);
+  assert.deepEqual(decoder.feed("\x1b[[", 1), [], "split across reads: wait for the letter");
+  assert.deepEqual(decoder.feed("B", 2), [{ name: "f2" }]);
+  assert.deepEqual(decoder.feed("\x1b[[Z", 3), [{ name: "unknown" }]);
+  assert.deepEqual(decoder.feed("\x08\x1b[1~\x1b[4~\x1b[3~", 4), [
+    { name: "backspace" },
+    { name: "home" },
+    { name: "end" },
+    { name: "delete" },
+  ]);
+});
+
 test("screen: rows are encoded to exact width and only changed rows are written, inside a synchronized update", () => {
   const paint = { ambiguous: 1 as const, colour: true };
   const row = encodeRow([{ text: "ok ", style: { fg: "green" } }, { text: "中文中文中文" }], 8, paint);
@@ -337,6 +354,90 @@ test("the confirmation bar shows exactly the argv it runs, with the toggle and t
     tilde({ homeDir: "C:\\Users\\sam" } as Parameters<typeof tilde>[0], "C:\\Users\\sam\\Notes\\private"),
     "~/Notes/private",
   );
+});
+
+/** An App with no store behind it (every call fails), for a page drawn from a model a test sets itself. */
+function bareApp(homeDir: string, page: "tasks" | "library"): App {
+  return new App({
+    runner: {
+      cli: async () => ({ ok: false, code: "Unused", message: "", exit: 1 }),
+      taskstate: async () => ({ ok: false, code: "Unused", message: "", exit: 1 }),
+    },
+    env: { LANG: "en_US.UTF-8" },
+    homeDir,
+    cols: 57,
+    rows: 24,
+    ambiguous: 1,
+    page,
+    timers: { setTimeout: () => null, clearTimeout: () => {} },
+    now: () => 0,
+  });
+}
+
+test("tasks pages name a changed target by its file name and drill-down paths by ~, for / and \\ paths alike", () => {
+  const app = bareApp("C:\\Users\\demo", "tasks");
+  const run = (id: string, targets: string[]) => ({
+    id,
+    exit: 0,
+    expectFail: false,
+    ok: true,
+    command: "node --test",
+    commit: null,
+    dirty: false,
+    at: null,
+    session: null,
+    agent: null,
+    log: null,
+    targets,
+  });
+  const windows = ["C:\\Users\\demo\\work\\api\\auth.ts", "C:\\Users\\demo\\work\\api\\"];
+  const posix = ["/home/demo/work/api/session.ts"];
+  const expectation = (id: string, changed: string[]) => ({
+    id,
+    core: false,
+    text: "x",
+    runs: [run("R1", changed)],
+    passing: ["R1"],
+    usable: [],
+    seenRed: [],
+    changed: { R1: changed },
+    failed: {},
+    reasons: [],
+    canBeMet: true,
+    conclusion: null,
+  });
+  app.model.tasks.layer = "expectation";
+  app.model.tasks.detail = {
+    task: { id: "T1", goal: "g", state: "open", at: null, last: null, cwd: null, sessions: [] },
+    expectations: [expectation("E1", windows), expectation("E2", posix)],
+    claims: [],
+    gaps: [],
+  };
+  const text = (rows: ReturnType<typeof taskDetailRows>) => rows.map((r) => r.map((s) => s.text).join("")).join("\n");
+  const detail = text(taskDetailRows(app.model, 57, 24, true));
+  assert.match(detail, /└ target changed since: auth\.ts, api\n/u);
+  assert.match(detail, /└ target changed since: session\.ts$/mu);
+  assert.doesNotMatch(detail, /C:\\|Users/u, "no full Windows path in the table");
+  const drill = text(expectationRows(app.model, 57));
+  assert.match(drill, /target changed since: ~\/work\/api\/auth\.ts,\s+~\/work\/api\/\n/u);
+  assert.doesNotMatch(drill, /C:\\Users\\demo/u, "drill-down paths under home are shown with ~");
+  app.model.tasks.detailSel = 1;
+  assert.match(text(expectationRows(app.model, 57)), /target changed since: \/home\/demo\/work\/api\/session\.ts/u);
+});
+
+test("Windows paths as they are pasted and spelled: Explorer's quotes are dropped, ~ ignores the case of home", () => {
+  const app = bareApp("C:\\Users\\demo", "library");
+  // Explorer's "Copy as path" and a path dropped on Windows Terminal arrive in double quotes.
+  app.key({ name: "A" });
+  app.key({ name: "paste", paste: '  "C:\\Users\\demo\\My Notes"  ' });
+  app.key({ name: "enter" });
+  assert.deepEqual(app.model.confirm?.argv, ["ingest", "C:\\Users\\demo\\My Notes"]);
+  // A Windows path names the same folder whatever its case; a POSIX one does not.
+  const home = (homeDir: string) => ({ homeDir }) as Parameters<typeof tilde>[0];
+  assert.equal(tilde(home("C:\\Users\\demo"), "c:\\users\\DEMO\\work\\api"), "~/work/api");
+  assert.equal(tilde(home("C:\\Users\\demo"), "c:\\users\\demo"), "~");
+  assert.equal(tilde(home("C:\\Users\\demo"), "C:\\Users\\demo2\\x"), "C:\\Users\\demo2\\x");
+  assert.equal(tilde(home("/home/demo"), "/home/Demo/x"), "/home/Demo/x");
 });
 
 // ---------------------------------------------------------------------------

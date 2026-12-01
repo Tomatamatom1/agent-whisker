@@ -2,10 +2,19 @@
 // Run only bounded process.execPath children or a deliberately missing absolute path, without a shell.
 // Use temporary files and inspect only an environment variable set by the test.
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { constants } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { test } from "node:test";
-import { findProgram, type Host, resolveHome, systemHost, windowsInvocation } from "../../packages/core/src/host.ts";
+import {
+  findProgram,
+  type Host,
+  onProcessSignal,
+  resolveHome,
+  systemHost,
+  windowsInvocation,
+} from "../../packages/core/src/host.ts";
 import { RERANK_ENV } from "../../packages/core/src/rerank.ts";
 import { fakeHost } from "../helpers/fake-host.ts";
 import { tempDir, throwsStoreError } from "./store-helpers.ts";
@@ -437,4 +446,27 @@ test("startDetached starts a program and returns at once; a program that cannot 
   for (let look = 0; look < 100 && !existsSync(ran); look++) await new Promise((resolve) => setTimeout(resolve, 100));
   assert.equal(existsSync(ran), true, "an unopenable log starts the child with its streams ignored");
   assert.equal(host.startDetached("", []), false);
+});
+
+test("onSignal listens only for a signal this system has: SIGCONT on Windows gives a no-op unsubscribe", () => {
+  // Windows' os.constants.signals: no SIGCONT, no SIGTSTP.
+  const windows = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15, SIGBREAK: 21, SIGWINCH: 28 };
+  const target = new EventEmitter();
+  const off = onProcessSignal("SIGCONT", () => {}, windows, target);
+  assert.equal(target.listenerCount("SIGCONT"), 0, "nothing listens for a signal that cannot come");
+  off();
+  const offTerm = onProcessSignal("SIGTERM", () => {}, windows, target);
+  assert.equal(target.listenerCount("SIGTERM"), 1);
+  offTerm();
+  assert.equal(target.listenerCount("SIGTERM"), 0);
+  // The real terminal: subscribing to every signal the TUI asks for neither throws nor leaves a listener behind.
+  const { tty } = systemHost();
+  assert.ok(tty);
+  for (const signal of ["SIGTERM", "SIGHUP", "SIGINT", "SIGCONT"] as const) {
+    const before = process.listenerCount(signal);
+    const unsubscribe = tty.onSignal(signal, () => {});
+    assert.equal(process.listenerCount(signal), before + (signal in constants.signals ? 1 : 0), signal);
+    unsubscribe();
+    assert.equal(process.listenerCount(signal), before, signal);
+  }
 });

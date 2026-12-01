@@ -100,6 +100,14 @@ function cellSpans(cell: Cell, width: number, model: Model): Span[] {
   ];
 }
 
+/**
+ * A target path's last name, split at / and at \ (taskstate keeps a Windows target as C:\...\auth.ts); a trailing
+ * separator (a folder target) is skipped, and a path with no name at all is kept whole.
+ */
+function fileName(path: string): string {
+  return path.split(/[\\/]/u).filter(Boolean).at(-1) ?? path;
+}
+
 /** The three columns of an expectation, from its facts and conclusion. */
 function columnsOf(model: Model, e: ExpectationJson): { baseline: Cell; evidence: Cell; conclusion: Cell } {
   const g = model.glyphs;
@@ -115,7 +123,7 @@ function columnsOf(model: Model, e: ExpectationJson): { baseline: Cell; evidence
   let evidence: Cell;
   if (usable) evidence = { text: `${g.met} ${t("passed", usable)}`, style: { fg: "green" } };
   else if (voidRun) {
-    const why = e.changed[voidRun]?.map((path) => path.split("/").at(-1) ?? path).join(", ");
+    const why = e.changed[voidRun]?.map(fileName).join(", ");
     const again = e.failed[voidRun]?.join(", ");
     const note = why ? t("changedNote", why) : again ? t("failedAgainNote", again) : null;
     evidence = { text: `${g.void} ${t("voided", voidRun)}`, style: { fg: "red" }, ...(note === null ? {} : { note }) };
@@ -258,7 +266,15 @@ export function expectationRows(model: Model, width: number): Row[] {
     if (run.dirty) rows.push(...wrapped(t("dirtyNote"), width, a, { dim: true }, 5));
     const changed = e.changed[run.id];
     if (changed)
-      rows.push(...wrapped(`${g.branch} ${t("changedNote", changed.join(", "))}`, width, a, { dim: true }, 3));
+      rows.push(
+        ...wrapped(
+          `${g.branch} ${t("changedNote", changed.map((p) => tilde(model, p)).join(", "))}`,
+          width,
+          a,
+          { dim: true },
+          3,
+        ),
+      );
     const again = e.failed[run.id];
     if (again)
       rows.push(...wrapped(`${g.branch} ${t("failedAgainNote", again.join(", "))}`, width, a, { dim: true }, 3));

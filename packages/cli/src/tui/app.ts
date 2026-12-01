@@ -861,15 +861,18 @@ export class App {
         return;
       }
       if (text === "") return;
-      const dir = text.startsWith("~/") || text.startsWith("~\\") ? join(m.homeDir, text.slice(2)) : text;
+      // Explorer's "Copy as path" and a path dropped on Windows Terminal come in double quotes, which no Windows file
+      // name can hold: one surrounding pair is taken off.
+      const path = /^"[^"]+"$/u.test(text) ? text.slice(1, -1) : text;
+      const dir = path.startsWith("~/") || path.startsWith("~\\") ? join(m.homeDir, path.slice(2)) : path;
       this.ask({
-        title: m.t("wAdd", text),
+        title: m.t("wAdd", path),
         runner: "cli",
         argv: ["ingest", dir],
         tier: { chosen: null },
         yOnly: false,
         page: "library",
-        doneText: m.t("wAdd", text),
+        doneText: m.t("wAdd", path),
       });
       return;
     }

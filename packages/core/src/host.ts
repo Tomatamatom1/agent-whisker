@@ -4,7 +4,7 @@
 // file depends on no other package.
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, openSync, readdirSync, statSync } from "node:fs";
-import { homedir, hostname } from "node:os";
+import { constants, homedir, hostname } from "node:os";
 import { isAbsolute, join, win32 } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { invalidEvent } from "./errors.ts";
@@ -312,10 +312,7 @@ function systemTty(): HostTty {
       process.stdout.on("resize", fn);
       return () => process.stdout.off("resize", fn);
     },
-    onSignal(signal, fn) {
-      process.on(signal, fn);
-      return () => process.off(signal, fn);
-    },
+    onSignal: (signal, fn) => onProcessSignal(signal, fn),
     onFatal(fn) {
       const fatal = (error: unknown) => {
         remove();
@@ -340,6 +337,25 @@ function systemTty(): HostTty {
     },
   };
   return Object.freeze(tty);
+}
+
+/**
+ * Listens for signal on target (default: process), unless this system has no such signal (Windows has no SIGCONT, and
+ * os.constants.signals lists only what it has): nothing can send it there, so a no-op unsubscribe is returned and no
+ * listener is left behind. Node itself only adds a plain event listener for a name it does not know; this keeps that
+ * from depending on Node's internals.
+ */
+export function onProcessSignal(
+  signal: string,
+  fn: () => void,
+  known: Readonly<Record<string, number | undefined>> = constants.signals,
+  target: Pick<NodeJS.EventEmitter, "on" | "off"> = process,
+): () => void {
+  if (known[signal] === undefined) return () => {};
+  target.on(signal, fn);
+  return () => {
+    target.off(signal, fn);
+  };
 }
 
 /** Maps process.platform to Host's three platforms: darwin and win32 as is, anything else (linux, freebsd, aix, ...) as linux. */
