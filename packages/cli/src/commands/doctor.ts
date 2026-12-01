@@ -804,9 +804,7 @@ function launcherCheck(
     };
   }
   const home = read.home === null ? "" : `, data directory ${read.home}`;
-  if (!existsSync(read.node)) {
-    return { status: "fail", detail: `${wrapper} calls ${read.node}, which does not exist`, node: null };
-  }
+  if (!existsSync(read.node)) return { status: "fail", detail: pinnedNodeGone(wrapper, read), node: null };
   const version = nodeVersionAt(host, read.node);
   if ("why" in version) return { status: "warn", detail: `${wrapper} calls ${read.node}; ${version.why}`, node: null };
   const node = { path: read.node, version: version.version };
@@ -821,6 +819,19 @@ function launcherCheck(
     return { status: "fail", detail: `${wrapper} runs ${read.main}, which does not exist; ${again}`, node };
   }
   return { status: "ok", detail: text, node };
+}
+
+/**
+ * The wrapper row's text for a launcher whose pinned Node is gone, as a Node upgrade leaves it (winget, nvm-windows,
+ * volta, fnm or nvm remove the folder of the version install ran on): every entry point that names that Node fails
+ * with it, the launcher and on Windows the MCP entries too, and only says it cannot find node. The fix writes them
+ * again for a supported node; with the launcher broken, install runs through that node on the entry the launcher
+ * names. Pure.
+ */
+function pinnedNodeGone(wrapper: string, read: Pick<WrapperFacts, "node" | "main">): string {
+  const direct =
+    read.main === null ? "" : ` (with the launcher broken, run it as: node "${read.main}" install --apply wrapper)`;
+  return `${wrapper} calls ${read.node}, which does not exist (a Node upgrade or uninstall removes the version install ran on); run ${LAUNCHER_NAME} install --apply wrapper with node ${WANTED_NODE_TEXT} on PATH${direct}, then ${LAUNCHER_NAME} install --apply all for the entries that name the same node`;
 }
 
 /**

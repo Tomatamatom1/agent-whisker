@@ -96,8 +96,9 @@ const HELD_TRIES = 50;
 const HELD_PAUSE_MS = 20;
 
 /**
- * Rename from over to. On Windows a rename onto a file another process has open fails with EPERM, EACCES or EBUSY
- * until that process closes it, and a reader (status or doctor reading service.json) holds it for an instant: there
+ * Rename from over to. On Windows a rename onto a file another process has open (or of a folder holding one, as
+ * recovery.ts moves derived/ aside) fails with EPERM, EACCES or EBUSY until that process closes it, and a reader
+ * (status or doctor reading service.json, a virus scanner, the search indexer) holds it for an instant: there
  * the rename is tried HELD_TRIES times, HELD_PAUSE_MS apart, and the last error is thrown. Any other error, and every
  * error on another platform, is thrown at the first try. options: platform, default process.platform (the file system
  * node:fs writes to, not a Host's claim); rename and pause, default renameSync and a blocking wait (sleepSync).

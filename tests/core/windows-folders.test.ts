@@ -4,8 +4,10 @@
 import assert from "node:assert/strict";
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join, posix, win32 } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
 import { openStore, type Store, sessionRoots } from "../../packages/core/src/index.ts";
+import { checkFolder, folderCondition, isUnderFolder } from "../../packages/core/src/library-filters.ts";
 import { writeClaude } from "../helpers/session-writers.ts";
 import { projectDir } from "./dsh-fixtures.ts";
 import { newStore, tempDir } from "./store-helpers.ts";
@@ -57,6 +59,80 @@ test("a Windows store groups drive and share sources at backslashes, the root as
   const inside = store.catalog({ ...base, folder: "\\\\nas\\share\\papers" }).documents.map((d) => d.source);
   assert.deepEqual(inside.sort(), [SOURCES[3], SOURCES[4]]);
   assert.equal(store.libraryOverview().folders.length, 4);
+});
+
+test("a Windows store matches a drive or share folder in any ASCII case, in SQL and on a source already read", {
+  skip: POSIX_NAMES,
+}, (t) => {
+  const store = libraryOf(t, "win32", SOURCES);
+  const sources = (folder: string) =>
+    store
+      .catalog({ ...base, folder })
+      .documents.map((d) => d.source)
+      .sort();
+  assert.deepEqual(sources("c:\\users\\ME"), [SOURCES[0], SOURCES[1]].sort());
+  assert.deepEqual(sources("c:/users/me/"), [], "a drive folder keeps its backslashes: / is not its separator");
+  assert.deepEqual(sources("\\\\NAS\\Share\\Papers\\"), [SOURCES[3], SOURCES[4]]);
+  assert.deepEqual(sources("C:\\Users\\m"), [], "whole components only, in any case");
+  assert.deepEqual(store.catalog({ ...base, countBy: "folder", folder: "c:\\USERS" }).byFolder, { "c:\\USERS\\me": 2 });
+  // grep's path names a document's source or a folder by the same rule.
+  const grepped = (path: string) =>
+    store
+      .grep({ ...base, pattern: "Text", path })
+      .documents.map((d) => d.source)
+      .sort();
+  assert.deepEqual(grepped("c:\\users\\me\\G.MD"), [SOURCES[1]]);
+  assert.deepEqual(grepped("c:\\users\\me\\outside"), [SOURCES[0]]);
+});
+
+test("checkFolder: `~\\` is home as `~/` is, trailing backslashes go, a relative folder's backslashes become `/`", () => {
+  assert.equal(checkFolder("~\\Notes\\Sub\\"), "Notes/Sub");
+  assert.equal(checkFolder("~/Notes/Sub/"), "Notes/Sub");
+  assert.equal(checkFolder("Notes\\Sub"), "Notes/Sub");
+  assert.equal(checkFolder("C:\\Users\\me\\"), "C:\\Users\\me", "a drive folder keeps its backslashes");
+  assert.equal(checkFolder("C:\\"), "C:", "a drive root is its drive");
+  assert.equal(checkFolder("\\\\nas\\share\\"), "\\\\nas\\share");
+  assert.equal(checkFolder("/srv/notes/"), "/srv/notes");
+  for (const none of ["", "~", "~/", "~\\", "/", "\\", "\\\\"]) {
+    assert.throws(() => checkFolder(none), { code: "InvalidArgument" }, JSON.stringify(none));
+  }
+});
+
+test("folderCondition folds only the ASCII case of a Windows drive or share folder, and keeps % and _ literal", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE d (source TEXT)");
+  const rows = [
+    "C:\\Docs\\a.md",
+    "C:\\Docs2\\b.md",
+    "C:\\100%_x\\c.md",
+    "C:\\100ab_x\\d.md",
+    "C:\\Äb\\e.md",
+    "Notes/Sub/f.md",
+    "notes/sub/g.md",
+    "\\\\NAS\\Share\\h.md",
+  ];
+  for (const source of rows) db.prepare("INSERT INTO d VALUES (?)").run(source);
+  const under = (folder: string, windows: boolean) => {
+    const { sql, params } = folderCondition("source", folder, windows);
+    const found = db
+      .prepare(`SELECT source FROM d WHERE ${sql} ORDER BY source`)
+      .all(...params)
+      .map((row) => String(row.source));
+    assert.deepEqual(
+      rows.filter((source) => isUnderFolder(source, folder, windows)).sort(),
+      [...found].sort(),
+      `SQL and isUnderFolder agree on ${folder}`,
+    );
+    return found;
+  };
+  assert.deepEqual(under("c:\\docs", true), ["C:\\Docs\\a.md"]);
+  assert.deepEqual(under("c:\\docs", false), [], "only a Windows store folds case");
+  assert.deepEqual(under("c:\\100%_X", true), ["C:\\100%_x\\c.md"], "% and _ are literal");
+  assert.deepEqual(under("C:\\äb", true), [], "a letter outside ASCII matches exactly");
+  assert.deepEqual(under("C:\\Äb", true), ["C:\\Äb\\e.md"]);
+  assert.deepEqual(under("\\\\nas\\share", true), ["\\\\NAS\\Share\\h.md"]);
+  assert.deepEqual(under("Notes/Sub", true), ["Notes/Sub/f.md"], "a relative folder stays case-sensitive");
+  assert.deepEqual(under(checkFolder("Notes\\Sub") ?? "", true), ["Notes/Sub/f.md"]);
 });
 
 test("a POSIX store keeps the folder of a name that only looks like a drive or a share", { skip: POSIX_NAMES }, (t) => {

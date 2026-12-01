@@ -604,20 +604,38 @@ export function lookPiPackage(host: Host): PiPackageLook {
   return { kind: "twice", sources: copies.map((pkg) => pkg.source), remove, ours: copies.some(ours) };
 }
 
-/** Whether two paths name one file or folder: equal as written, or by real path when both resolve. */
-export function samePath(a: string, b: string): boolean {
-  if (a === b) return true;
+/**
+ * Whether two paths name one file or folder: equal as written, or by real path (realpathSync.native) when both
+ * resolve. On Windows (windows; by default whether node:fs works on a Windows file system here) both are compared by
+ * windowsPathKey: in any case, with either separator, and without the `\\?\` prefix a program may write a long path with,
+ * so `c:\users\me\plugin` and `\\?\C:\Users\me\plugin\` are one folder. Elsewhere exactly, case and all.
+ */
+export function samePath(a: string, b: string, windows = process.platform === "win32"): boolean {
+  const key = (path: string) => (windows ? windowsPathKey(path) : path);
+  if (key(a) === key(b)) return true;
   try {
-    return realpathSync(a) === realpathSync(b);
+    return key(realpathSync.native(a)) === key(realpathSync.native(b));
   } catch {
     return false;
   }
 }
 
+/**
+ * A Windows path as samePath and isLauncherPath compare it: the `\\?\` prefix taken off (`\\?\UNC\server\share` is
+ * `\\server\share`), normalized (`/` to `\`, `.` and `..` resolved), without a trailing separator but at its root,
+ * lowercased. Pure.
+ */
+export function windowsPathKey(path: string): string {
+  const plain = path.replace(/^[\\/]{2}\?[\\/](?:UNC[\\/])?/iu, (prefix) => (prefix.length > 4 ? "\\\\" : ""));
+  const normal = win32.normalize(plain);
+  const root = win32.parse(normal).root;
+  return (normal.length > root.length ? normal.replace(/\\+$/u, "") : normal).toLowerCase();
+}
+
 export function isLauncherPath(path: string, wrapper: string, windows: boolean): boolean {
   return windows
-    ? win32.normalize(path).toLowerCase() === win32.join(win32.dirname(wrapper), `${LAUNCHER_NAME}.cmd`).toLowerCase()
-    : samePath(path, wrapper);
+    ? windowsPathKey(path) === windowsPathKey(win32.join(win32.dirname(wrapper), `${LAUNCHER_NAME}.cmd`))
+    : samePath(path, wrapper, false);
 }
 
 /**

@@ -229,7 +229,16 @@ test("doctor reports the programs and the node each entry point runs on", {
   breakMachine(machine, wrapper);
   const broken = await doctor(host);
   assert.equal(broken.code, 1, broken.text);
-  assert.match(expect(broken, "wrapper", "fail"), /gone\/node.*does not exist/);
+  const gone = expect(broken, "wrapper", "fail");
+  assert.match(gone, /gone\/node.*does not exist/);
+  assert.ok(gone.includes(`${wrapper} calls ${join(machine.sys, "gone", "node")}, which does not exist`), gone);
+  assert.ok(gone.includes("run agent-whisker install --apply wrapper with node 24.22.1 or later"), gone);
+  assert.ok(
+    gone.includes(
+      `node "${join(import.meta.dirname, "..", "..", "packages", "cli", "src", "main.ts")}" install --apply wrapper`,
+    ),
+    gone,
+  );
   // pi on another Node is fine: the pi extension starts the launcher, which names its own Node.
   const piOn24 = expect(broken, "pi", "ok");
   assert.ok(piOn24.includes(`node 24.18.0 (${machine.node24})`), piOn24);

@@ -352,6 +352,22 @@ test("on Windows doctor's frameworks and wrapper rows use the lookup, say which 
 
   // The rows not built yet say so.
   assert.equal((await row(host, "pi-package")).detail, "doctor does not check this integration on Windows yet");
+
+  // winget's upgrade of Node removes the versioned folder of the node the launcher pins: doctor fails the row, names
+  // that node and gives the fix.
+  const mjs = join(bin, "agent-whisker.mjs");
+  const pinned = win32.join("C:\\Program Files", "WinGet", "Packages", "node-v24.19.0-win-x64", "node.exe");
+  writeFileSync(
+    mjs,
+    readFileSync(mjs, "utf8").replace(/^const node = .*$/m, `const node = ${JSON.stringify(pinned)};`),
+  );
+  const gone = await row(placed, "wrapper");
+  assert.equal(gone.status, "fail", gone.detail);
+  assert.ok(gone.detail.includes(`${mjs} calls ${pinned}, which does not exist`), gone.detail);
+  assert.match(gone.detail, /run agent-whisker install --apply wrapper with node .* on PATH/);
+  assert.match(gone.detail, /node ".*main\.ts" install --apply wrapper/);
+  await installJson(host, ["--apply", "wrapper"]);
+  assert.equal((await row(placed, "wrapper")).status, "ok", "install writes the launcher again for this node");
 });
 
 /** A made-up entry that reports its process id, the guard variable it sees and the one a child of it sees. */

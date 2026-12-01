@@ -69,6 +69,10 @@ export function documentParentDir(
   const full = p.isAbsolute(label) ? p.normalize(label) : base === null ? null : p.join(base, label);
   if (full === null) return null;
   const dir = p.dirname(full);
-  if (dir === full || dir === "." || p.parse(dir).root === dir || dir === p.normalize(homeDir)) return null;
+  // A Windows folder is the home in any case (c:\users\me is C:\Users\me), as tilde takes it; a trailing separator
+  // of homeDir does not count.
+  const home = p.normalize(homeDir).replace(/(?<=.)[\\/]+$/u, "");
+  const atHome = win ? dir.toLowerCase() === home.toLowerCase() : dir === home;
+  if (dir === full || dir === "." || p.parse(dir).root === dir || atHome) return null;
   return dir;
 }

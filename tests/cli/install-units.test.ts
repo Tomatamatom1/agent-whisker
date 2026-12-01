@@ -15,6 +15,7 @@ import {
   readdirSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -23,7 +24,8 @@ import {
 import { dirname, join, sep } from "node:path";
 import { type TestContext, test } from "node:test";
 import { codexTrust } from "../../packages/cli/src/install/codex-plugin.ts";
-import { taskHomeOf } from "../../packages/cli/src/install/external.ts";
+import { isLauncherPath, samePath, taskHomeOf, windowsPathKey } from "../../packages/cli/src/install/external.ts";
+import { tempRoot } from "./cli-helpers.ts";
 import {
   ANTIGRAVITY_PLUGIN_DIR,
   agyMcpFile,
@@ -1089,4 +1091,34 @@ test("doctor names the unit of a program that is off, with its program's remove 
     rows.rules?.detail ?? "",
   );
   assert.deepEqual(machine.mutations, []);
+});
+
+// A plugin folder or launcher a program reports in another spelling is still install's own: on Windows a path names one
+// folder in any case, with either separator and with or without the `\\?\` prefix of a long path; elsewhere exactly.
+test("samePath and isLauncherPath: Windows spellings of one path are one path, POSIX ones only by real path", (t) => {
+  const plugin = "C:\\Users\\me\\agent-whisker\\packages\\claude-plugin";
+  for (const other of [
+    "c:\\users\\me\\agent-whisker\\packages\\claude-plugin",
+    "\\\\?\\C:\\Users\\me\\agent-whisker\\packages\\claude-plugin\\",
+    "C:/Users/me/agent-whisker/packages/claude-plugin/",
+    "C:\\Users\\me\\agent-whisker\\packages\\cli\\..\\claude-plugin",
+  ]) {
+    assert.equal(samePath(other, plugin, true), true, other);
+  }
+  assert.equal(samePath("C:\\Users\\me\\agent-whisker2\\packages\\claude-plugin", plugin, true), false);
+  assert.equal(samePath("\\\\?\\UNC\\NAS\\Share\\x", "\\\\nas\\share\\X", true), true);
+  assert.equal(windowsPathKey("\\\\?\\D:\\"), "d:\\", "a drive root keeps its separator");
+  assert.equal(samePath("/Users/me/Plugin", "/Users/me/plugin", false), false, "POSIX compares as written");
+
+  const root = realpathSync.native(tempRoot(t));
+  const real = join(root, "real");
+  mkdirSync(real);
+  symlinkSync(real, join(root, "link"), process.platform === "win32" ? "junction" : "dir");
+  assert.equal(samePath(join(root, "link"), real), true, "a link and its target");
+  assert.equal(samePath(join(root, "gone"), join(root, "gone2")), false);
+
+  const wrapper = "C:\\Users\\me\\.local\\bin\\agent-whisker.mjs";
+  assert.equal(isLauncherPath("c:\\users\\ME\\.local\\bin\\AGENT-WHISKER.CMD", wrapper, true), true);
+  assert.equal(isLauncherPath("\\\\?\\C:\\Users\\me\\.local\\bin\\agent-whisker.cmd", wrapper, true), true);
+  assert.equal(isLauncherPath("C:\\Users\\me\\.local\\bin\\agent-whisker.mjs", wrapper, true), false);
 });

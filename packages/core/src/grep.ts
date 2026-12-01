@@ -17,7 +17,7 @@ import { asArgumentCheck, invalidArgument, StoreError } from "./errors.ts";
 import { STRICT_UTF8 } from "./extract.ts";
 import { hasPages } from "./extractors.ts";
 import { checkTier, type Tier } from "./ids.ts";
-import { checkDocKinds, checkFolder, checkScopes, folderCondition, onWindows } from "./library-filters.ts";
+import { checkDocKinds, checkFolder, checkScopes, folderCondition, foldsCase, onWindows } from "./library-filters.ts";
 import { pageBreaks, pagesOf } from "./pages.ts";
 import { checkPattern, contextLine, nextMatch, type PlacedMatch, showMatch } from "./pattern.ts";
 import type { DocKind } from "./reducers/library.ts";
@@ -420,7 +420,8 @@ function checkList(value: unknown): boolean {
  *    WHERE d.max_tier = ? AND d.deleted = 0 AND d.scope IN (…)
  *      [AND d.doc_kind IN (…)]   -- only when docKinds is supplied
  *      [AND (d.source = ? OR (folder match))]  -- only when path is supplied: the source itself, or under it as a
- *                                                 folder (folderCondition in library-filters.ts)
+ *                                                 folder (folderCondition in library-filters.ts); a Windows
+ *                                                 store's drive or share path in any ASCII case (foldsCase)
  * With a place, only the documents whose file here is at or under it (documentsUnder, with device, this store's device
  * id, and the place's root). db is state.db inside the projector transaction. Read-only; throws no StoreError.
  */
@@ -437,7 +438,7 @@ function pinnedTexts(db: DatabaseSync, query: CheckedGrepQuery, windows: boolean
   }
   if (query.path !== undefined) {
     const under = folderCondition("d.source", query.path, windows);
-    sql += ` AND (d.source = ? OR ${under.sql})`;
+    sql += ` AND (d.source = ?${foldsCase(query.path, windows) ? " COLLATE NOCASE" : ""} OR ${under.sql})`;
     params.push(query.path, ...under.params);
   }
   const placed =

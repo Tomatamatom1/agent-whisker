@@ -7,7 +7,7 @@
 // for markers along a path before it resolves the path.
 
 import { realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative, sep, win32 } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { CallContext } from "./context.ts";
 import { isErrno, placeholders, readDeviceId } from "./db.ts";
@@ -398,11 +398,11 @@ export type DocumentsAtQuery = {
   maxTier: Tier;
   /**
    * A file's path as a caller holds it: a document's source as answers show it (relative to the home directory, or
-   * to a project's directory), the same with a leading `~/`, or an absolute path. A non-empty string without U+0000,
-   * at most 4096 characters.
+   * to a project's directory), the same with a leading `~/` (or `~\`), or an absolute path; with a Windows homeDir in
+   * any case and with either separator (locationAt). A non-empty string without U+0000, at most 4096 characters.
    */
   path: string;
-  /** The home directory `~/` and absolute paths are taken against, absolute. */
+  /** The home directory `~/` and absolute paths are taken against: absolute here, or in Windows' drive or share form. */
   homeDir: string;
 };
 
@@ -412,28 +412,17 @@ export type DocumentAt = { scope: string; docId: string; source: string };
 /**
  * store.documentsAt: the documents in query.scopes, visible and not deleted, with a current location here at
  * query.path, in scope order and then by id; [] when there is none. A user-scope location here is this device's,
- * stored as `~/…` under the home directory and absolute outside it; a project location is relative to the project's
- * directory (device ""), which an absolute path is taken against through the project's paths here (ownedPaths). Each
- * scope costs at most a few lookups in the current-location index, never a scan of the catalog. One state read
- * through the projector (readState), after journal.db's meta for the device id. Throws InvalidArgument for a malformed
- * query, Busy on a state lock timeout, and Corrupt when journal.db has no meta.device_id. Touches no source file.
+ * stored as `~/…` under the home directory and absolute outside it (locationAt, which also gives a Windows home's
+ * rules); a project location is relative to the project's directory (device ""), which an absolute path is taken
+ * against through the project's paths here (ownedPaths). Each scope costs at most a few lookups in the
+ * current-location index, never a scan of the catalog. One state read through the projector (readState), after
+ * journal.db's meta for the device id. Throws InvalidArgument for a malformed query, Busy on a state lock timeout, and
+ * Corrupt when journal.db has no meta.device_id. Touches no source file.
  */
 export function storeDocumentsAt(ctx: CallContext, query: DocumentsAtQuery): DocumentAt[] {
   const { scopes, maxTier, path, homeDir } = asArgumentCheck(() => checkDocumentsAtQuery(query));
   const device = readDeviceId(ctx.journal);
-  const home = homeDir.replace(/[/\\]+$/u, "");
-  // The path as written under home: `~/…`, or as given outside it; a relative path is a source as shown.
-  const underHome = path.startsWith("~/")
-    ? path
-    : isAbsolute(path)
-      ? path.startsWith(`${home}${sep}`)
-        ? `~/${path
-            .slice(home.length + 1)
-            .split(sep)
-            .join("/")}`
-        : path
-      : `~/${path}`;
-  const absolute = underHome.startsWith("~/") ? join(home, underHome.slice(2)) : underHome;
+  const { label: underHome, absolute, rules } = locationAt(path, homeDir);
   return readState(ctx, (db) => {
     const at = db.prepare(
       `SELECT DISTINCT l.doc_id, d.source FROM locations l
@@ -445,12 +434,12 @@ export function storeDocumentsAt(ctx: CallContext, query: DocumentsAtQuery): Doc
     for (const scope of scopes) {
       const candidates = scope.startsWith("project:")
         ? [
-            ...(isAbsolute(path) || path.startsWith("~/") ? [] : [path]),
+            ...(rules.isAbsolute(path) || isTilde(path) ? [] : [underHome.slice(2)]),
             ...ownedPaths(db, scope.slice("project:".length), device, maxTier, false).flatMap((root) => {
-              const inside = relative(root, absolute);
-              return inside === "" || inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)
+              const inside = rules.relative(root, absolute);
+              return inside === "" || inside === ".." || inside.startsWith(`..${rules.sep}`) || rules.isAbsolute(inside)
                 ? []
-                : [inside.split(sep).join("/")];
+                : [inside.split(rules.sep).join("/")];
             }),
           ].map((candidate) => ["", candidate] as const)
         : [[device, underHome] as const];
@@ -465,6 +454,39 @@ export function storeDocumentsAt(ctx: CallContext, query: DocumentsAtQuery): Doc
   });
 }
 
+/** A path in Windows' drive (`C:\`, `C:/`) or share (`\\server\share`) form. */
+const WINDOWS_FORM = /^(?:[A-Za-z]:[\\/]|\\\\)/u;
+
+/** Whether path begins with the home directory's `~/` or, as typed on Windows, `~\`. */
+const isTilde = (path: string): boolean => path.startsWith("~/") || path.startsWith("~\\");
+
+/**
+ * Where storeDocumentsAt looks for path (a DocumentsAtQuery's path and homeDir): label, the user-scope location as
+ * stored, `~/…` with `/` between components for a path under the home directory (`~/…`, `~\…`, an absolute path under
+ * it, or a relative path, a source as shown), the path as given outside it; absolute, the label as a full path; and
+ * rules, the path rules of the home directory's form. A home in drive or share form is Windows' (win32): a path names
+ * the same file in any case and with either separator, so `c:\users\me\Notes\a.md`, `~\Notes\a.md` and
+ * `Notes\a.md` under `C:\Users\me` are all `~/Notes/a.md`, while `C:\Users\me2\a.md` is outside it. Any other home is
+ * POSIX's: case-sensitive, and a backslash is part of a name. Pure.
+ */
+export function locationAt(path: string, homeDir: string): { label: string; absolute: string; rules: typeof posix } {
+  const windows = WINDOWS_FORM.test(homeDir);
+  const rules = windows ? win32 : posix;
+  const home = windows ? win32.normalize(homeDir).replace(/[\\/]+$/u, "") : homeDir.replace(/\/+$/u, "");
+  const slashes = (rest: string) => (windows ? rest.replaceAll("\\", "/") : rest);
+  let label: string;
+  if (isTilde(path)) label = `~/${slashes(path.slice(2))}`;
+  else if (rules.isAbsolute(path)) {
+    const full = windows ? win32.normalize(path) : path;
+    const head = full.slice(0, home.length + 1);
+    const prefix = `${home}${rules.sep}`;
+    const under = windows ? head.toLowerCase() === prefix.toLowerCase() : head === prefix;
+    label = under ? `~/${full.slice(prefix.length).split(rules.sep).join("/")}` : full;
+  } else label = `~/${slashes(path)}`;
+  const absolute = label.startsWith("~/") ? rules.join(`${home}${rules.sep}`, label.slice(2)) : label;
+  return { label, absolute, rules };
+}
+
 const DOCUMENTS_AT_FIELDS: ReadonlySet<string> = new Set(["scopes", "maxTier", "path", "homeDir"]);
 
 /** Checks a DocumentsAtQuery and returns a copy. Throws InvalidEvent (asArgumentCheck relabels it). Pure. */
@@ -476,7 +498,7 @@ function checkDocumentsAtQuery(query: unknown): DocumentsAtQuery {
       "InvalidEvent",
       "a document's path must be non-empty, without U+0000, at most 4096 characters",
     );
-  if (typeof homeDir !== "string" || !isAbsolute(homeDir))
+  if (typeof homeDir !== "string" || !(isAbsolute(homeDir) || WINDOWS_FORM.test(homeDir)))
     throw new StoreError("InvalidEvent", "homeDir must be an absolute directory");
   return { scopes: checkScopes(fields.scopes), maxTier: checkTier(fields.maxTier), path, homeDir };
 }

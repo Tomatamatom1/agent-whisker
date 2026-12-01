@@ -330,6 +330,36 @@ test("terminal: enter sets the modes, restore is idempotent and undoes them, Ctr
   assertRestored(vt);
 });
 
+// Windows has no SIGTSTP: process.kill(pid, "SIGTSTP") throws ERR_UNKNOWN_SIGNAL there, so Ctrl+Z must not leave the
+// session on the main screen in cooked mode waiting for a SIGCONT that never comes.
+test("terminal: Ctrl+Z where the process cannot stop itself enters again at once and asks for a full redraw", () => {
+  const vt = new VirtualTerminal(40, 12);
+  vt.suspend = () => {
+    vt.suspended++;
+    throw Object.assign(new TypeError("Unknown signal: SIGTSTP"), { code: "ERR_UNKNOWN_SIGNAL" });
+  };
+  const term = new Terminal(vt, { setTimeout, clearTimeout: (h) => clearTimeout(h as NodeJS.Timeout) }, () =>
+    Date.now(),
+  );
+  let resumed = 0;
+  term.enter({ input() {}, resize() {}, resume: () => resumed++, exit() {} });
+  const before = vt.written.length;
+  term.suspend();
+  assert.equal(vt.suspended, 1, "the stop was tried");
+  assert.equal(vt.written.slice(before), LEAVE + ENTER, "left, then entered again at once");
+  assert.equal(
+    vt.altScreen && vt.rawMode && !vt.cursorVisible && vt.paste,
+    true,
+    "back in raw mode on the alternate screen",
+  );
+  assert.equal(term.active, true);
+  assert.equal(resumed, 1, "the app is asked to redraw the whole screen");
+  vt.signal("SIGCONT");
+  assert.equal(resumed, 1, "a stray SIGCONT while entered changes nothing");
+  term.close();
+  assertRestored(vt);
+});
+
 test("the confirmation bar shows exactly the argv it runs, with the toggle and the chosen tier", () => {
   const confirm = {
     title: "x",
@@ -350,6 +380,24 @@ test("the confirmation bar shows exactly the argv it runs, with the toggle and t
   );
   assert.equal(documentParentDir({ scope: "user", source: "top.md" }, "C:\\Users\\sam", null), null);
   assert.equal(documentParentDir({ scope: "user", source: "C:\\top.md" }, "C:\\Users\\sam", null), null);
+  // A Windows home in another case is still the home: E on a file right under it offers no folder to exclude.
+  assert.equal(documentParentDir({ scope: "user", source: "c:\\users\\demo\\top.md" }, "C:\\Users\\demo", null), null);
+  assert.equal(
+    documentParentDir({ scope: "user", source: "c:\\users\\demo\\top.md" }, "C:\\Users\\demo\\", null),
+    null,
+  );
+  assert.equal(
+    documentParentDir({ scope: "user", source: "c:\\users\\demo\\Notes\\a.md" }, "C:\\Users\\demo", null),
+    "c:\\users\\demo\\Notes",
+  );
+  assert.equal(
+    documentParentDir({ scope: "user", source: "C:\\Users\\demo2\\a.md" }, "C:\\Users\\demo", null),
+    "C:\\Users\\demo2",
+    "a sibling whose name begins with the home's is not the home",
+  );
+  // A POSIX home keeps its case: /home/Demo is another folder than /home/demo.
+  assert.equal(documentParentDir({ scope: "user", source: "/home/Demo/a.md" }, "/home/demo", null), "/home/Demo");
+  assert.equal(documentParentDir({ scope: "user", source: "/home/demo/a.md" }, "/home/demo", null), null);
   assert.equal(
     tilde({ homeDir: "C:\\Users\\sam" } as Parameters<typeof tilde>[0], "C:\\Users\\sam\\Notes\\private"),
     "~/Notes/private",

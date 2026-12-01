@@ -9,6 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { nearDir, openedIn, resolveDir } from "./task-dirs.mjs";
 import { gitBash, windowsLaunch } from "./windows-launch.mjs";
 
 // Where the state is: AGENT_WHISKER_TASK_HOME when it is an absolute path, else the default under the home directory.
@@ -373,12 +374,13 @@ function resolveTask(st, given, { write = false } = {}) {
 }
 // Whether this process runs in the directory task t was opened in (its task entry's cwd) or inside it, both resolved
 // through links; the home directory and the root lie above every project, so as a task's directory each counts only
-// as itself. A task entry without a directory counts for none: another session's write could not be told from its own.
+// as itself. On Windows in any case and with either separator (task-dirs.mjs). A task entry without a directory counts
+// for none: another session's write could not be told from its own.
 function openedHere(t) {
   const dir = sessionDir(t.cwd);
   const here = sessionDir(process.cwd());
   if (dir === null || here === null) return false;
-  return here === dir || (dir !== path.parse(dir).root && dir !== sessionDir(os.homedir()) && inside(here, dir));
+  return openedIn(here, dir, sessionDir(os.homedir()));
 }
 function requireOpen(st, T) {
   if (!isOpen(st, T)) fail(`task ${T} is closed; nothing more is added to it`);
@@ -1090,25 +1092,14 @@ function preBash(input) {
   return { updatedInput: { ...input.tool_input, command: prefix + command } };
 }
 
-// The session's directory from a hook input's cwd, resolved through symbolic links as the cwd of an entry is
-// (process.cwd()); null for a cwd that is missing or not absolute.
-function sessionDir(cwd) {
-  if (typeof cwd !== "string" || !path.isAbsolute(cwd)) return null;
-  try {
-    return fs.realpathSync(cwd);
-  } catch {
-    return path.resolve(cwd);
-  }
-}
-// Whether directory a lies inside directory b (both absolute), component by component.
-const inside = (a, b) => a.startsWith(b.endsWith(path.sep) ? b : b + path.sep);
+// The session's directory from a hook input's cwd, resolved through symbolic links with the platform's own spelling
+// (realpathSync.native), as the cwd of an entry is (process.cwd()); null for a cwd that is missing or not absolute.
+const sessionDir = (cwd) => resolveDir(cwd);
 // Whether an entry's directory is near the session's directory dir: the same directory, or one above or below it where
 // neither of the two is the home directory (resolved through links as dir is) or the root, which lie above every
-// project and so count only as themselves.
-function nearTo(dir) {
-  const wide = new Set([path.parse(dir).root, sessionDir(os.homedir())]);
-  return (d) => d === dir || (!wide.has(d) && !wide.has(dir) && (inside(dir, d) || inside(d, dir)));
-}
+// project and so count only as themselves. On Windows an entry's recorded cwd matches in any case and with either
+// separator (VS Code's terminal reports c:\…, Git Bash C:\…), elsewhere exactly (task-dirs.mjs).
+const nearTo = (dir) => nearDir(dir, sessionDir(os.homedir()));
 
 function candidates(st, dir) {
   const since = Date.now() - 7 * 24 * 3600 * 1000;

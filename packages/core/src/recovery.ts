@@ -2,8 +2,9 @@
 // exclusive barrier. Nothing here writes a phase marker: every step checks whether its result is already in place,
 // so repeating an interrupted operation, or the next open, finishes it.
 import { randomBytes } from "node:crypto";
-import { readdirSync, renameSync, rmSync } from "node:fs";
+import { readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { renameOver } from "./atomic-file.ts";
 import { lockLayout, withMaintenance } from "./barrier.ts";
 import { crashPoint } from "./crashpoints.ts";
 import {
@@ -128,7 +129,8 @@ function removeDerived(paths: StorePaths): void {
   const stats = lstatOrNull(paths.derived);
   if (stats?.isDirectory()) {
     const aside = join(paths.home, `${DERIVED_REMOVING_PREFIX}${randomBytes(8).toString("hex")}`);
-    renameSync(paths.derived, aside);
+    // On Windows a virus scanner or the search indexer may hold a file in derived/ for an instant: retried there.
+    renameOver(paths.derived, aside);
     fsyncDir(paths.home);
   }
   crashPoint("derived.renamed");
