@@ -151,7 +151,7 @@ import {
   taskstateState,
   windowsLauncherState,
 } from "../install/wrapper.ts";
-import { getRerankKey, type KeptRerankKey, keptKeyText } from "../keystore.ts";
+import { getRerankKey, type KeptRerankKey, keptKeyText, rerankOrigin } from "../keystore.ts";
 import { readHead, readWrapper, type WrapperFacts } from "../launcher.ts";
 import { lastSyncFinished } from "./status.ts";
 
@@ -183,7 +183,7 @@ export const doctorCommand: Command = {
         : rerank.state === "not-configured"
           ? "not configured"
           : rerank.state === "ok"
-            ? `${rerank.model}${rerank.format === "rerank" ? " (rerank format)" : ""}: ${rerank.ms} ms`
+            ? `${rerank.model}${rerank.format === "rerank" ? " (rerank format)" : ""}: ${rerank.ms} ms${rerank.choice === undefined ? "" : ` -> ${rerank.choice.model}: ${rerank.choice.ms} ms`}`
             : rerank.reason;
     const unread = rerank.state === "off" ? "" : switchText(ctx.host.env[RERANK_ENV.enabled]);
     checks.push({
@@ -227,15 +227,17 @@ function switchText(value: string | undefined): string {
 }
 
 /**
- * What the rerank row adds for a reranker that is switched on and configured, to the URL in force: plainHttpText (a
- * warning, warn: true) and, when the environment sets no key, keptKeyText for the kept one, or on Windows without a
- * key store (it has no default) where the key comes from. The key store is read
+ * What the rerank row adds for a reranker that is switched on and configured, to the URLs in force (the first stage's
+ * and the choice stage's): plainHttpText for each (a warning, warn: true) and, when the environment sets no key,
+ * keptKeyText for the kept one against the first stage's URL (unless it is kept for the choice stage's address, where
+ * it is sent), or on Windows without a key store (it has no default) where the key comes from. The key store is read
  * again for its origin, since the probe's read answers with a key or none; a read that fails adds nothing, as the
  * probe's reason already says the key could not be read.
  */
 function rerankNotes(ctx: CommandContext): { warn: boolean; text: string } {
   const url = ctx.host.env[RERANK_ENV.url];
-  const plain = plainHttpText(url);
+  const choiceUrl = ctx.host.env[RERANK_ENV.choiceUrl]?.trim() ? ctx.host.env[RERANK_ENV.choiceUrl] : undefined;
+  const plain = [plainHttpText(url), plainHttpText(choiceUrl)].filter((part) => part !== "").join("; ");
   let kept: KeptRerankKey | null = null;
   if (ctx.host.env[RERANK_ENV.key] === undefined && ctx.keyStore !== null) {
     try {
@@ -244,13 +246,14 @@ function rerankNotes(ctx: CommandContext): { warn: boolean; text: string } {
       kept = null;
     }
   }
+  const forChoice = kept !== null && choiceUrl !== undefined && kept.origin === rerankOrigin(choiceUrl);
   const fromEnv =
     ctx.host.platform === "win32" && ctx.keyStore === null && ctx.host.env[RERANK_ENV.key] === undefined
       ? `no key is kept on Windows; the key comes from ${RERANK_ENV.key}`
       : "";
   return {
     warn: plain !== "",
-    text: [plain, keptKeyText(kept, url), fromEnv].filter((part) => part !== "").join("; "),
+    text: [plain, forChoice ? "" : keptKeyText(kept, url), fromEnv].filter((part) => part !== "").join("; "),
   };
 }
 
@@ -751,7 +754,12 @@ function launcherWithKey(
     };
   }
   const part = launcherPart(host, wrapper, read);
-  const credential = keptCredentialText(wrapper, read.values[RERANK_ENV.url]);
+  const credential = [
+    keptCredentialText(wrapper, read.values[RERANK_ENV.url]),
+    keptCredentialText(wrapper, read.values[RERANK_ENV.choiceUrl], RERANK_ENV.choiceUrl),
+  ]
+    .filter((part) => part !== "")
+    .join("; ");
   if (credential === "") return part;
   return { ...part, status: part.status === "fail" ? "fail" : "warn", detail: `${part.detail}; ${credential}` };
 }

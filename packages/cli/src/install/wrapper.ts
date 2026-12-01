@@ -40,14 +40,18 @@ const PROGRAM_HOMES = new Map(
 
 /**
  * The settings the launcher carries besides the agent list, in the order it writes them: the rerank switch, URL, model
- * and threshold, the library description, folder switch and whisker line, the key-store selection, and any custom
- * session roots. The launcher carries key-store selection, not the keys themselves.
+ * and threshold, the second stage's URL and model and the loopback tier switch, the library description, folder switch
+ * and whisker line, the key-store selection, and any custom session roots. The launcher carries key-store selection,
+ * not the keys themselves.
  */
 export const CARRIED = [
   RERANK_ENV.enabled,
   RERANK_ENV.url,
   RERANK_ENV.model,
   RERANK_ENV.threshold,
+  RERANK_ENV.choiceUrl,
+  RERANK_ENV.choiceModel,
+  RERANK_ENV.local,
   LIBRARY_DESCRIPTION_ENV,
   LIBRARY_FOLDERS_ENV,
   PRAISE_ENV,
@@ -204,49 +208,65 @@ function queryCredential(url: string | undefined): string | null {
   return null;
 }
 
-/** What to do instead of a credential in the rerank URL's query, in install's refusal and doctor's warning alike. */
-const QUERY_CREDENTIAL_FIX = `set ${RERANK_ENV.url} to the address without that parameter, and give the key in ${RERANK_ENV.key}, which install keeps in the key store (by default the Keychain) and which is sent as a bearer token`;
+/**
+ * What to do instead of a credential in a rerank URL's query (name: RERANK_ENV.url or RERANK_ENV.choiceUrl), in
+ * install's refusal and doctor's warning alike.
+ */
+const queryCredentialFix = (name: string) =>
+  `set ${name} to the address without that parameter, and give the key in ${RERANK_ENV.key}, which install keeps in the key store (by default the Keychain) and which is sent as a bearer token`;
+
+/** The rerank URLs the launcher may carry, each with what its texts call it. */
+const RERANK_URLS = [
+  { name: RERANK_ENV.url, what: "a rerank URL" },
+  { name: RERANK_ENV.choiceUrl, what: "a rerank choice URL" },
+] as const;
 
 /**
- * Why the launcher may not carry the rerank URL it would carry (the installing environment's when set, else the earlier
- * launcher's kept value, as wrapperContent picks it): null when that URL holds no user name or password and, when it is
- * the installing environment's, no credential in its query (queryCredential); otherwise the step's detail and refusal.
- * The launcher is readable by every local user (0755), so a credential in the URL would be too; the key goes through
- * RERANK_ENV.key into the key store instead. A kept URL with a credential in its query is not refused: a launcher
- * configured so keeps working, and doctor's wrapper row warns of it (keptCredentialText). wrapper is the launcher's
- * path, for the kept case. Neither text shows the URL or a value of its query. Pure.
+ * Why the launcher may not carry a rerank URL it would carry (RERANK_ENV.url, then RERANK_ENV.choiceUrl; each the
+ * installing environment's when set, else the earlier launcher's kept value, as wrapperContent picks it): null when
+ * neither holds a user name or password and, when it is the installing environment's, no credential in its query
+ * (queryCredential); otherwise the step's detail and refusal for the first that does. The launcher is readable by every
+ * local user (0755), so a credential in the URL would be too; the key goes through RERANK_ENV.key into the key store
+ * instead. A kept URL with a credential in its query is not refused: a launcher configured so keeps working, and
+ * doctor's wrapper row warns of it (keptCredentialText). wrapper is the launcher's path, for the kept case. Neither text
+ * shows the URL or a value of its query. Pure.
  */
 export function rerankUrlRefusal(host: Host, kept: Kept, wrapper: string): { detail: string; refusal: string } | null {
-  const given = host.env[RERANK_ENV.url];
-  const url = given ?? kept[RERANK_ENV.url];
-  if (url === undefined || !URL.canParse(url)) return null;
-  const { username, password } = new URL(url);
-  if (username !== "" || password !== "") {
+  for (const { name, what } of RERANK_URLS) {
+    const given = host.env[name];
+    const url = given ?? kept[name];
+    if (url === undefined || !URL.canParse(url)) continue;
+    const { username, password } = new URL(url);
+    if (username !== "" || password !== "") {
+      return {
+        detail:
+          given === undefined
+            ? `${wrapper} carries ${what} with a user name or password, which every local user can read`
+            : `${name} carries a user name or password, which the launcher would let every local user read`,
+        refusal: `refused: set ${name} to the address without them, and give the key in ${RERANK_ENV.key}, which install keeps in the key store (by default the Keychain)`,
+      };
+    }
+    const param = given === undefined ? null : queryCredential(given);
+    if (param === null) continue;
     return {
-      detail:
-        given === undefined
-          ? `${wrapper} carries a rerank URL with a user name or password, which every local user can read`
-          : `${RERANK_ENV.url} carries a user name or password, which the launcher would let every local user read`,
-      refusal: `refused: set ${RERANK_ENV.url} to the address without them, and give the key in ${RERANK_ENV.key}, which install keeps in the key store (by default the Keychain)`,
+      detail: `${name} carries a credential in its query (the parameter ${param}), which the launcher would let every local user read`,
+      refusal: `refused: ${queryCredentialFix(name)}`,
     };
   }
-  const name = given === undefined ? null : queryCredential(given);
-  if (name === null) return null;
-  return {
-    detail: `${RERANK_ENV.url} carries a credential in its query (the parameter ${name}), which the launcher would let every local user read`,
-    refusal: `refused: ${QUERY_CREDENTIAL_FIX}`,
-  };
+  return null;
 }
 
 /**
- * The warning doctor's wrapper row adds when the launcher at wrapper carries url (its kept rerank URL) with a
- * credential in its query (queryCredential), naming the parameter and the fix, never its value; "" otherwise. Such a
- * launcher is left as it is: install refuses only a URL given to it (rerankUrlRefusal). Pure.
+ * The warning doctor's wrapper row adds when the launcher at wrapper carries url (its kept rerank URL, or with name
+ * RERANK_ENV.choiceUrl its kept choice URL) with a credential in its query (queryCredential), naming the parameter and
+ * the fix, never its value; "" otherwise. Such a launcher is left as it is: install refuses only a URL given to it
+ * (rerankUrlRefusal). Pure.
  */
-export function keptCredentialText(wrapper: string, url: string | undefined): string {
-  const name = queryCredential(url);
-  if (name === null) return "";
-  return `${wrapper} carries a rerank URL with a credential in its query (the parameter ${name}), which every local user can read; ${QUERY_CREDENTIAL_FIX}, when you run ${LAUNCHER_NAME} install --apply wrapper`;
+export function keptCredentialText(wrapper: string, url: string | undefined, name: string = RERANK_ENV.url): string {
+  const param = queryCredential(url);
+  if (param === null) return "";
+  const what = RERANK_URLS.find((entry) => entry.name === name)?.what ?? "a rerank URL";
+  return `${wrapper} carries ${what} with a credential in its query (the parameter ${param}), which every local user can read; ${queryCredentialFix(name)}, when you run ${LAUNCHER_NAME} install --apply wrapper`;
 }
 
 /**

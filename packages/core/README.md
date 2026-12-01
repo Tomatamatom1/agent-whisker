@@ -28,6 +28,24 @@ Each score comes from `answers.p0.noul` and its peers. In passage mode, if at le
 
 For a local llama-server, append `#choice` to `AGENT_WHISKER_RERANK_URL`, for example `http://127.0.0.1:8788/v1/systemone#choice`. The fragment is stripped before sending. This bypasses the batched request; HTTP 400, 413 or 500 on a multi-question batch takes the same fallback. Each slice compares at most ten candidates in a single choice question, followed by an optional final. The single-passage `doctor` probe still sends `questions.a` of type `noul`.
 
+## The rerank cascade
+
+Two more settings add a second stage: `AGENT_WHISKER_RERANK_CHOICE_URL` and `AGENT_WHISKER_RERANK_CHOICE_MODEL`, set together, name a judge gateway that runs the passage-mode `choice` final over at most eight passing candidates in place of the first stage, which then only scores. A failed or timed-out second stage keeps the first stage's scores. With a second stage, the deadlines default to 6 seconds per request and 12 seconds in all. The second stage gets `AGENT_WHISKER_RERANK_KEY` only when it has the first stage's origin; at another address it gets only the key kept for that address, or none, so a keyless loopback proxy for a cloud model works. After a rerank-server first stage, the second stage only names the winner, since the server's scores have a scale of their own.
+
+Append `#parallel` to a gateway's `AGENT_WHISKER_RERANK_URL` to score each candidate in its own single-question request, at most four at a time: stock llama-server copies the prompt state for every question of a batch. Each request looks like this:
+
+```json
+{"model":"<model>","state":{"query":"<question>","document":"<title>","section":"<section>","passage":"<text>"},"questions":{"a":{"type":"noul","instructions":"The passage contains the information needed to answer the query"}}}
+```
+
+By default only `open` passages are sent, to a loopback address too, so a local proxy for a cloud model never receives more. `AGENT_WHISKER_RERANK_LOCAL` set to `1`, `true`, `yes` or `on` lets `personal` passages in as well, and only when every configured address is loopback (`localhost`, `127.0.0.0/8`, `[::1]`); `sensitive` passages are never sent. Search falls back without sending anything, and `doctor` gives the reason, when that switch is on with any other address, when it holds a value that is neither on nor off, when a choice URL or model is set without the other, and when the choice URL is a rerank server's (a path ending in `/rerank`). `doctor` probes both stages and shows each model with its latency, for example `d1-2b: 900 ms -> clef-flash-4bit: 2100 ms`. A cascade of two local servers:
+
+```sh
+AGENT_WHISKER_RERANK_URL='http://127.0.0.1:18189/v1/systemone#parallel' AGENT_WHISKER_RERANK_MODEL=d1-2b \
+AGENT_WHISKER_RERANK_THRESHOLD=0.21 AGENT_WHISKER_RERANK_CHOICE_URL=http://127.0.0.1:18190/v1/systemone \
+AGENT_WHISKER_RERANK_CHOICE_MODEL=clef-flash-4bit AGENT_WHISKER_RERANK_LOCAL=1 agent-whisker install --apply wrapper
+```
+
 ## Adding a kind of file
 
 `EXTRACTORS` in `src/extractors.ts` holds one row per kind of file; the CLI's directory walk, `doctor`'s programs, page reads and the index view follow from it.

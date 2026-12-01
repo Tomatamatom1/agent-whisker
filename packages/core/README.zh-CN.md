@@ -28,6 +28,24 @@ core 负责本地存储：存储的身份标识、日志、blob、reducer、作�
 
 使用本地 llama-server 时，可将 `#choice` 加在 `AGENT_WHISKER_RERANK_URL` 地址后，例如 `http://127.0.0.1:8788/v1/systemone#choice`。片段不会发往服务器。这样会直接跳过批量请求；多问题批次返回 HTTP 400、413 或 500 时也会切换到相同流程：每个单选问题比较最多十个候选，必要时再进行一次决选。`doctor` 的单段探测仍发送 `questions.a`，类型为 `noul`。
 
+## 重排级联
+
+另外两个设置加上第二级：`AGENT_WHISKER_RERANK_CHOICE_URL` 和 `AGENT_WHISKER_RERANK_CHOICE_MODEL` 要一起设置，指定一个评判网关，在段落模式下代替第一级，对最多八个过阈值的候选做 `choice` 决选；第一级这时只负责打分。第二级失败或超时，保留第一级的得分。有第二级时，默认时限是每次请求 6 秒、总共 12 秒。第二级只在与第一级同源时才拿到 `AGENT_WHISKER_RERANK_KEY`；在别的地址，它只拿到为那个地址保存的密钥，没有就不带密钥，所以不需要密钥的本机云端代理可以直接用。第一级是重排服务时，第二级只选出冠军，因为重排服务的得分有自己的量纲。
+
+在网关的 `AGENT_WHISKER_RERANK_URL` 后面加 `#parallel`，每个候选单独发一个单问题请求打分，同时最多四个：原版 llama-server 会为批量里的每个问题复制一份提示状态。每个请求如下：
+
+```json
+{"model":"<model>","state":{"query":"<question>","document":"<title>","section":"<section>","passage":"<text>"},"questions":{"a":{"type":"noul","instructions":"The passage contains the information needed to answer the query"}}}
+```
+
+默认只发送 `open` 段落，发往回环地址也一样，所以本机的云端模型代理拿不到更多内容。`AGENT_WHISKER_RERANK_LOCAL` 设为 `1`、`true`、`yes` 或 `on` 时，`personal` 段落也可以发送，但前提是配置的每个地址都是回环地址（`localhost`、`127.0.0.0/8`、`[::1]`）；`sensitive` 段落从不发送。这个开关打开而有别的地址、它的值既不是开也不是关、只设了选择地址或模型中的一个、或者选择地址是重排服务的地址（路径以 `/rerank` 结尾）时，检索什么也不发送，直接退回，`doctor` 说明原因。`doctor` 两级都探测，分别显示模型和延迟，例如 `d1-2b: 900 ms -> clef-flash-4bit: 2100 ms`。两个本地服务组成的级联：
+
+```sh
+AGENT_WHISKER_RERANK_URL='http://127.0.0.1:18189/v1/systemone#parallel' AGENT_WHISKER_RERANK_MODEL=d1-2b \
+AGENT_WHISKER_RERANK_THRESHOLD=0.21 AGENT_WHISKER_RERANK_CHOICE_URL=http://127.0.0.1:18190/v1/systemone \
+AGENT_WHISKER_RERANK_CHOICE_MODEL=clef-flash-4bit AGENT_WHISKER_RERANK_LOCAL=1 agent-whisker install --apply wrapper
+```
+
 ## 添加一种文件类型
 
 `src/extractors.ts` 里的 `EXTRACTORS` 为每种文件类型各有一行；CLI 的目录遍历、`doctor` 检查的程序、按页读取和索引视图都由它推出。

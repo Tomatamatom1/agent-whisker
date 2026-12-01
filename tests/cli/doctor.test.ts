@@ -670,3 +670,46 @@ test("doctor says for each client how the MCP server reaches it", { skip: MADE_U
   assert.deepEqual(machine.mutations, [], "doctor ran nothing that changes the machine");
   assertKnownCommandsOnly(machine);
 });
+
+// With a second stage configured, the rerank row probes both and shows each model and its latency, first stage first;
+// plain http to another machine on the second stage's address is a warning as on the first's, and a failing second
+// stage is a warning that names it. The probes go to a fake fetch only.
+test("doctor reports both stages of a rerank cascade", async (t: TestContext) => {
+  const stage1 = "http://127.0.0.1:18189/v1/systemone";
+  const env = (choiceUrl: string, local: boolean) => ({
+    AGENT_WHISKER_RERANK_URL: `${stage1}#parallel`,
+    AGENT_WHISKER_RERANK_MODEL: "d1-2b",
+    AGENT_WHISKER_RERANK_THRESHOLD: "0.21",
+    AGENT_WHISKER_RERANK_CHOICE_URL: choiceUrl,
+    AGENT_WHISKER_RERANK_CHOICE_MODEL: "clef-flash-4bit",
+    ...(local ? { AGENT_WHISKER_RERANK_LOCAL: "1" } : {}),
+  });
+  const fetch =
+    (stage2Status: number) =>
+    async (url: string): Promise<Response> =>
+      url === stage1
+        ? Response.json({ answers: { a: { noul: 0.9 } } })
+        : stage2Status === 200
+          ? Response.json({ answers: { best: { choice: "p0", probabilities: { p0: 0.9, none: 0.1 } } } })
+          : new Response("{}", { status: stage2Status });
+  const row = async (host: FakeHost) => {
+    const doctor = await machineCli(host, ["doctor", "--json"]);
+    const checks = JSON.parse(doctor.stdout).checks as { id: string; status: string; detail: string }[];
+    return checks.find((check) => check.id === "rerank");
+  };
+  const machine = fakeMachine(t);
+  const local = await row(machine.host({ env: env("http://127.0.0.1:18190/v1/systemone", true), fetch: fetch(200) }));
+  assert.deepEqual([local?.status, local?.detail], ["ok", "d1-2b: 0 ms -> clef-flash-4bit: 0 ms"]);
+
+  const lan = await row(machine.host({ env: env("http://clef.lan:18190/v1/systemone", false), fetch: fetch(200) }));
+  assert.deepEqual(
+    [lan?.status, lan?.detail],
+    [
+      "warn",
+      "d1-2b: 0 ms -> clef-flash-4bit: 0 ms; the rerank address http://clef.lan:18190 is plain http to another machine, so queries, passages and any key travel unencrypted; an https or loopback address avoids that",
+    ],
+  );
+
+  const failed = await row(machine.host({ env: env("http://127.0.0.1:18190/v1/systemone", true), fetch: fetch(503) }));
+  assert.deepEqual([failed?.status, failed?.detail], ["warn", "the choice stage: the gateway answered HTTP 503"]);
+});

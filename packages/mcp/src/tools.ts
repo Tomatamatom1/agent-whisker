@@ -55,7 +55,8 @@ export function crossStoreUpgrade(tool: unknown, value: unknown): StoreError | n
  * Non-StoreError exceptions propagate for the server to log and reply -32603. Side effects: openStore
  * may create derived/ and clean old temporary files; every state read catches up state.db; library_search catches up
  * index.db, which the line on the library of a session_search with queries reads as it stands; library_search may
- * send open-tier document blocks to the gateway, for its own candidates only. Session search never does. Library search
+ * send open-tier document blocks (personal ones too under AGENT_WHISKER_RERANK_LOCAL, to loopback addresses only) to the
+ * gateway, for its own candidates only. Session search never does. Library search
  * and read stat the files of the documents their answer names (markSource). session_read reads the state for the files
  * its items name and resolves the session's directory as a project, reading its `.git` files as resolveProject does.
  * No journal events are appended.

@@ -25,11 +25,11 @@ import {
 } from "../../packages/cli/src/install/external.ts";
 import type { ModOperation } from "../../packages/cli/src/install/herdr-mod.ts";
 import { distributionFailures } from "../../packages/cli/src/install/mcp.ts";
-import { wrapperContent, wrapperRefusal } from "../../packages/cli/src/install/wrapper.ts";
+import { CARRIED, wrapperContent, wrapperRefusal } from "../../packages/cli/src/install/wrapper.ts";
 import { readWrapper } from "../../packages/cli/src/launcher.ts";
 import type { Host } from "../../packages/core/src/host.ts";
 import { fakeHost } from "../helpers/fake-host.ts";
-import { assertExit, fileAt, tempRoot } from "./cli-helpers.ts";
+import { assertExit, fileAt, memoryKeyStore, tempRoot } from "./cli-helpers.ts";
 import {
   ANTIGRAVITY_PLUGIN_DIR,
   agyMcpFile,
@@ -272,6 +272,84 @@ test("wrapper carries rerank configuration without overriding runtime values", {
   assert.equal(
     wrapperContent(fakeHost({ homeDir: "/unused" }), "/unused/.agent-whisker").includes("AGENT_WHISKER_RERANK"),
     false,
+  );
+});
+
+// The two-stage cascade's settings travel in the launcher beside the single-stage ones, right after the threshold,
+// so every client that starts it gets the second stage and the loopback switch; runtime values still win.
+test("wrapper carries the rerank cascade settings after the single-stage ones", { skip: MADE_UP_MACOS }, (t) => {
+  assert.deepEqual(CARRIED.slice(0, 7), [
+    "AGENT_WHISKER_RERANK",
+    "AGENT_WHISKER_RERANK_URL",
+    "AGENT_WHISKER_RERANK_MODEL",
+    "AGENT_WHISKER_RERANK_THRESHOLD",
+    "AGENT_WHISKER_RERANK_CHOICE_URL",
+    "AGENT_WHISKER_RERANK_CHOICE_MODEL",
+    "AGENT_WHISKER_RERANK_LOCAL",
+  ]);
+  const env = {
+    AGENT_WHISKER_RERANK_URL: "http://127.0.0.1:18189/v1/systemone#parallel",
+    AGENT_WHISKER_RERANK_MODEL: "d1-2b",
+    AGENT_WHISKER_RERANK_THRESHOLD: "0.21",
+    AGENT_WHISKER_RERANK_CHOICE_URL: "http://127.0.0.1:18190/v1/systemone",
+    AGENT_WHISKER_RERANK_CHOICE_MODEL: "clef-flash-4bit",
+    AGENT_WHISKER_RERANK_LOCAL: "1",
+  };
+  const wrapper = wrapperContent(fakeHost({ homeDir: "/unused", env }), "/unused/.agent-whisker");
+  const path = join(tempRoot(t), "agent-whisker");
+  writeFileSync(path, wrapper);
+  assert.deepEqual(readWrapper(path)?.values, env);
+  const assignments = wrapper.split('exec "')[0] ?? "";
+  const run = spawnSync(
+    "/bin/sh",
+    [
+      "-c",
+      `${assignments}\n[ "$AGENT_WHISKER_RERANK_CHOICE_URL" = http://127.0.0.1:18190/v1/systemone ] && [ "$AGENT_WHISKER_RERANK_CHOICE_MODEL" = runtime ] && [ "$AGENT_WHISKER_RERANK_LOCAL" = 1 ]`,
+    ],
+    { env: { AGENT_WHISKER_RERANK_CHOICE_MODEL: "runtime" }, timeout: 5000 },
+  );
+  assert.equal(run.status, 0, run.stderr.toString());
+});
+
+// The second stage's URL is held to the first's rules: a user name or password, or a credential in its query, would
+// stand in the launcher every local user can read, so install refuses it, naming the variable and never the value;
+// plain http to another machine is a warning.
+test("install refuses a rerank choice URL that carries a credential and warns of plain http", {
+  skip: MADE_UP_MACOS,
+}, async (t) => {
+  const secret = "made-up-choice-secret";
+  const base = { AGENT_WHISKER_RERANK_URL: "http://127.0.0.1:18189/v1/systemone", AGENT_WHISKER_RERANK_MODEL: "d1-2b" };
+  for (const [url, wanted] of [
+    [
+      `https://someone:${secret}@jev.test/v1/systemone`,
+      /AGENT_WHISKER_RERANK_CHOICE_URL carries a user name or password.*refused: set AGENT_WHISKER_RERANK_CHOICE_URL to the address without them/,
+    ],
+    [
+      `https://jev.test/v1/systemone?token=${secret}`,
+      /AGENT_WHISKER_RERANK_CHOICE_URL carries a credential in its query \(the parameter token\).*refused: set AGENT_WHISKER_RERANK_CHOICE_URL to the address without that parameter/,
+    ],
+  ] as const) {
+    const machine = fakeMachine(t);
+    const env = { ...base, AGENT_WHISKER_RERANK_CHOICE_URL: url, AGENT_WHISKER_RERANK_CHOICE_MODEL: "jev" };
+    const refused = await installJson(machine.host({ env }), ["--apply", "wrapper"], { keyStore: memoryKeyStore() });
+    assert.equal(refused.byId.wrapper?.status, "failed", refused.byId.wrapper?.detail ?? "");
+    assert.match(refused.byId.wrapper?.detail ?? "", wanted);
+    assert.equal(refused.result.stdout.includes(secret), false, "the credential is not shown");
+    assert.equal(existsSync(wrapperOf(machine.homeDir)), false, "no launcher is written");
+  }
+  const machine = fakeMachine(t);
+  const env = {
+    ...base,
+    AGENT_WHISKER_RERANK_CHOICE_URL: "http://clef.lan:18190/v1/systemone",
+    AGENT_WHISKER_RERANK_CHOICE_MODEL: "clef-flash-4bit",
+  };
+  const pending = await installJson(machine.host({ env }), [], { keyStore: memoryKeyStore() });
+  assert.equal(pending.byId.wrapper?.status, "pending", pending.byId.wrapper?.detail ?? "");
+  assert.ok(
+    pending.byId.wrapper?.detail.includes(
+      "the rerank address http://clef.lan:18190 is plain http to another machine, so queries, passages and any key travel unencrypted; an https or loopback address avoids that",
+    ),
+    pending.byId.wrapper?.detail,
   );
 });
 

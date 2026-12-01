@@ -544,7 +544,8 @@ const STEPS: readonly Step[] = [
           kept = null;
         }
       }
-      const rerankNotes = joinParts([plainHttpText(url), keptKeyText(kept, url)]);
+      const choiceUrl = host.env[RERANK_ENV.choiceUrl] ?? facts?.values[RERANK_ENV.choiceUrl];
+      const rerankNotes = joinParts([plainHttpText(url), plainHttpText(choiceUrl), keptKeyText(kept, url)]);
       const run = () => {
         store?.();
         if (windows) {

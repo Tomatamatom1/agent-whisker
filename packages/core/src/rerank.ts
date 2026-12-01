@@ -3,11 +3,14 @@
 // Missing configuration, reranker failure, and timeouts fall back to original order.
 // The leading passages are widened after the final order is known, so widening never changes ranking.
 //
-// Two request formats, chosen by the URL: a judge gateway scores the pool in one batch with optional choice finals;
-// a rerank server (a path ending in /rerank) gets one request for the pool. Requests use Host.fetch and send
-// only open-tier document passages and the question, never sessions. The key for the request header is the
-// environment's, or when the environment sets none Host.rerankKey's, kept for the URL's address; never include it in
-// results, errors, or logs.
+// Two request formats, chosen by the URL: a judge gateway scores the pool in one batch (or, with #parallel, one
+// request per passage) with optional choice finals; a rerank server (a path ending in /rerank) gets one request for
+// the pool. An optional second stage (AGENT_WHISKER_RERANK_CHOICE_{URL,MODEL}) runs the choice final on another
+// gateway. Requests use Host.fetch and send only open-tier document passages (personal ones too when
+// AGENT_WHISKER_RERANK_LOCAL is on and every address is loopback) and the question, never sessions. The key for the
+// request header is the environment's, or when the environment sets none Host.rerankKey's, kept for the URL's address;
+// a second stage at another address gets only Host.rerankKey's for its own. Never include a key in results, errors,
+// or logs.
 
 import { invalidArgument } from "./errors.ts";
 import { densestWord } from "./excerpt.ts";
@@ -41,6 +44,16 @@ const RERANK_CALL_TIMEOUT_MS = 5_000;
 
 /** Shared gateway deadline. A timeout during the optional finals keeps the batch scores. */
 const RERANK_TOTAL_TIMEOUT_MS = 6_000;
+
+/**
+ * Per-request and shared deadlines with a second stage configured: a local first stage (about a second for 20
+ * passages, four at a time) and a single-threaded local choice model (about two seconds for eight) must fit.
+ */
+const RERANK_CASCADE_CALL_TIMEOUT_MS = 6_000;
+const RERANK_CASCADE_TOTAL_TIMEOUT_MS = 12_000;
+
+/** Most single-passage requests in flight at once with #parallel; a local llama-server runs four slots (-np 4). */
+const RERANK_PARALLEL = 4;
 
 /**
  * Default threshold of the judge gateway, whose scores run from 0 to 1: passage candidates scored below it are
@@ -96,6 +109,12 @@ export const RERANK_ENV = {
   key: "AGENT_WHISKER_RERANK_KEY",
   /** Optional score threshold, a finite number; unset or blank: RERANK_THRESHOLD for a gateway, none for a rerank server. */
   threshold: "AGENT_WHISKER_RERANK_THRESHOLD",
+  /** Optional second stage: the judge gateway that runs the choice final, set together with choiceModel (cascadeOf). */
+  choiceUrl: "AGENT_WHISKER_RERANK_CHOICE_URL",
+  /** The second stage's model. */
+  choiceModel: "AGENT_WHISKER_RERANK_CHOICE_MODEL",
+  /** on, 1, true or yes lets personal passages be scored when every rerank address is loopback (localOf). */
+  local: "AGENT_WHISKER_RERANK_LOCAL",
 } as const;
 
 /** Fixed model prompt. The noul response is a number from 0 to 1. */
@@ -107,8 +126,11 @@ type Env = Readonly<Record<string, string | undefined>>;
 /** Request format: a judge gateway or a rerank server. Both receive a bounded pool. */
 type Format = "gateway" | "rerank";
 
-/** Reranker request configuration. The key stays inside this module. */
-type Gateway = { url: string; model: string; key: string; format: Format; choice: boolean };
+/**
+ * Reranker request configuration. The key stays inside this module. choice and parallel come from the URL's fragment
+ * (#choice: choice slices; #parallel: one single-question noul request per passage), which is never sent.
+ */
+type Gateway = { url: string; model: string; key: string; format: Format; choice: boolean; parallel: boolean };
 
 /** The configured URL and model, or null when either is missing or blank. The key is read later (keyOf). */
 function gatewayOf(env: Env): Omit<Gateway, "key"> | null {
@@ -117,11 +139,91 @@ function gatewayOf(env: Env): Omit<Gateway, "key"> | null {
   if (!url?.trim() || !model?.trim()) return null;
   const fragment = url.indexOf("#");
   const endpoint = fragment < 0 ? url : url.slice(0, fragment);
+  const mode = fragment < 0 ? "" : url.slice(fragment).toLowerCase();
   return {
     url: endpoint,
     model,
     format: formatOf(endpoint),
-    choice: fragment >= 0 && url.slice(fragment).toLowerCase() === "#choice",
+    choice: mode === "#choice",
+    parallel: mode === "#parallel",
+  };
+}
+
+/** The words of AGENT_WHISKER_RERANK_LOCAL that switch it on, compared trimmed and in lower case. */
+const ON_WORDS: ReadonlySet<string> = new Set(["on", "1", "true", "yes"]);
+
+/** What the rerank configuration adds to the first stage: the second stage, if any, and the loopback tier switch. */
+type Cascade = { choice: Omit<Gateway, "key"> | null; local: boolean };
+
+/**
+ * The second stage and the AGENT_WHISKER_RERANK_LOCAL switch, or the reason to send nothing: a choice URL or model
+ * without the other (blank counts as unset), a choice URL of the rerank-server format, a switch value that is neither
+ * an on word nor an off word (OFF_WORDS, or blank), or the switch on while any configured address (stage 1, and stage
+ * 2 when set) is not loopback or not a URL. Reads env only. Pure.
+ */
+function cascadeOf(env: Env, stage1: Omit<Gateway, "key">): Cascade | { problem: string } {
+  const url = env[RERANK_ENV.choiceUrl]?.trim() ?? "";
+  const model = env[RERANK_ENV.choiceModel]?.trim() ?? "";
+  if ((url === "") !== (model === "")) {
+    return { problem: `${RERANK_ENV.choiceUrl} and ${RERANK_ENV.choiceModel} must be set together` };
+  }
+  let choice: Omit<Gateway, "key"> | null = null;
+  if (url !== "") {
+    const fragment = url.indexOf("#");
+    const endpoint = fragment < 0 ? url : url.slice(0, fragment);
+    if (formatOf(endpoint) === "rerank") {
+      return {
+        problem: `${RERANK_ENV.choiceUrl} must be a judge gateway, not a rerank server (a path ending in /rerank)`,
+      };
+    }
+    choice = { url: endpoint, model, format: "gateway", choice: false, parallel: false };
+  }
+  const word = (env[RERANK_ENV.local] ?? "").trim().toLowerCase();
+  const local = ON_WORDS.has(word);
+  if (!local && word !== "" && !OFF_WORDS.has(word)) {
+    return {
+      problem: `${RERANK_ENV.local} is neither on (1, true, yes, on) nor off (0, false, no, off, or blank)`,
+    };
+  }
+  if (local) {
+    for (const address of [stage1.url, ...(choice === null ? [] : [choice.url])]) {
+      if (!isLoopback(address)) {
+        return {
+          problem: `${RERANK_ENV.local} lets personal passages go only to loopback addresses, and ${displayUrl(address)} is not one`,
+        };
+      }
+    }
+  }
+  return { choice, local };
+}
+
+/** Whether url parses and its host is localhost, in 127.0.0.0/8 or [::1]. Pure. */
+function isLoopback(url: string): boolean {
+  if (!URL.canParse(url)) return false;
+  const { hostname } = new URL(url);
+  return hostname === "localhost" || hostname === "[::1]" || /^127\.\d+\.\d+\.\d+$/u.test(hostname);
+}
+
+/**
+ * The key for the second stage at choiceUrl: keyOf's when it has stage1Url's origin; otherwise only the key kept for
+ * its own address (Host.rerankKey), never the environment's, which is the first stage's. null when rerankKey throws.
+ */
+function choiceKeyOf(host: Pick<Host, "env" | "rerankKey">, stage1Url: string, choiceUrl: string): string | null {
+  if (URL.canParse(stage1Url) && URL.canParse(choiceUrl) && new URL(stage1Url).origin === new URL(choiceUrl).origin) {
+    return keyOf(host, choiceUrl);
+  }
+  try {
+    return host.rerankKey?.(choiceUrl) ?? "";
+  } catch {
+    return null;
+  }
+}
+
+/** Per-request and shared deadlines: Host overrides, else the defaults, longer with a second stage. */
+function deadlinesOf(timeouts: Host["rerankTimeouts"], cascade: boolean): { callMs: number; totalMs: number } {
+  return {
+    callMs: timeouts?.callMs ?? (cascade ? RERANK_CASCADE_CALL_TIMEOUT_MS : RERANK_CALL_TIMEOUT_MS),
+    totalMs: timeouts?.totalMs ?? (cascade ? RERANK_CASCADE_TOTAL_TIMEOUT_MS : RERANK_TOTAL_TIMEOUT_MS),
   };
 }
 
@@ -356,7 +458,15 @@ type LibraryDocument = Omit<HitLocation, "context"> & {
 type RerankProbe =
   | { state: "off" }
   | { state: "not-configured" }
-  | { state: "ok"; ms: number; url: string; model: string; format?: "rerank" }
+  | {
+      state: "ok";
+      ms: number;
+      url: string;
+      model: string;
+      format?: "rerank";
+      /** The second stage, probed after the first, when one is configured. */
+      choice?: { ms: number; url: string; model: string };
+    }
   | { state: "failed"; reason: string; url: string; model: string };
 
 // ---------------------------------------------------------------------------
@@ -413,11 +523,14 @@ export function startLibrarySearch(
  * Host timeouts override the per-request and overall deadlines. No database access;
  * a widened search reads the pinned text blobs of its leading passages (widenHits).
  *
- * Skip requests when disabled, unconfigured, the threshold is not a number, or there are no open-tier candidates;
- * only then is the key read (keyOf), and a key that cannot be read falls back too.
- * Both formats receive the first RERANK_POOL open candidates. A gateway scores them in one noul batch and, in
- * passage mode, compares up to RERANK_FINALISTS passing passages in one optional choice question. A failed final
- * leaves the batch scores intact. A rerank server receives one request and falls back on any failure.
+ * Skip requests when disabled, unconfigured, the cascade settings are refused (cascadeOf), the threshold is not a
+ * number, or there are no eligible candidates (open-tier, and personal-tier too when AGENT_WHISKER_RERANK_LOCAL is on);
+ * only then is the key read (keyOf, and choiceKeyOf for a second stage), and a key that cannot be read falls back too
+ * (a second stage's is skipped instead). Both formats receive the first RERANK_POOL eligible candidates. A gateway
+ * scores them in one noul batch (or one request each with #parallel) and, in passage mode, compares up to
+ * RERANK_FINALISTS passing passages in one optional choice question, on the second stage when one is configured. A
+ * failed final leaves the first stage's scores intact. A rerank server receives one request and falls back on any
+ * failure; a second stage then may name its winner.
  *
  * Reorder scored candidates only within their former slots so unscored private notes, and open candidates not sent,
  * stay in place. Filter scores under the threshold (thresholdOf; none for a rerank server unless set) and apply the
@@ -451,30 +564,47 @@ export async function finishLibrarySearch(
   if (!pending.wanted) return unranked("switched off");
   const gateway = gatewayOf(host.env);
   if (gateway === null) return unranked("not configured");
+  const cascade = cascadeOf(host.env, gateway);
+  if ("problem" in cascade) return unranked(cascade.problem);
   const threshold = thresholdOf(host.env, gateway.format);
   if (threshold === undefined) return unranked(BAD_THRESHOLD);
   if (found.hits.length === 0) return unranked("no candidates");
-  const open: number[] = [];
+  // Sensitive passages never leave; personal ones only to loopback addresses the owner opted in to (cascadeOf).
+  const eligible: number[] = [];
   found.hits.forEach((hit, position) => {
-    if (hit.tier === "open") open.push(position);
+    if (hit.tier === "open" || (cascade.local && hit.tier === "personal")) eligible.push(position);
   });
-  if (open.length === 0) return unranked("no open candidates");
+  if (eligible.length === 0) return unranked(cascade.local ? "no open or personal candidates" : "no open candidates");
   const key = keyOf(host, gateway.url);
   if (key === null) return unranked(KEY_UNREADABLE);
+  // A second stage whose key cannot be read is skipped, as a failed one is: the first stage's scores stand.
+  const choiceKey = cascade.choice === null ? null : choiceKeyOf(host, gateway.url, cascade.choice.url);
+  const finalGateway = cascade.choice === null || choiceKey === null ? null : { ...cascade.choice, key: choiceKey };
+  const deadlines = deadlinesOf(host.rerankTimeouts, cascade.choice !== null);
 
-  const sent = open.slice(0, RERANK_POOL);
+  const sent = eligible.slice(0, RERANK_POOL);
   const passages = sent.map((position) => passageOf(found.hits[position]));
   const started = host.now();
   const judged =
     gateway.format === "rerank"
-      ? await rankPool(host.fetch, { ...gateway, key }, pending.query, passages, host.rerankTimeouts?.totalMs)
+      ? await rankPool(
+          host.fetch,
+          { ...gateway, key },
+          pending.query,
+          passages,
+          host.rerankTimeouts?.totalMs,
+          pending.group === "document" || cascade.choice === null
+            ? null
+            : { gateway: finalGateway, threshold, callMs: deadlines.callMs },
+        )
       : await judgeAll(
           host.fetch,
           { ...gateway, key },
           pending.query,
           passages,
           pending.group === "document" ? null : threshold,
-          host.rerankTimeouts,
+          deadlines,
+          cascade.choice === null ? undefined : finalGateway,
         );
   if ("reason" in judged) return unranked(judged.reason);
   const ms = host.now() - started;
@@ -698,9 +828,11 @@ function clipHit(hit: LibraryHit, bytes: number | undefined, queries: readonly s
 }
 
 /**
- * Probe the configured scoring model for doctor using a fixed synthetic passage.
- * Skip network I/O when disabled or unconfigured, and when the threshold is not a number or the key cannot be read
- * (failed). Return RerankProbe without rejecting. A gateway gets one request under the per-request Host override
+ * Probe the configured scoring model for doctor using a fixed synthetic passage, then the second stage, when one is
+ * configured, with one choice question over that passage; its ms, URL and model come back in choice, and its failure
+ * as failed with its own URL and model and a reason that starts "the choice stage: ".
+ * Skip network I/O when disabled or unconfigured, and when the cascade settings are refused, the threshold is not a
+ * number or the key cannot be read (failed). Return RerankProbe without rejecting. A gateway gets one request under the per-request Host override
  * (the overall timeout does not apply); a rerank server gets the passage as its one document under the overall
  * override or RERANK_POOL_TIMEOUT_MS, and its ok result carries format: "rerank".
  */
@@ -711,10 +843,14 @@ export async function probeRerank(
   const gateway = gatewayOf(host.env);
   if (gateway === null) return { state: "not-configured" };
   const shown = { url: displayUrl(gateway.url), model: gateway.model };
+  const cascade = cascadeOf(host.env, gateway);
+  if ("problem" in cascade) return { state: "failed", reason: cascade.problem, ...shown };
   if (thresholdOf(host.env, gateway.format) === undefined) return { state: "failed", reason: BAD_THRESHOLD, ...shown };
   const key = keyOf(host, gateway.url);
   if (key === null) return { state: "failed", reason: KEY_UNREADABLE, ...shown };
+  const { callMs } = deadlinesOf(host.rerankTimeouts, cascade.choice !== null);
   const started = host.now();
+  let first: { ms: number; format?: "rerank" };
   if (gateway.format === "rerank") {
     const timeoutMs = host.rerankTimeouts?.totalMs ?? RERANK_POOL_TIMEOUT_MS;
     const ranked = await withDeadline(
@@ -723,25 +859,58 @@ export async function probeRerank(
       timeoutMs,
     );
     if (!ranked.ok) return { state: "failed", reason: describeFailure(ranked, timeoutMs, "rerank"), ...shown };
-    return { state: "ok", ms: host.now() - started, ...shown, format: "rerank" };
+    first = { ms: host.now() - started, format: "rerank" };
+  } else {
+    const outcome = await withDeadline(
+      (signal) =>
+        gatewayAnswers(
+          host.fetch,
+          { ...gateway, key },
+          PROBE_PASSAGE,
+          { a: { type: "noul", instructions: JUDGE_QUESTION } },
+          signal,
+        ),
+      new AbortController().signal,
+      callMs,
+    );
+    if (!outcome.ok) return { state: "failed", reason: describeFailure(outcome, callMs), ...shown };
+    if (probability(field(outcome.answers.a, "noul")) === null) {
+      return { state: "failed", reason: describeFailure({ ok: false, kind: "malformed" }), ...shown };
+    }
+    first = { ms: host.now() - started };
   }
-  const outcome = await withDeadline(
+  const choice = cascade.choice;
+  if (choice === null) return { state: "ok", ...first, ...shown };
+  const second = { url: displayUrl(choice.url), model: choice.model };
+  const failed = (reason: string): RerankProbe => ({
+    state: "failed",
+    reason: `the choice stage: ${reason}`,
+    ...second,
+  });
+  const choiceKey = choiceKeyOf(host, gateway.url, choice.url);
+  if (choiceKey === null) return failed(KEY_UNREADABLE);
+  const begun = host.now();
+  const final = await withDeadline(
     (signal) =>
       gatewayAnswers(
         host.fetch,
-        { ...gateway, key },
-        PROBE_PASSAGE,
-        { a: { type: "noul", instructions: JUDGE_QUESTION } },
+        { ...choice, key: choiceKey },
+        {
+          query: PROBE_PASSAGE.query,
+          passages: {
+            p0: { document: PROBE_PASSAGE.document, section: PROBE_PASSAGE.section, passage: PROBE_PASSAGE.passage },
+          },
+        },
+        choiceQuestion(["p0"]),
         signal,
       ),
     new AbortController().signal,
-    host.rerankTimeouts?.callMs ?? RERANK_CALL_TIMEOUT_MS,
+    callMs,
   );
-  if (!outcome.ok) return { state: "failed", reason: describeFailure(outcome, host.rerankTimeouts?.callMs), ...shown };
-  if (probability(field(outcome.answers.a, "noul")) === null) {
-    return { state: "failed", reason: describeFailure({ ok: false, kind: "malformed" }), ...shown };
-  }
-  return { state: "ok", ms: host.now() - started, ...shown };
+  if (!final.ok) return failed(describeFailure(final, callMs));
+  if (parseChoice(final.answers.best, ["p0"]) === null)
+    return failed(describeFailure({ ok: false, kind: "malformed" }));
+  return { state: "ok", ...first, ...shown, choice: { ms: host.now() - begun, ...second } };
 }
 
 /** Synthetic probe text, independent of user documents. */
@@ -791,12 +960,25 @@ function choiceQuestion(keys: readonly string[]) {
   };
 }
 
+/** One candidate of the pool: its key in state.passages (p<index>), its index in the pool, and its passage. */
+type Candidate = { key: string; index: number; passage: Passage };
+
+/** One gateway exchange over some candidates with the given questions, under the shared stop signal. */
+type Ask = (
+  items: readonly Candidate[],
+  questions: object,
+) => Promise<{ ok: true; answers: Record<string, unknown>; inputTokens: number } | Failure>;
+
 /**
- * Score the batch once, then compare the strongest passing passages under the same overall deadline. A positive
- * verdict blends scores above both the threshold and the next non-finalist. The winner receives the highest score
- * and wins exact ties (even at threshold 1). A dominant none discounts only passages the choice actually saw.
- * When a gateway rejects a multi-question noul batch with HTTP 400/413/500 (such as local llama-server overflowing
- * unshared per-question prompts), fall back to single-question choice slices before giving up.
+ * Score the pool, then compare the strongest passing passages under the same overall deadline. The pool is scored in
+ * one noul batch, or with #parallel in one single-question noul request per passage (PROBE_PASSAGE's shape, at most
+ * RERANK_PARALLEL in flight), or with #choice in choice slices (judgeByChoice). The final runs on finalGateway when a
+ * second stage is configured (null: configured but its key cannot be read, so no final), else on the first stage.
+ * A positive verdict blends scores above both the threshold and the next non-finalist. The winner receives the highest
+ * score and wins exact ties (even at threshold 1). A dominant none discounts only passages the choice actually saw. A
+ * failed final keeps the first stage's scores. When a gateway rejects a multi-question noul batch with HTTP
+ * 400/413/500 (such as local llama-server overflowing unshared per-question prompts), fall back to single-question
+ * choice slices before giving up.
  */
 async function judgeAll(
   fetchFn: HostFetch,
@@ -804,72 +986,133 @@ async function judgeAll(
   query: string,
   passages: readonly Passage[],
   threshold: number | null,
-  timeouts?: Host["rerankTimeouts"],
+  deadlines: { callMs: number; totalMs: number },
+  finalGateway?: Gateway | null,
 ): Promise<ScoringResult | { reason: string }> {
   const stop = new AbortController();
-  const callMs = timeouts?.callMs ?? RERANK_CALL_TIMEOUT_MS;
-  const totalTimeoutMs = timeouts?.totalMs ?? RERANK_TOTAL_TIMEOUT_MS;
-  const candidates = passages.map((passage, index) => ({ key: `p${index}`, index, passage }));
-  const ask = (items: typeof candidates, questions: object) => {
-    const state = { query, passages: Object.fromEntries(items.map(({ key, passage }) => [key, passage])) };
-    return withDeadline((signal) => gatewayAnswers(fetchFn, gateway, state, questions, signal), stop.signal, callMs);
-  };
+  const { callMs, totalMs: totalTimeoutMs } = deadlines;
+  const candidates: Candidate[] = passages.map((passage, index) => ({ key: `p${index}`, index, passage }));
+  const askOn =
+    (target: Gateway): Ask =>
+    (items, questions) => {
+      const state = { query, passages: Object.fromEntries(items.map(({ key, passage }) => [key, passage])) };
+      return withDeadline((signal) => gatewayAnswers(fetchFn, target, state, questions, signal), stop.signal, callMs);
+    };
+  const ask = askOn(gateway);
+  const askFinal = finalGateway === undefined ? ask : finalGateway === null ? null : askOn(finalGateway);
+  const timedOut = () => `timed out after ${totalTimeoutMs} ms`;
   const timer = setTimeout(() => stop.abort(), totalTimeoutMs);
   try {
     if (gateway.choice && candidates.length > 0) {
       const tournament = await judgeByChoice(ask, candidates, threshold);
-      if ("scores" in tournament) return tournament;
-      return {
-        reason: stop.signal.aborted ? `timed out after ${totalTimeoutMs} ms` : describeFailure(tournament, callMs),
-      };
-    }
-    const batch = await ask(
-      candidates,
-      Object.fromEntries(
-        candidates.map(({ key }) => [
-          key,
-          {
-            type: "noul",
-            instructions: `Passage ${key} in state.passages contains the information needed to answer state.query`,
-          },
-        ]),
-      ),
-    );
-    if (!batch.ok) {
-      if (
-        !stop.signal.aborted &&
-        batch.kind === "status" &&
-        (batch.status === 400 || batch.status === 413 || batch.status === 500) &&
-        candidates.length > 1
-      ) {
-        const tournament = await judgeByChoice(ask, candidates, threshold);
-        if ("scores" in tournament) return tournament;
+      if (!("scores" in tournament)) {
+        return { reason: stop.signal.aborted ? timedOut() : describeFailure(tournament, callMs) };
       }
-      return { reason: stop.signal.aborted ? `timed out after ${totalTimeoutMs} ms` : describeFailure(batch, callMs) };
+      // The tournament ran its own final on the first stage; a second stage still has the last word.
+      if (finalGateway === undefined || askFinal === null || threshold === null) return tournament;
+      return await runFinal(askFinal, candidates, tournament, threshold, true);
     }
-    const scores = candidates.map(({ key }) => probability(field(batch.answers[key], "noul")));
+    let scores: (number | null)[];
+    let inputTokens = 0;
+    if (gateway.parallel) {
+      const outcomes = await mapLimited(candidates, RERANK_PARALLEL, ({ passage }) =>
+        withDeadline(
+          (signal) =>
+            gatewayAnswers(
+              fetchFn,
+              gateway,
+              { query, ...passage },
+              { a: { type: "noul", instructions: JUDGE_QUESTION } },
+              signal,
+            ),
+          stop.signal,
+          callMs,
+        ),
+      );
+      scores = outcomes.map((outcome) => (outcome.ok ? probability(field(outcome.answers.a, "noul")) : null));
+      for (const outcome of outcomes) if (outcome.ok) inputTokens += outcome.inputTokens;
+      const failure = outcomes.find((outcome) => !outcome.ok);
+      if (scores.every((score) => score === null)) {
+        if (stop.signal.aborted) return { reason: timedOut() };
+        return { reason: describeFailure(failure ?? { ok: false, kind: "malformed" }, callMs) };
+      }
+    } else {
+      const batch = await ask(
+        candidates,
+        Object.fromEntries(
+          candidates.map(({ key }) => [
+            key,
+            {
+              type: "noul",
+              instructions: `Passage ${key} in state.passages contains the information needed to answer state.query`,
+            },
+          ]),
+        ),
+      );
+      if (!batch.ok) {
+        if (
+          !stop.signal.aborted &&
+          batch.kind === "status" &&
+          (batch.status === 400 || batch.status === 413 || batch.status === 500) &&
+          candidates.length > 1
+        ) {
+          const tournament = await judgeByChoice(ask, candidates, threshold);
+          if ("scores" in tournament) {
+            if (finalGateway === undefined || askFinal === null || threshold === null) return tournament;
+            return await runFinal(askFinal, candidates, tournament, threshold, true);
+          }
+        }
+        return { reason: stop.signal.aborted ? timedOut() : describeFailure(batch, callMs) };
+      }
+      scores = candidates.map(({ key }) => probability(field(batch.answers[key], "noul")));
+      inputTokens = batch.inputTokens;
+    }
     const failed = scores.filter((score) => score === null).length;
     if (failed === scores.length) return { reason: describeFailure({ ok: false, kind: "malformed" }) };
     if (failed * RERANK_FAILED_FRACTION > scores.length) {
+      if (stop.signal.aborted) return { reason: timedOut() };
       return { reason: `more than a fifth of the judge calls failed (${failed} of ${scores.length})` };
     }
-    const result: ScoringResult = { scores, failed, inputTokens: batch.inputTokens };
-    if (threshold === null) return result;
-    const passing = candidates
-      .flatMap((candidate) => {
-        const score = scores[candidate.index];
-        return score != null && score >= threshold ? [{ ...candidate, score }] : [];
-      })
-      .sort((left, right) => right.score - left.score);
-    if (passing.length < 2) return result;
-    const finalists = passing.slice(0, RERANK_FINALISTS);
-    const keys = finalists.map(({ key }) => key);
-    const final = await ask(finalists, choiceQuestion(keys));
-    if (!final.ok) return result;
-    const verdict = parseChoice(final.answers.best, keys);
-    if (!verdict) return result;
-    result.inputTokens += final.inputTokens;
-    const { choice, probabilities } = verdict;
+    const result: ScoringResult = { scores, failed, inputTokens };
+    if (threshold === null || askFinal === null) return result;
+    return await runFinal(askFinal, candidates, result, threshold, true);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * The choice final over the strongest passing candidates (at most RERANK_FINALISTS, at least two, a null threshold
+ * passing every score), asked through ask. blend (judge scores, from 0 to 1): a positive verdict blends each
+ * finalist's score with its choice probability above both the threshold and the next non-finalist, a dominant none
+ * (at least 0.8) discounts the finalists, and the winner gets the highest score. Without blend (a rerank server's
+ * scores, on a scale of its own) the winner only gets the highest score, and none changes nothing. A failed or
+ * unreadable final returns result unchanged; otherwise result is updated in place and returned.
+ */
+async function runFinal(
+  ask: Ask,
+  candidates: readonly Candidate[],
+  result: ScoringResult,
+  threshold: number | null,
+  blend: boolean,
+): Promise<ScoringResult> {
+  const { scores } = result;
+  const passing = candidates
+    .flatMap((candidate) => {
+      const score = scores[candidate.index];
+      return score != null && (threshold === null || score >= threshold) ? [{ ...candidate, score }] : [];
+    })
+    .sort((left, right) => right.score - left.score);
+  if (passing.length < 2) return result;
+  const finalists = passing.slice(0, RERANK_FINALISTS);
+  const keys = finalists.map(({ key }) => key);
+  const final = await ask(finalists, choiceQuestion(keys));
+  if (!final.ok) return result;
+  const verdict = parseChoice(final.answers.best, keys);
+  if (!verdict) return result;
+  result.inputTokens += final.inputTokens;
+  const { choice, probabilities } = verdict;
+  if (blend && threshold !== null) {
     const none = probabilities.get("none") ?? 0;
     const floor = Math.max(0, threshold, passing[RERANK_FINALISTS]?.score ?? 0);
     for (const { index, key, score } of finalists) {
@@ -877,13 +1120,28 @@ async function judgeAll(
         choice === "none" && none >= 0.8
           ? score * (1 - none)
           : floor + ((1 - floor) * (score + (probabilities.get(key) ?? 0))) / 2;
-      if (key === choice) result.winner = index;
     }
-    if (result.winner !== undefined) scores[result.winner] = Math.max(...scores.map((score) => score ?? 0));
-    return result;
-  } finally {
-    clearTimeout(timer);
   }
+  const winner = finalists.find(({ key }) => key === choice);
+  if (winner !== undefined) {
+    result.winner = winner.index;
+    scores[winner.index] = Math.max(...scores.map((score) => score ?? Number.NEGATIVE_INFINITY));
+  }
+  return result;
+}
+
+/** fn over items with at most limit calls pending at once, results in item order. Rejections propagate. */
+async function mapLimited<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = [];
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < items.length) {
+      const at = next++;
+      results[at] = await fn(items[at] as T);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
 }
 
 /**
@@ -892,11 +1150,8 @@ async function judgeAll(
  * slice fails or does not answer a valid choice.
  */
 async function judgeByChoice(
-  ask: (
-    items: { key: string; index: number; passage: Passage }[],
-    questions: object,
-  ) => Promise<{ ok: true; answers: Record<string, unknown>; inputTokens: number } | Failure>,
-  candidates: { key: string; index: number; passage: Passage }[],
+  ask: Ask,
+  candidates: Candidate[],
   threshold: number | null,
 ): Promise<ScoringResult | Failure> {
   const slices: (typeof candidates)[] = [];
@@ -987,7 +1242,10 @@ function parseChoice(best: unknown, keys: string[]): { choice: string; probabili
 /**
  * Score the pool in one rerank-server request within timeoutMs (default RERANK_POOL_TIMEOUT_MS), returning a score
  * per passage in passage order and the server's token count, or the fallback reason: `timed out after <ms> ms`, or
- * the failure's description. All or nothing, so failed is always 0. Requires at least one passage.
+ * the failure's description. All or nothing, so failed is always 0. Requires at least one passage. With final (a
+ * second stage in passage mode), its gateway then runs the choice final over the passing scores (runFinal without
+ * blending: the server's scale is its own) within final.callMs; a null gateway (its key cannot be read) or a failed
+ * final keeps the server's scores.
  */
 async function rankPool(
   fetchFn: HostFetch,
@@ -995,17 +1253,29 @@ async function rankPool(
   query: string,
   passages: readonly Passage[],
   timeoutMs = RERANK_POOL_TIMEOUT_MS,
+  final: { gateway: Gateway | null; threshold: number | null; callMs: number } | null = null,
 ): Promise<ScoringResult | { reason: string }> {
   const outcome = await withDeadline(
     (signal) => exchangePool(fetchFn, gateway, query, passages, signal),
     new AbortController().signal,
     timeoutMs,
   );
-  if (outcome.ok) return { scores: outcome.scores, failed: 0, inputTokens: outcome.inputTokens };
-  return {
-    reason:
-      outcome.kind === "timeout" ? `timed out after ${timeoutMs} ms` : describeFailure(outcome, timeoutMs, "rerank"),
+  if (!outcome.ok) {
+    return {
+      reason:
+        outcome.kind === "timeout" ? `timed out after ${timeoutMs} ms` : describeFailure(outcome, timeoutMs, "rerank"),
+    };
+  }
+  const result: ScoringResult = { scores: outcome.scores, failed: 0, inputTokens: outcome.inputTokens };
+  const target = final?.gateway;
+  if (final === null || target === null || target === undefined) return result;
+  const stop = new AbortController().signal;
+  const ask: Ask = (items, questions) => {
+    const state = { query, passages: Object.fromEntries(items.map(({ key, passage }) => [key, passage])) };
+    return withDeadline((signal) => gatewayAnswers(fetchFn, target, state, questions, signal), stop, final.callMs);
   };
+  const candidates = passages.map((passage, index) => ({ key: `p${index}`, index, passage }));
+  return runFinal(ask, candidates, result, final.threshold, false);
 }
 
 /**
