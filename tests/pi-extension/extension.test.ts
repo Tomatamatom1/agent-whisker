@@ -1352,8 +1352,9 @@ test("the package manifests: pi finds the extension and the skill in its package
   const packages = join(REPO, "packages");
   const pkgRoot = join(packages, "pi-extension");
   const pkg = JSON.parse(readFileSync(join(pkgRoot, "package.json"), "utf8"));
+  const root = JSON.parse(readFileSync(join(REPO, "package.json"), "utf8"));
   assert.equal(pkg.private, undefined, "the package can be published");
-  assert.equal(pkg.version, "0.2.0");
+  assert.equal(pkg.version, root.version);
   assert.equal(pkg.license, "MIT");
   assert.deepEqual(pkg.keywords, ["pi-package"]);
   assert.deepEqual(pkg.pi, { extensions: ["./src/extension.ts"], skills: ["./skills"] });
@@ -1368,7 +1369,6 @@ test("the package manifests: pi finds the extension and the skill in its package
       `packages/pi-extension/${copy} is a copy of ${source}: copy it again (cp ${source} packages/pi-extension/${copy})`,
     );
   }
-  const root = JSON.parse(readFileSync(join(REPO, "package.json"), "utf8"));
   assert.deepEqual(root.pi, {
     extensions: ["./packages/pi-extension/src/extension.ts"],
     skills: ["./packages/pi-extension/skills"],
@@ -1387,7 +1387,7 @@ test("the package manifests: pi finds the extension and the skill in its package
     top: {
       id: "agent-whisker",
       name: "agent-whisker",
-      version: "0.2.0",
+      version: root.version,
       min_herdr_version: "0.9.0",
       platforms: ["macos", "linux"],
     },

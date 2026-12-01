@@ -4,7 +4,7 @@
 
 ## Commands
 
-Requires Node `24.22.1+` (`<25`) or `26.13.0+` (`<27`) and `pnpm`. Source runs directly through Node without a build step: use erasable TypeScript syntax only and keep `.ts` extensions on relative imports.
+Requires Node `24.22.1+` (`<25`) or `26.13.0+` (`<27`) and `pnpm`; the test suite also needs Git Bash on Windows and Python 3 (standard library only). Source runs directly through Node without a build step: use erasable TypeScript syntax only and keep `.ts` extensions on relative imports.
 
 ```sh
 pnpm install                        # workspace links and dev tooling (typescript, biome)
@@ -14,6 +14,12 @@ node --test tests/core/search.test.ts   # run targeted test file(s) while iterat
 node scripts/code-map.ts --check    # verify docs/code-map.md anchors
 pnpm run check                      # full gate: typecheck + lint + full test suite
 ```
+
+## Release
+
+1. From a clean checkout with current origin refs and tags, run `pnpm release status`, then `pnpm release bump <version>` (optional `--plugins <version>`). The three host manifests share a separate version; a change to their shipped files since the last reachable release tag defaults to a host patch bump.
+2. Review the bilingual release lines and manifest diff, commit as `Tomatamatom1 <Tomatamatom1@users.noreply.github.com>` without co-author trailers, then run `pnpm release preflight`. It checks outgoing commits, the suite, code map and the offline installation of `dist/release/*.tgz`; a running Docker daemon also enables the optional Linux smoke command.
+3. Stop for explicit authorization before pushing a commit or creating/pushing any tag. On an authorized release tag the full Ubuntu (pinned and Node 24), macOS and Windows CI must pass before the `npm` approval. Only after publication are GitHub notes created; backports and prereleases do not take GitHub Latest.
 
 ## Package boundaries
 

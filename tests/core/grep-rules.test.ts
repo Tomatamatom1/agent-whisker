@@ -37,19 +37,18 @@ const sliceOf = (text: string, m: { start: number; end: number }): string =>
   Buffer.from(text).subarray(m.start, m.end).toString();
 
 /**
- * Runs one call of store.grep or store.grepSessions in a child process on the store at home and returns its JSON
- * answer. A call that does not return within the deadline fails the test (the child is killed); no child outlives it.
+ * Runs a batch on one store under a kill deadline. A stuck matcher cannot hang the test runner.
  */
-function inChild<T>(home: string, method: "grep" | "grepSessions", query: Record<string, unknown>): T {
+function inChild<T>(home: string, method: "grep" | "grepSessions", queries: Record<string, unknown>[]): T[] {
   const script = `
 import { openStore } from ${JSON.stringify(CORE)};
-const [home, method, query] = JSON.parse(process.argv[1]);
+const [home, method, queries] = JSON.parse(process.argv[1]);
 const store = openStore({ home, yieldCheck: false });
-try { process.stdout.write(JSON.stringify(store[method](query))); } finally { store.close(); }
+try { process.stdout.write(JSON.stringify(queries.map(query => store[method](query)))); } finally { store.close(); }
 `;
   const child = spawnSync(
     process.execPath,
-    ["--input-type=module", "-e", script, JSON.stringify([home, method, query])],
+    ["--input-type=module", "-e", script, JSON.stringify([home, method, queries])],
     {
       env: { ...process.env, AGENT_WHISKER_RERANK: "off" },
       encoding: "utf8",
@@ -57,13 +56,9 @@ try { process.stdout.write(JSON.stringify(store[method](query))); } finally { st
       killSignal: "SIGKILL",
     },
   );
-  assert.equal(
-    child.error,
-    undefined,
-    `${method} ${JSON.stringify(query.pattern)} did not return in time: ${child.error}`,
-  );
+  assert.equal(child.error, undefined, `${method} ${JSON.stringify(queries)}: ${child.error}`);
   assert.equal(child.status, 0, child.stderr);
-  return JSON.parse(child.stdout) as T;
+  return JSON.parse(child.stdout) as T[];
 }
 
 const USER_QUERY = { scopes: ["user"], maxTier: "open" };
@@ -105,36 +100,29 @@ function sessionsWith(t: TestContext, texts: readonly string[]): { home: string;
 
 // 1. no pattern makes the search stand still ------------------------------------------------------------------------------
 
-const EMOJI_TEXT = "😀 hello 😀 world\n😀 start of a line\nplain line\n";
-
-for (const pattern of ["x*", "(foo)?", "^", "\\b", "(?:)"]) {
-  test(`empty matches: ${JSON.stringify(pattern)} on text with an emoji returns and finds nothing (documents)`, (t) => {
-    const { dir, home, store } = setupSearch(t);
-    ingestScoped(store, dir, "emoji", EMOJI_TEXT);
-    const result = inChild<GrepResult>(home, "grep", { ...USER_QUERY, pattern, ignoreCase: false });
-    if (pattern === "\\b") return; // \b is a zero-width assertion that finds words as empty matches: only termination counts
-    assert.equal(result.lines, 0, JSON.stringify(result));
-    assert.deepEqual(result.documents, []);
-  });
-}
-
-for (const pattern of ["x*", "(foo)?", "^"]) {
-  test(`empty matches: ${JSON.stringify(pattern)} on session text with an emoji returns and finds nothing`, (t) => {
-    const { home } = sessionsWith(t, ["😀 hello 😀 world\n😀 start of a line", "plain reply 😀"]);
-    const answer = inChild<{ entries: number; sessions: unknown[] }>(home, "grepSessions", { pattern });
-    assert.equal(answer.entries, 0, JSON.stringify(answer));
-    assert.deepEqual(answer.sessions, []);
-  });
-}
-
-test("empty matches: an alternative that can match nothing still finds the real match after an emoji", (t) => {
+test("empty document matches terminate and a real match after an emoji has the right byte range", (t) => {
   const { dir, home, store } = setupSearch(t);
-  const text = "😀 😀 needle here\n";
+  const text = "😀 hello 😀 world\n😀 needle here\nplain line\n";
   ingestScoped(store, dir, "emoji", text);
-  const result = inChild<GrepResult>(home, "grep", { ...USER_QUERY, pattern: "needle|x*" });
-  assert.equal(result.lines, 1);
-  const m = result.documents[0]?.matches[0] as GrepMatch;
-  assert.equal(sliceOf(text, m), "needle");
+  const patterns = ["x*", "(foo)?", "^", "\\b", "(?:)", "needle|x*"];
+  const results = inChild<GrepResult>(
+    home,
+    "grep",
+    patterns.map((pattern) => ({ ...USER_QUERY, pattern })),
+  );
+  for (const [index, result] of results.entries()) {
+    if (patterns[index] === "needle|x*") assert.equal(sliceOf(text, only(result)), "needle");
+    else assert.deepEqual(result.documents, [], `pattern ${patterns[index]}`);
+  }
+});
+
+test("empty session matches terminate across emoji and lines", (t) => {
+  const { home } = sessionsWith(t, ["😀 hello 😀 world\n😀 start of a line", "plain reply 😀"]);
+  const queries = ["x*", "(foo)?", "^"].map((pattern) => ({ pattern }));
+  for (const answer of inChild<{ entries: number; sessions: unknown[] }>(home, "grepSessions", queries)) {
+    assert.equal(answer.entries, 0);
+    assert.deepEqual(answer.sessions, []);
+  }
 });
 
 // 2. ^ after a page break -------------------------------------------------------------------------------------------------

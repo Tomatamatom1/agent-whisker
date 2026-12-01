@@ -107,6 +107,7 @@ function env(h: string, session: string | null, extra: NodeJS.ProcessEnv = {}): 
   // The variables the other programs set in their shells, which a test run inside one of them would inherit.
   for (const k of [...PROGRAM_SESSION_VARS, ...DSH_PLUGIN_VARS, "ANTIGRAVITY_SOURCE_METADATA"]) delete e[k];
   for (const k of Object.keys(e)) if (k.startsWith("GIT_")) delete e[k];
+  e.GIT_CEILING_DIRECTORIES = dirname(realpathSync(h));
   if (session) e.AGENT_WHISKER_TASK_SESSION = session;
   return { ...e, ...extra };
 }

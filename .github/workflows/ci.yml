@@ -1,6 +1,11 @@
 name: CI
 
 on:
+  workflow_call:
+    inputs:
+      full:
+        type: boolean
+        default: true
   pull_request:
     # ready_for_review starts the run a draft was skipping (see the job's condition).
     types: [opened, synchronize, reopened, ready_for_review]
@@ -13,18 +18,18 @@ permissions:
 # A newer push to a pull request cancels the run of its older head: only the newest head is merged. Runs on main are
 # never cancelled, so every merge commit has its own result.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:
     # A draft pull request is work in progress (often a specification awaiting a decision): it runs when marked ready.
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: inputs.full || github.event_name != 'pull_request' || !github.event.pull_request.draft
     # GitHub's Ubuntu runner, except in a private repository for its own branches, where the repository variable
     # CI_RUNS_ON, when set, names the runner as JSON, for example ["self-hosted","macOS","ARM64"]. A public repository,
     # and a pull request from a fork anywhere, always get ubuntu-latest, so a fork's code never reaches a runner of
     # the maintainers' own, whatever the variables say.
-    runs-on: ${{ github.event.repository.private && !github.event.pull_request.head.repo.fork && fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') || 'ubuntu-latest' }}
+    runs-on: ${{ !inputs.full && github.event.repository.private && !github.event.pull_request.head.repo.fork && fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') || 'ubuntu-latest' }}
     timeout-minutes: 15
     name: check (node ${{ matrix.node }})
     strategy:
@@ -33,7 +38,7 @@ jobs:
       # on pushes to main only: a private repository's runner may run one job at a time, and a second job on every
       # pull request would double each one's wait; a break on 24 shows on the run of the merge that brought it.
       matrix:
-        node: ${{ fromJSON(github.event_name == 'push' && '["pinned", "24"]' || '["pinned"]') }}
+        node: ${{ fromJSON((inputs.full || github.event_name == 'push') && '["pinned", "24"]' || '["pinned"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,7 +65,7 @@ jobs:
     # Windows: the whole suite on Node's pinned version. Only in a public repository, whose hosted minutes are free
     # (a private one would pay for them, and its own runner is not a Windows machine); a test that cannot apply on
     # Windows is skipped there with its reason. Always GitHub's hosted runner, never CI_RUNS_ON.
-    if: ${{ !github.event.repository.private && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    if: inputs.full || (!github.event.repository.private && (github.event_name != 'pull_request' || !github.event.pull_request.draft))
     runs-on: windows-latest
     timeout-minutes: 25
     # Git for Windows' bash, as the suite expects on Windows; the default there is PowerShell.
@@ -83,7 +88,7 @@ jobs:
           AGENT_WHISKER_RERANK: "off"
 
   check-macos:
-    if: ${{ !github.event.repository.private && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    if: inputs.full || (!github.event.repository.private && (github.event_name != 'pull_request' || !github.event.pull_request.draft))
     runs-on: macos-latest
     timeout-minutes: 25
     steps:

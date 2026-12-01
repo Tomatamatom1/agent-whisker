@@ -84,6 +84,11 @@ test("pack refuses checkout children, including two-dot names and symlinked pare
   for (const dest of [checkout, join(checkout, "..hidden"), join(alias, "not-created")])
     assert.throws(() => packDestination(checkout, dest), /inside the checkout/);
   assert.equal(packDestination(checkout, join(tmp, "out")), join(tmp, "out"));
+  const release = join(checkout, "dist", "release");
+  assert.equal(packDestination(checkout, release), release);
+  mkdirSync(join(checkout, "dist"));
+  symlinkSync(checkout, release, "junction");
+  assert.throws(() => packDestination(checkout, release), /inside the checkout/);
 });
 
 test("offline npm install loads all converted modules and runs CLI and MCP with both runtime packages", {

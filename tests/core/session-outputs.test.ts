@@ -595,7 +595,7 @@ function thirtyRecord(t: TestContext): unknown {
 }
 
 /** Roots from environment and home for every form a variable can take. */
-function rootsRecord(): unknown {
+function rootsRecord(platform: "darwin" | "linux"): unknown {
   const home = "/home/someone";
   const forms: Record<string, Record<string, string>> = {
     unset: {},
@@ -616,7 +616,7 @@ function rootsRecord(): unknown {
     relative: { CLAUDE_CONFIG_DIR: "rel/claude", CODEX_HOME: "./codex", PI_CODING_AGENT_DIR: "../pi", DSH_HOME: "dsh" },
     unrelated: { HOME: "/elsewhere", CLAUDE_HOME: "/x", PI_HOME: "/y" },
   };
-  return Object.fromEntries(Object.entries(forms).map(([form, env]) => [form, sessionRoots(env, home)]));
+  return Object.fromEntries(Object.entries(forms).map(([form, env]) => [form, sessionRoots(env, home, platform)]));
 }
 
 /** Every directory missing: nothing is collected and each agent is reported missing. */
@@ -652,21 +652,15 @@ function stored(record: Record<string, unknown>): unknown {
 
 test("every session fixture is retained, indexed, searched and read as recorded, and every refusal is as recorded", async (t) => {
   const pins = JSON.parse(readFileSync(PINS, "utf8")) as Record<string, unknown>;
-  // The roots are recorded for POSIX homes and values, which sessionRoots joins with this platform's rules.
-  const posixRoots =
-    process.platform === "win32" &&
-    "the recorded roots are of POSIX homes and values, which sessionRoots joins with backslashes on Windows; the next test gives the Windows roots";
   const actual = {
     fixtures: fixtureRecord(t),
     sessionsThirty: thirtyRecord(t),
-    roots: posixRoots ? pins.roots : rootsRecord(),
+    roots: rootsRecord("linux"),
     missing: missingRecord(t),
   };
   // What a sync writes on its own, so that a change to read answers is told apart from a change to what is stored.
   await t.test("a sync writes the recorded rows", () => assert.deepEqual(stored(actual), stored(pins)));
-  await t.test("the roots of every form a variable can take", { skip: posixRoots }, () =>
-    assert.deepEqual(actual.roots, pins.roots),
-  );
+  assert.deepEqual(rootsRecord("darwin"), pins.roots);
   // One comparison of the whole record: a fixture added without a recorded expectation fails it too.
   assert.deepEqual(actual, pins);
 });
@@ -677,21 +671,25 @@ test("every session fixture is retained, indexed, searched and read as recorded,
 // empty, else dirs::home_dir(), the profile folder), pi in PI_CODING_AGENT_DIR\sessions or os.homedir()'s
 // .pi\agent\sessions, PI_CODING_AGENT_DIR expanding ~/ (packages/coding-agent/src/config.ts). The home directory
 // here is what os.homedir() gives on Windows, the profile folder in USERPROFILE.
-test("on Windows the sessions of Claude Code, Codex and pi are where each program keeps them", {
-  skip: process.platform !== "win32" && "these are Windows homes and values, which only Windows' path rules join",
-}, () => {
+test("Windows session roots accept drive, UNC and relocated homes on any runner", () => {
   const home = "C:\\Users\\someone";
   const three = (roots: SessionRoots) => ({ claude: roots.claude, codex: roots.codex, pi: roots.pi });
-  assert.deepEqual(three(sessionRoots({}, home)), {
+  assert.deepEqual(three(sessionRoots({}, home, "win32")), {
     claude: "C:\\Users\\someone\\.claude\\projects",
     codex: "C:\\Users\\someone\\.codex\\sessions",
     pi: "C:\\Users\\someone\\.pi\\agent\\sessions",
   });
   const moved = { CLAUDE_CONFIG_DIR: "D:\\claude", CODEX_HOME: "D:\\codex", PI_CODING_AGENT_DIR: "D:\\pi" };
-  assert.deepEqual(three(sessionRoots(moved, home)), {
+  assert.deepEqual(three(sessionRoots(moved, home, "win32")), {
     claude: "D:\\claude\\projects",
     codex: "D:\\codex\\sessions",
     pi: "D:\\pi\\sessions",
   });
-  assert.equal(sessionRoots({ PI_CODING_AGENT_DIR: "~/pi" }, home).pi, "C:\\Users\\someone\\pi\\sessions");
+  assert.equal(sessionRoots({ PI_CODING_AGENT_DIR: "~/pi" }, home, "win32").pi, "C:\\Users\\someone\\pi\\sessions");
+  const share = String.raw`\\files\profiles\someone`;
+  assert.deepEqual(three(sessionRoots({ CODEX_HOME: String.raw`\\archive\codex` }, share, "win32")), {
+    claude: `${share}\\.claude\\projects`,
+    codex: String.raw`\\archive\codex\sessions`,
+    pi: `${share}\\.pi\\agent\\sessions`,
+  });
 });

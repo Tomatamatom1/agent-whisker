@@ -2,11 +2,10 @@
 // `check` installs a tarball into a made-up prefix and home and runs it there against the checkout.
 // Node refuses TypeScript under node_modules, so the CLI and the workspaces it depends on ship as JavaScript made by
 // Node's own type stripper, every other tracked file under packages/ as it is; names and the version come from the
-// manifests and constants, so a rename changes nothing here. Nothing here writes into the checkout or reads the
+// manifests and constants, so a rename changes nothing here. Only the ignored release directory is used in the checkout; nothing reads the
 // person's npm configuration, store or home, and nothing contacts a registry.
 //
-// usage: node scripts/package.ts pack <directory outside the checkout>   prints {tarball, size, unpackedSize, files}
-//        node scripts/package.ts check <tarball>                         prints what it checked
+// usage: node scripts/package.ts pack [directory] | check [tarball] (default: dist/release at the workspace version)
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import {
@@ -259,15 +258,19 @@ export function packDestination(checkout: string, out: string): string {
   const target = canonical(resolve(out)),
     diff = relative(realpathSync(checkout), target);
   assert.ok(
-    diff === ".." || diff.startsWith(`..${sep}`) || isAbsolute(diff),
+    diff === join("dist", "release") ||
+      diff.startsWith(`dist${sep}release${sep}`) ||
+      diff === ".." ||
+      diff.startsWith(`..${sep}`) ||
+      isAbsolute(diff),
     `refused: ${target} is inside the checkout`,
   );
   return target;
 }
 
 /**
- * Builds the package into a staging tree under os.tmpdir() and packs it into out (created when absent; not inside the
- * checkout). Refuses, before writing the tarball, a tree whose converted workspaces do not carry the root's version, a
+ * Builds the package into a staging tree under os.tmpdir() and packs it into out (created when absent).
+ * Refuses, before writing the tarball, a tree whose converted workspaces do not carry the root's version, a
  * source toJavaScript refuses, a JSON import of a file the package lacks, an entry without npm's first line, and a
  * tarball whose files are not the staged ones. Returns the tarball's path, sizes and file count, and the JSON files the
  * modules import.
@@ -413,6 +416,7 @@ async function mcpLines(
 function stubMachine(work: string, home: string): string {
   const dir = join(work, "stubs");
   mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "package.json"), '{"type":"commonjs"}');
   const absent = { code: 1, out: "", err: "" };
   const answers: Record<string, Record<string, { code: number; out: string; err: string }>> = {
     claude: {
@@ -674,12 +678,17 @@ export async function check(tarball: string): Promise<Record<string, unknown>> {
 
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === import.meta.filename) {
   const [command, argument] = process.argv.slice(2);
-  if ((command !== "pack" && command !== "check") || argument === undefined) {
-    process.stderr.write("usage: node scripts/package.ts pack <directory> | check <tarball>\n");
+  if ((command !== "pack" && command !== "check") || process.argv.length > 4) {
+    process.stderr.write("usage: node scripts/package.ts pack [directory] | check [tarball]\n");
     process.exitCode = 2;
   } else {
     try {
-      const result = command === "pack" ? pack(argument) : await check(argument);
+      const out = join(ROOT, "dist", "release");
+      const manifest = manifestAt(join(ROOT, "package.json"));
+      const result =
+        command === "pack"
+          ? pack(argument ?? out)
+          : await check(argument ?? join(out, `${manifest.name}-${manifest.version}.tgz`));
       process.stdout.write(`${JSON.stringify(result)}\n`);
     } catch (error) {
       process.stderr.write(`package ${command}: ${error instanceof Error ? error.message : String(error)}\n`);

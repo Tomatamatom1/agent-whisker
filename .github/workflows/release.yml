@@ -8,9 +8,15 @@ permissions:
   contents: read
 
 jobs:
-  publish:
+  ci:
     # Runs only in the public repository: a tag pushed in a private repository or in a fork starts nothing.
     if: github.repository == 'Tomatamatom1/agent-whisker' && !github.event.repository.private
+    uses: ./.github/workflows/ci.yml
+    with:
+      full: true
+
+  publish:
+    needs: [ci]
     # GitHub's hosted runner, always: trusted publishing and provenance need a cloud-hosted runner, and the
     # maintainers' runner (the variable CI_RUNS_ON) never sees a publish.
     runs-on: ubuntu-latest
@@ -30,7 +36,6 @@ jobs:
       # No cache in a release job.
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - run: pnpm install --frozen-lockfile
-      - run: pnpm run check
       - run: test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
       - run: node scripts/package.ts pack "$RUNNER_TEMP/release"
       - run: node scripts/package.ts check "$RUNNER_TEMP/release/agent-whisker-${GITHUB_REF_NAME#v}.tgz"
@@ -40,4 +45,33 @@ jobs:
           check-latest: true
       - run: node scripts/package.ts check "$RUNNER_TEMP/release/agent-whisker-${GITHUB_REF_NAME#v}.tgz"
       # The tarball checked is the tarball published; publishing a tarball repacks nothing.
-      - run: npm publish "$RUNNER_TEMP/release/agent-whisker-${GITHUB_REF_NAME#v}.tgz" --access public
+      - run: |
+          dist_tag=latest
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then dist_tag=next; fi
+          npm publish "$RUNNER_TEMP/release/agent-whisker-${GITHUB_REF_NAME#v}.tgz" --tag "$dist_tag" --access public
+
+  github-release:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: github-release-latest
+      queue: max
+    steps:
+      - name: Create release notes without promoting an older tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag=$GITHUB_REF_NAME
+          if [[ "$tag" == *-* ]]; then
+            gh release create "$tag" --verify-tag --generate-notes --prerelease --latest=false
+          else
+            published=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
+            highest=$(printf '%s\n' "$published" "$tag" | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/' | sort -V | tail -1)
+            latest=false
+            if [[ "$highest" == "$tag" ]]; then latest=true; fi
+            gh release create "$tag" --verify-tag --generate-notes --latest="$latest"
+          fi

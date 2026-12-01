@@ -488,7 +488,7 @@ test("claude gets only the variables a run needs from the caller, and a shell co
   const seen = dirAt(root, "seen");
   const names = "process.stdout.write(Object.keys(process.env).sort().join(String.fromCharCode(10)))";
   const program = fileAt(
-    join(root, "bin", "claude"),
+    join(root, "bin", "claude.cjs"),
     [
       `#!${process.execPath}`,
       'const { execFileSync } = require("node:child_process");',

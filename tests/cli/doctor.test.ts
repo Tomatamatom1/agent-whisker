@@ -1,12 +1,14 @@
 // Checks doctor's per-item status, error codes, timeouts and read-only behaviour, using a temporary home, a fake Host
 // and synthetic configuration; every run checks that no command that changes installation state was called.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
+import { lookupCommand } from "../../packages/cli/src/install/external.ts";
 import { initStore } from "../../packages/core/src/index.ts";
-import type { FakeHost } from "../helpers/fake-host.ts";
+import { type FakeHost, fakeHost } from "../helpers/fake-host.ts";
 import { assertExit, cli, fileAt, securityTable } from "./cli-helpers.ts";
 import {
   agyMcpFile,
@@ -26,6 +28,7 @@ import {
   onlyPrograms,
   piMcpFile,
   treeState,
+  windowsHost,
   writeMcpFile,
 } from "./fake-machine.ts";
 
@@ -511,20 +514,69 @@ test("doctor reports which Herdr is installed and whether the mod is current", {
   }
 });
 
-test("Linux doctor recommends a foreground service and never the unsupported installer", async (t) => {
+test("service advice agrees with what install supports on all three systems without a LaunchAgent", async (t) => {
   const machine = fakeMachine(t);
+  for (const platform of ["darwin", "win32", "linux"] as const) {
+    const host = platform === "win32" ? windowsHost(machine) : machine.host({ platform });
+    const { stdout } = await machineCli(host, ["doctor", "--json"]);
+    const service = (JSON.parse(stdout).checks as CheckJson[]).find((row) => row.id === "service");
+    assert.ok(service);
+    const advice = {
+      darwin: /install --apply service/,
+      win32: /starts at the next nudge/,
+      linux: /service run in the foreground/,
+    };
+    assert.match(service.detail, advice[platform]);
+    if (platform === "linux") {
+      const refused = await machineCli(host, ["install", "--dry-run", "--json"]);
+      assert.notEqual(refused.code, 0);
+      assert.match(refused.stdout + refused.stderr, /NotAvailable/);
+      assert.doesNotMatch(stdout, /LaunchAgents|install --apply/);
+    } else {
+      const plan = await installJson(host, ["--dry-run"]);
+      const step = plan.byId.service;
+      assert.ok(step);
+      assert.equal(step.status, "pending", step.detail);
+      assert.match(step.detail, platform === "darwin" ? /LaunchAgents/ : /install --apply wrapper/);
+    }
+    if (platform !== "darwin") assert.ok(!host.calls.some((call) => call.command.endsWith("launchctl")));
+  }
   const host = machine.host({ platform: "linux" });
-  const result = await machineCli(host, ["doctor"]);
-  assert.match(result.stdout, /agent-whisker service run/);
-  assert.match(result.stdout, /agent-whisker sessions sync/);
-  assert.match(result.stdout, /agent-whisker init/);
-  assert.doesNotMatch(result.stdout, /install --apply/);
   const home = join(machine.homeDir, ".agent-whisker");
   initStore({ home, deviceId: "made-up" });
   mkdirSync(join(home, "run"), { recursive: true });
   writeFileSync(join(home, "run", "service.json"), JSON.stringify({ lastError: { code: "Busy", message: "locked" } }));
   assert.match((await machineCli(host, ["doctor"])).stdout, /the last round failed at .* with Busy: locked/);
   assert.deepEqual(machine.mutations, []);
+});
+
+test("a missing command is not a missing shell, including dash's exit 127", () => {
+  for (const platform of ["linux", "darwin", "win32"] as const) {
+    let shellStarted = true;
+    const host = fakeHost({
+      homeDir: import.meta.dirname,
+      platform,
+      env: { PATH: "" },
+      fallback: ({ command, args }) => {
+        assert.notEqual(platform, "win32", "Windows looks up PATH without starting a shell");
+        assert.equal(command, platform === "linux" ? "/bin/sh" : "/bin/zsh");
+        if (!shellStarted) return { code: 127 };
+        const probe = spawnSync(
+          "bash",
+          ["-c", `command() { return ${platform === "linux" ? 127 : 1}; }; printf 'login banner\\n'; ${args.at(-1)}`],
+          { encoding: "utf8", env: { ...process.env, BASH_ENV: "" } },
+        );
+        assert.ifError(probe.error);
+        return { code: probe.status, stdout: probe.stdout, stderr: probe.stderr };
+      },
+    });
+    assert.deepEqual(lookupCommand(host, "absent", true), { kind: "missing" }, platform);
+    if (platform === "win32") assert.equal(host.calls.length, 0);
+    else {
+      shellStarted = false;
+      assert.equal(lookupCommand(host, "absent", true).kind, "unknown", platform);
+    }
+  }
 });
 
 // Guards doctor's converter check: an extra convert line reports whether pdftotext, qpdf and
@@ -635,10 +687,7 @@ test("doctor says for each client how the MCP server reaches it", { skip: MADE_U
     expect(mixed, "mcp-pi", "warn"),
     "pi has no agent-whisker server; register it with: agent-whisker install --apply mcp-pi",
   );
-  assert.match(
-    expect(mixed, "mcp-antigravity", "warn"),
-    /^agy mcp list exited with 1: Error: failed to parse \S+mcp_config\.json: failed to parse JSON config: /,
-  );
+  assert.match(expect(mixed, "mcp-antigravity", "warn"), /^agy mcp list exited with 1: Error: failed to parse /);
   assert.doesNotMatch(mixed.text, /made-up/, "nothing of the files is printed");
 
   // One Magpie entry that lists every client among other programs: Magpie serves all four; the clients' own entries

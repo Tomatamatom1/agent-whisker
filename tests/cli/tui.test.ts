@@ -471,6 +471,17 @@ test("tasks pages name a changed target by its file name and drill-down paths by
   assert.doesNotMatch(drill, /C:\\Users\\demo/u, "drill-down paths under home are shown with ~");
   app.model.tasks.detailSel = 1;
   assert.match(text(expectationRows(app.model, 57)), /target changed since: \/home\/demo\/work\/api\/session\.ts/u);
+
+  for (const [home, path] of [
+    [String.raw`\\files\profiles\demo`, String.raw`\\files\profiles\demo\work\api\auth.ts`],
+    ["/Users/demo", "/Users/demo/work/api/auth.ts"],
+    ["/home/demo", "/home/demo/work/api/auth.ts"],
+  ] as const) {
+    const other = bareApp(home, "tasks");
+    other.model.tasks.detail = { ...app.model.tasks.detail, expectations: [expectation("E1", [path])] };
+    assert.match(text(taskDetailRows(other.model, 57, 24, true)), /└ target changed since: auth\.ts$/mu);
+    assert.match(text(expectationRows(other.model, 57)), /target changed since: ~\/work\/api\/auth\.ts/u);
+  }
 });
 
 test("Windows paths as they are pasted and spelled: Explorer's quotes are dropped, ~ ignores the case of home", () => {

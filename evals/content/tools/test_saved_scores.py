@@ -494,7 +494,7 @@ class ScoreTests(unittest.TestCase):
                   'text': 'x\f\x01y   \U0001F600 <&> 中文\n\x7f end'}
         query = '问题 "q" \\ 末'
         script = (
-            f'import {{ finishLibrarySearch }} from {json.dumps(str(REPO / "packages/core/src/rerank.ts"))};\n'
+            f'import {{ finishLibrarySearch }} from {json.dumps((REPO / "packages/core/src/rerank.ts").as_uri())};\n'
             'let input = ""; for await (const chunk of process.stdin) input += chunk;\n'
             'const { query, hit } = JSON.parse(input); const seen = [];\n'
             'const found = { hits: [hit], stale: false, dropped: 0 };\n'
@@ -505,7 +505,7 @@ class ScoreTests(unittest.TestCase):
             '    return { status: 200, text: async () => \'{"answers":{"p0":{"noul":0.5}}}\' }; } });\n'
             'process.stdout.write(seen[0]);\n')
         node = subprocess.run(['node', '--input-type=module', '-e', script], input=json.dumps({'query': query, 'hit': tricky}),
-                              capture_output=True, text=True, timeout=60, cwd=REPO)
+                              capture_output=True, encoding='utf-8', timeout=60, cwd=REPO)
         self.assertEqual(node.returncode, 0, node.stderr)
         candidate = {'title': tricky['title'], 'headings': tricky['headings'], 'text': tricky['text']}
         self.assertEqual(score.gateway_body('judge-1', query, candidate), node.stdout.encode('utf-8'))
