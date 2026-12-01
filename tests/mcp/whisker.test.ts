@@ -347,7 +347,11 @@ test("a real document title pin and applied reranker score select the right whis
         whisker: true,
       });
       await client.initialize();
-      const result = await answered(client, "library_search", { queries: ["lantern"], group });
+      const result = await answered(client, "library_search", {
+        question: "Which notes describe a lantern?",
+        queries: ["lantern"],
+        group,
+      });
       const value = result.value as {
         rerank: { applied: boolean };
         documents?: { relevance: number }[];

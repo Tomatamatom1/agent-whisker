@@ -368,7 +368,7 @@ test("the line sends no request to the relevance judge", async (t) => {
     assert.equal(checked(lineOf<LibraryEntry, boolean>(value, "library_search")).first.length, 2);
   }
   assert.equal(host.fetches.length, 0, "no request reached the judge");
-  const ranked = await answer(server, "library_search", { queries: ["heron"] });
+  const ranked = await answer(server, "library_search", { question: "Where were herons seen?", queries: ["heron"] });
   assert.equal((ranked.rerank as { applied: boolean }).applied, true);
   assert.equal(checked(lineOf<SessionEntry, number>(ranked, "session_search")).first.length, 2);
   assert.deepEqual(

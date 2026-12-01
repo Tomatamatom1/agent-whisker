@@ -252,20 +252,15 @@ test("a judged answer tells what the threshold left out from what the limit left
   );
   // Lamps 0 to 3 pass the threshold; the other lantern passages do not.
   const judge = judgeFetch((request) => (/marker[0-3]/u.test(request.passage) ? 0.9 : 0.1));
-  const { answer } = await search(
-    t,
-    lib,
-    lib.elsewhere,
-    { queries: ["lantern"], limit: 2 },
-    { env: TEST_RERANK_ENV, fetch: judge },
-  );
+  const lamp = { question: "Which lamp is described?", queries: ["lantern"], limit: 2 };
+  const { answer } = await search(t, lib, lib.elsewhere, lamp, { env: TEST_RERANK_ENV, fetch: judge });
   assert.equal(answer.rerank.applied, true);
   assert.deepEqual([answer.rerank.underThreshold, answer.rerank.overLimit, "omitted" in answer.rerank], [3, 2, false]);
   const grouped = await search(
     t,
     lib,
     lib.elsewhere,
-    { queries: ["lantern"], group: "document", limit: 2 },
+    { ...lamp, group: "document" },
     { env: TEST_RERANK_ENV, fetch: judge },
   );
   assert.deepEqual([grouped.answer.rerank.overLimit, "underThreshold" in grouped.answer.rerank], [5, false]);

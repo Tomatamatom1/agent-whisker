@@ -161,6 +161,34 @@ test("library_search and session_search read query as queries: [query]", async (
   }
 });
 
+test("library_search accepts either question or queries in place of the other", async (t) => {
+  const lib = library(t);
+  const client = startServer(t, lib.host(lib.elsewhere));
+  await client.initialize();
+  const strict = { question: "lantern", queries: ["lantern"] };
+  await sameAnswer(
+    client,
+    "library_search",
+    { question: "lantern" },
+    strict,
+    "queries was not given, so question was searched as the one query.",
+  );
+  for (const args of [{ queries: ["lantern"] }, { query: "lantern" }, { queries: "lantern" }]) {
+    await sameAnswer(client, "library_search", args, strict, undefined);
+  }
+  const refused: [object, string][] = [
+    [{}, "missing argument 'question'"],
+    [{ queries: null }, "missing argument 'question'"],
+    [{ question: "   " }, "missing argument 'queries'"],
+    [{ question: 5 }, "missing argument 'queries'"],
+    [{ question: 5, queries: ["lantern"] }, "argument 'question' must be a string"],
+  ];
+  for (const [args, reason] of refused) {
+    const outcome = await client.call("library_search", args);
+    assert.deepEqual([outcome.isError, outcome.text], [true, `InvalidArgument: ${reason}`], JSON.stringify(args));
+  }
+});
+
 // library_read reads by the first given of from, chunk, page and section, ignores before and after where they have
 // no unit, and says so in note; the answer is otherwise that of the call without the ignored arguments.
 test("library_read uses the first given locator and names what it ignored", async (t) => {
@@ -1091,7 +1119,7 @@ test("an argument given as null answers as the call without it", async (t) => {
   const refused: [string, object, string][] = [
     ["library_read", { doc: null }, "InvalidArgument: missing argument 'doc'"],
     ["session_read", { session: null }, "InvalidArgument: missing argument 'session'"],
-    ["library_search", { queries: null }, "InvalidArgument: missing argument 'queries'"],
+    ["library_search", { queries: null }, "InvalidArgument: missing argument 'question'"],
   ];
   for (const [name, args, expected] of refused) {
     const outcome = await client.call(name, args);

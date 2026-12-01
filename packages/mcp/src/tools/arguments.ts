@@ -170,6 +170,21 @@ export function offsetsNote(args: Record<string, unknown>, part: ReadSectionResu
 export const PATH_ARGUMENTS = ["file_path", "path", "source"] as const;
 
 /**
+ * Whether the arguments of a call to tool name give, in place of the required argument key it left out, one that
+ * plainly means it: a file's path for library_read's doc (PATH_ARGUMENTS); for library_search, queries for question
+ * (core ranks by queries[0] without one) and a question with text for queries (runTool searches it as the one query).
+ * The schemas require what a call should give; these let one that gives the other run, and its answer's note says so.
+ * Pure.
+ */
+function standsIn(name: string, key: string, args: Record<string, unknown>): boolean {
+  if (name === "library_read" && key === "doc") return PATH_ARGUMENTS.some((other) => Object.hasOwn(args, other));
+  if (name !== "library_search") return false;
+  if (key === "question") return Object.hasOwn(args, "queries");
+  if (key === "queries") return typeof args.question === "string" && args.question.trim() !== "";
+  return false;
+}
+
+/**
  * The names a tool with limit reads as limit when limit is absent, in their order: max_results in every such tool,
  * head_limit (coding agents' own search tool's) in the grep tools, whose checks alone accept it.
  */
@@ -361,9 +376,9 @@ const ANY_INTEGER: PropertySchema = { type: "integer" };
  * as a value. library_search and session_search then read query and queries as one string as queries
  * (withQueryAlias); the result is then a copy with them merged into queries. Reject unknown keys
  * first, naming the key; this ensures project/scope/tier overrides are rejected even if other arguments are also
- * invalid. The project and tier come from cwd. Require required keys. Integers must be safe integers (2.0 is valid;
- * 2.5 and "2" are not). Arrays must satisfy items; numeric and array-length bounds are inclusive, except those of
- * MOVED_COUNTS, which runTool moves a count to; enum restricts choices.
+ * invalid. The project and tier come from cwd. Require required keys, or an argument standing in for one (standsIn).
+ * Integers must be safe integers (2.0 is valid; 2.5 and "2" are not). Arrays must satisfy items; numeric and array-length
+ * bounds are inclusive, except those of MOVED_COUNTS, which runTool moves a count to; enum restricts choices.
  * Core validates string length/content and ID syntax, returning the same InvalidArgument isError.
  */
 export function checkArguments(
@@ -394,10 +409,7 @@ export function checkArguments(
   }
   const required: readonly string[] = "required" in schema ? schema.required : [];
   for (const key of required) {
-    // A file's path stands in for library_read's doc.
-    const standIns: readonly string[] = name === "library_read" && key === "doc" ? PATH_ARGUMENTS : [];
-    if (!Object.hasOwn(args, key) && !standIns.some((other) => Object.hasOwn(args, other)))
-      return `missing argument '${key}'`;
+    if (!Object.hasOwn(args, key) && !standsIn(name, key, args)) return `missing argument '${key}'`;
   }
   for (const [key, value] of Object.entries(args)) {
     const definition = MOVED_COUNTS.has(key) ? ANY_INTEGER : (properties[key] ?? unlisted[key]);

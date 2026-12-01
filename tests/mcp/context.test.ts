@@ -60,7 +60,7 @@ test("MCP flags weak CJK passage queries in usage", async (t) => {
   assert.equal(truncatedResult.usage, undefined);
   const unsure = startServer(t, lib.host(lib.elsewhere, { env: TEST_RERANK_ENV, fetch: judgeFetch(() => 0.1) }));
   await unsure.initialize();
-  const judged = await unsure.call("library_search", { queries: ["量化投资策略"] });
+  const judged = await unsure.call("library_search", { question: "有哪些量化投资策略？", queries: ["量化投资策略"] });
   assert.equal(judged.isError, false, judged.text);
   assert.equal((judged.value as Passages).confident, false);
   assert.equal((judged.value as { usage?: string[] }).usage, undefined);
@@ -128,7 +128,11 @@ test("MCP document search returns document locators and rejects other groups wit
   const host = lib.host(lib.alpha.dir, { env: TEST_RERANK_ENV, fetch: judgeFetch(() => 0.2) });
   const server = startServer(t, host);
   await server.initialize();
-  const outcome = await server.call("library_search", { queries: ["lantern"], group: "document" });
+  const outcome = await server.call("library_search", {
+    question: "Which notes describe a lantern?",
+    queries: ["lantern"],
+    group: "document",
+  });
   assert.equal(outcome.isError, false, outcome.text);
   const result = outcome.value as {
     documents: { doc: string; version: string; chunk: number; excerpt: string; chunks: number }[];
@@ -156,7 +160,11 @@ test("MCP document search returns document locators and rejects other groups wit
   const catalog = await server.call("library_catalog");
   const original = (catalog.value as { documents: { title: string; doc: string }[] }).documents[0];
   assert.ok(original);
-  const titled = await server.call("library_search", { queries: [original.title], group: "document" });
+  const titled = await server.call("library_search", {
+    question: `Where is ${original.title}?`,
+    queries: [original.title],
+    group: "document",
+  });
   const first = (titled.value as { documents: { doc: string; titleMatch?: true }[] }).documents[0];
   assert.equal(first?.doc, original.doc);
   assert.equal(first?.titleMatch, true);
@@ -176,7 +184,11 @@ test("MCP answers fast tools while a search waits for reranking", { timeout: 5_0
   const server = startServer(t, host);
   await server.initialize();
   try {
-    server.sendCall(100, "library_search", { queries: ["lantern"], group: "document" });
+    server.sendCall(100, "library_search", {
+      question: "Which notes describe a lantern?",
+      queries: ["lantern"],
+      group: "document",
+    });
     server.sendCall(101, "library_catalog");
     server.sendCall(102, "library_read", { doc: lib.user.global, outline: true });
     server.sendCall(103, "session_search", { queries: ["lantern"] });
@@ -220,7 +232,8 @@ test("MCP starts two gateway searches concurrently and waits for both after EOF"
   const server = startServer(t, host);
   await server.initialize();
   try {
-    for (const id of [100, 101]) server.sendCall(id, "library_search", { queries: ["lantern"], group: "document" });
+    const args = { question: "Which notes describe a lantern?", queries: ["lantern"], group: "document" };
+    for (const id of [100, 101]) server.sendCall(id, "library_search", args);
     await server.request("ping");
     assert.equal(started, 2, "both gateway requests are outstanding");
     let done = false;
@@ -338,7 +351,12 @@ test("MCP rerank: false returns the first limit passages with text and sends not
 
   for (const rerank of [undefined, true]) {
     const before: number = host.fetches.length;
-    const ranked = await server.call("library_search", { queries: ["lantern"], limit: 5, rerank });
+    const ranked = await server.call("library_search", {
+      question: "Which lamp is described?",
+      queries: ["lantern"],
+      limit: 5,
+      rerank,
+    });
     assert.equal(ranked.isError, false, ranked.text);
     const value = ranked.value as Passages;
     assert.equal(host.fetches.length - before, 1, "one gateway batch judged the seven lantern passages");
@@ -364,6 +382,35 @@ test("MCP rerank: false returns the first limit passages with text and sends not
   assert.match(bad.text, /^InvalidArgument: argument 'rerank' must be true or false$/);
 });
 
+test("library_search passes the question or the first keyword phrasing to both judge stages", async (t) => {
+  const lib = library(t);
+  const host = lib.host(lib.alpha.dir, {
+    env: {
+      ...TEST_RERANK_ENV,
+      AGENT_WHISKER_RERANK_CHOICE_URL: "https://judge.test/v1/final",
+      AGENT_WHISKER_RERANK_CHOICE_MODEL: "test/choice",
+    },
+    fetch: judgeFetch(() => 0.9),
+  });
+  const server = startServer(t, host);
+  await server.initialize();
+  const queries = ["lantern", "umbrella"];
+  for (const question of [undefined, "Which lamp?", "   "]) {
+    const before = host.fetches.length;
+    const outcome = await server.call("library_search", { question, queries });
+    assert.equal(outcome.isError, false, outcome.text);
+    const requests = host.fetches
+      .slice(before)
+      .map(({ body }) => JSON.parse(body) as { state: { query: string }; questions: { best?: { type: string } } });
+    assert.ok(requests.length > 1);
+    assert.equal(requests.at(-1)?.questions.best?.type, "choice");
+    for (const { state } of requests) assert.equal(state.query, question?.trim() || queries[0]);
+    const { note } = outcome.value as Passages;
+    if (question?.trim()) assert.equal(note, undefined);
+    else assert.match(note ?? "", /^No question was given, so the judge ranked by queries\[0\]\./);
+  }
+});
+
 // A server at a /rerank path scores the pool in one request, and the answer has today's
 // shape: three hits with text, more, relevance, the rerank report; without a threshold nothing is unsure.
 test("MCP library search through a rerank server answers in today's shape", async (t) => {
@@ -379,7 +426,11 @@ test("MCP library search through a rerank server answers in today's shape", asyn
   });
   const server = startServer(t, host);
   await server.initialize();
-  const outcome = await server.call("library_search", { queries: ["lantern"], limit: 5 });
+  const outcome = await server.call("library_search", {
+    question: "Which lamp is described?",
+    queries: ["lantern"],
+    limit: 5,
+  });
   assert.equal(outcome.isError, false, outcome.text);
   const value = outcome.value as Passages;
   const [sent] = rankRequests(host);
@@ -514,7 +565,8 @@ test("MCP notes on an empty or unsure library search state the coverage and how 
 
   const unsure = startServer(t, lib.host(lib.elsewhere, { env: TEST_RERANK_ENV, fetch: judgeFetch(() => 0.1) }));
   await unsure.initialize();
-  const lowOutcome = await unsure.call("library_search", { queries: ["lantern"] });
+  const lamp = { question: "Which lamp is described?", queries: ["lantern"] };
+  const lowOutcome = await unsure.call("library_search", lamp);
   const low = lowOutcome.value as Passages;
   assert.equal(low.confident, false);
   assert.deepEqual(Object.keys(low).slice(0, 5), ["project", "hint", "rerank", "confident", "note"]);
@@ -523,13 +575,13 @@ test("MCP notes on an empty or unsure library search state the coverage and how 
     `The judge rated no passage of the user library a strong match; ${tail} the rating does not prove absence: ${words}, rerank: false, group: "document" or session_search.`,
   );
   assert.equal(
-    await noteOf(unsure, { queries: ["lantern"], group: "document" }),
+    await noteOf(unsure, { ...lamp, group: "document" }),
     `The judge rated no document of the user library a strong match; ${tail} the rating does not prove absence: ${words} or session_search.`,
   );
   const sure = startServer(t, lib.host(lib.elsewhere, { env: TEST_RERANK_ENV, fetch: judgeFetch(() => 0.9) }));
   await sure.initialize();
-  assert.equal(await noteOf(sure, { queries: ["lantern"] }), undefined);
-  assert.equal(await noteOf(sure, { queries: ["lantern"], group: "document" }), undefined);
+  assert.equal(await noteOf(sure, lamp), undefined);
+  assert.equal(await noteOf(sure, { ...lamp, group: "document" }), undefined);
   // An exact title keeps its document first whatever the judge says; when that document is the one the judge rated a
   // strong match, the answer is not unsure, in either mode.
   const titled = startServer(
@@ -541,13 +593,10 @@ test("MCP notes on an empty or unsure library search state the coverage and how 
   );
   await titled.initialize();
   for (const group of [undefined, "document"]) {
-    assert.equal(await noteOf(titled, { queries: ["Lamp 1"], group }), undefined, `group ${group}`);
+    assert.equal(await noteOf(titled, { ...lamp, queries: ["Lamp 1"], group }), undefined, `group ${group}`);
   }
   const damaged = readIndex(lib.home).docs.find((doc) => doc.doc_id === low.more?.[0]?.doc);
   assert.ok(damaged);
   rmSync(blobFile(lib.home, String(damaged.text_hash)));
-  assert.equal(
-    await noteOf(unsure, { queries: ["lantern"] }),
-    `${low.note} 1 matching passage could not be read and was left out.`,
-  );
+  assert.equal(await noteOf(unsure, lamp), `${low.note} 1 matching passage could not be read and was left out.`);
 });

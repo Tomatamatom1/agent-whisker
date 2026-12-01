@@ -130,6 +130,8 @@ export type LaterSearch = { pending: PendingLibrarySearch; shape(found: LibraryS
  * projects the search did not cover, read on the open handle; it counts the matched passages that could not be read
  * (core's dropped) on any answer; stale appears only when true, with STALE_INDEX_NOTE.
  * rerank: false asks core for no judge.
+ * A call without queries searches its question as the one query, and its note says so (QUERIES_FROM_QUESTION).
+ * A call the judge ranked without a question has its note say the judge ranked by queries[0] (QUESTION_FROM_QUERIES).
  * docs maps each doc id in hits and more to `{ version, title, source, scope }` plus its source mark (markFields),
  * stated once per response; document entries and library_read answers (after version) carry the same mark. Sources are
  * read while the handle is open, for the candidates, and checked when the answer is shaped, for the documents it names.
@@ -183,6 +185,9 @@ export function runTool(
   };
 
   if (name === "library_search") {
+    // checkArguments let queries stand in for question, or a question with text for queries (standsIn).
+    const queries = (args.queries as string[] | undefined) ?? [args.question as string];
+    const questioned = typeof args.question === "string" && args.question.trim() !== "";
     // Outside a registered project the narrowest view is the user scope, what an omitted scope searches there.
     const searchScopes =
       args.scope === "user" ? ["user"] : args.scope === "project" && project !== null ? [project.scope] : scopes;
@@ -193,7 +198,7 @@ export function runTool(
       {
         scopes: searchScopes,
         maxTier: MCP_MAX_TIER,
-        queries: args.queries as string[],
+        queries,
         ...(args.question === undefined ? {} : { question: args.question as string }),
         ...(args.group === undefined ? {} : { group: args.group as "document" }),
         ...(asked.limit === undefined ? {} : { limit: asked.limit }),
@@ -219,20 +224,19 @@ export function runTool(
       .filter((registered) => !searchScopes.includes(registered.scope)).length;
     // The call's last access to the store: a maintenance request the lookup meets yields the handle, and nothing of
     // this search reads it afterwards.
-    const sessions = sessionLine(store, args.queries as string[]);
+    const sessions = sessionLine(store, queries);
     const shape = (found: LibrarySearchResult): unknown => {
       const passages = "documents" in found ? [] : [...found.hits, ...(found.more ?? [])];
       // usage holds only what concerns this call: a sentence the tool definitions already give would come back the
       // same on most answers.
-      const weak =
-        "documents" in found || found.confident === false ? [] : weakCjkQueries(args.queries as string[], found.hits);
+      const weak = "documents" in found || found.confident === false ? [] : weakCjkQueries(queries, found.hits);
       const usage =
         weak.length === 0
           ? []
           : [
               `queries [${weak.join(", ")}] matched few of their CJK words in these results; if the library is mostly in another language, add keyword queries in that language and put the original question in question, not queries.`,
             ];
-      const single = (args.queries as string[]).length === 1;
+      const single = queries.length === 1;
       const empty = found.confident !== false && ("documents" in found ? found.documents : found.hits).length === 0;
       const coverageNote = emptyNote(found, empty, pending.limit, {
         project: project !== null && searchScopes.includes(project.scope),
@@ -247,7 +251,13 @@ export function runTool(
         found.dropped === 0 || empty
           ? null
           : `${counted(found.dropped, "matching passage", "matching passages")} could not be read and ${found.dropped === 1 ? "was" : "were"} left out.`;
-      const note = joinNotes(adjusted, coverageNote, unreadable, found.stale ? STALE_INDEX_NOTE : null);
+      const standIn =
+        args.queries === undefined
+          ? QUERIES_FROM_QUESTION
+          : !questioned && found.rerank.applied
+            ? QUESTION_FROM_QUERIES
+            : null;
+      const note = joinNotes(adjusted, standIn, coverageNote, unreadable, found.stale ? STALE_INDEX_NOTE : null);
       return {
         project: view,
         ...(view === null ? { hint: NO_PROJECT_HINT } : {}),
@@ -594,6 +604,15 @@ function emptyNote(found: LibrarySearchResult, empty: boolean, limit: number, co
  */
 const STALE_INDEX_NOTE =
   "The document index could not be brought up to date for this search, so documents added or changed since its last update may be missing.";
+
+/** The sentence on a library_search that gave no queries: its question was searched as the one query (standsIn). */
+const QUERIES_FROM_QUESTION = "queries was not given, so question was searched as the one query.";
+
+/**
+ * The sentence on a library_search the judge ranked without a question (absent or blank): core gave it queries[0]
+ * instead (standsIn). Left out when the judge did not run, since nothing then read the question.
+ */
+const QUESTION_FROM_QUERIES = "No question was given, so the judge ranked by queries[0].";
 
 /**
  * A passage locator without document identity: `{ doc, chunk, section?, headings?, start, end, pages?, score,

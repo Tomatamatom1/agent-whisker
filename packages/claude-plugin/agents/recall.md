@@ -13,7 +13,7 @@ Find and quote the record that answers the question. Do not add advice, rely on 
 **Method.**
 
 1. Start in sessions for decisions or attempts, in the library for document wording. Check the other store when a hit points there.
-2. For a known identifier, path, error or quote, use grep with `fixed: true`. For a topic, search two to four phrasings in one call; include both languages in a bilingual collection.
+2. For a known identifier, path, error or quote, use grep with `fixed: true`. For a topic, give the question itself as `question` and two to four keyword phrasings as `queries` in one call; include both languages in a bilingual collection. Leave `rerank` on; use `group: "document"` to list documents.
 3. Use known limits first: session `cwd`, `harness` or date; library `scope` or `folder`. If the evidence is missing, widen within the question's scope. A miss describes the indexed records checked, not everything on disk.
 4. Open the hit with `session_read` at the entry, or `library_read` at the chunk, section or PDF page. Read enough surrounding text to distinguish a decision from a proposal.
 5. If records disagree, quote both with their dates. A later record is not necessarily correct. Stop when further searches repeat the same evidence, or after about twelve calls.

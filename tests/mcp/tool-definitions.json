@@ -1,10 +1,14 @@
 [
   {
     "name": "library_search",
-    "description": "Find library passages. Survey with group: \"document\" or rerank: false. Top 3 hits include context; context.in points to hits[in].text.",
+    "description": "Find library passages that answer a question, ranked and cut by a judge. List documents with group: \"document\". Top 3 hits include context; context.in points to hits[in].text.",
     "inputSchema": {
       "type": "object",
       "properties": {
+        "question": {
+          "type": "string",
+          "description": "The user's question in natural language (any language); the judge ranks hits by it."
+        },
         "queries": {
           "type": "array",
           "items": {
@@ -12,22 +16,18 @@
           },
           "minItems": 1,
           "maxItems": 8,
-          "description": "1-8 keyword phrasings for one question (query both languages in bilingual libraries; <=1024B each)."
-        },
-        "question": {
-          "type": "string",
-          "description": "Natural-language question for reranking only; defaults to queries[0]."
+          "description": "1-8 keyword phrasings of question (query both languages in bilingual libraries; <=1024B each)."
         },
         "group": {
           "type": "string",
           "enum": [
             "document"
           ],
-          "description": "Return matching documents."
+          "description": "Return matching documents; judged, never cut."
         },
         "rerank": {
           "type": "boolean",
-          "description": "false skips reranking and its cutoff."
+          "description": "Keep default. false shows keyword matches the judge cut; only after confident: false or rerank.underThreshold > 0."
         },
         "scope": {
           "type": "string",
@@ -65,6 +65,7 @@
         }
       },
       "required": [
+        "question",
         "queries"
       ],
       "additionalProperties": false

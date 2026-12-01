@@ -48,10 +48,13 @@ const LIST_AFTER = "Pass returned 'next' cursor to list further.";
  * clients may read only schemas, so describe each field. Each rule is said once, since a client that loads every
  * definition pays for every copy on each request: a rule on filling a field in that field's description, none the
  * instructions say for every tool (which tool opens a result), and only a description's opening, which tool search
- * matches, says again what a field says. Search/read guidance covers one question per search,
- * question for reranking only, group: document and rerank: false for collecting material, and PDF page reads. No
- * description states a rule against combining arguments: a call that combines them runs, and its answer's note says
- * what it ignored, so the rule costs context only when it matters. The two read tools' from fields say
+ * matches, says again what a field says. Search/read guidance covers one question per search, given first and required
+ * as question (the judge ranks by it) beside the keyword phrasings in queries; group: document for a list of documents,
+ * which the judge ranks but never cuts; rerank: false only as the fallback a confident: false answer's note names; and
+ * PDF page reads. required states what a call should give: checkArguments takes some arguments in place of a required
+ * one (standsIn), and the answer's note says so. No description states a rule against combining arguments: a call
+ * that combines them runs, and its answer's note says what it ignored, so the rule costs context only when it matters.
+ * The two read tools' from fields say
  * how to read on in the same words. The two grep tools come last, so the others keep their places. Both descriptions
  * lead with exact matching and regular expressions; they share PATTERN_PROPERTIES. Return sizes (max_bytes, max_excerpt_bytes,
  * catalog, session_search and grep limits, session_read windows) have no maximum: their descriptions state the default
@@ -67,26 +70,26 @@ export const TOOL_DEFINITIONS = deepFreeze([
   {
     name: "library_search",
     description:
-      'Find library passages. Survey with group: "document" or rerank: false. Top 3 hits include context; context.in points to hits[in].text.',
+      'Find library passages that answer a question, ranked and cut by a judge. List documents with group: "document". Top 3 hits include context; context.in points to hits[in].text.',
     inputSchema: {
       type: "object",
       properties: {
+        question: {
+          type: "string",
+          description: "The user's question in natural language (any language); the judge ranks hits by it.",
+        },
         queries: {
           type: "array",
           items: { type: "string" },
           minItems: 1,
           maxItems: SEARCH_MAX_QUERIES,
-          description:
-            "1-8 keyword phrasings for one question (query both languages in bilingual libraries; <=1024B each).",
+          description: "1-8 keyword phrasings of question (query both languages in bilingual libraries; <=1024B each).",
         },
-        question: {
-          type: "string",
-          description: "Natural-language question for reranking only; defaults to queries[0].",
-        },
-        group: { type: "string", enum: ["document"], description: "Return matching documents." },
+        group: { type: "string", enum: ["document"], description: "Return matching documents; judged, never cut." },
         rerank: {
           type: "boolean",
-          description: "false skips reranking and its cutoff.",
+          description:
+            "Keep default. false shows keyword matches the judge cut; only after confident: false or rerank.underThreshold > 0.",
         },
         scope: {
           type: "string",
@@ -111,7 +114,7 @@ export const TOOL_DEFINITIONS = deepFreeze([
           description: "Max hits; default 8 passages or 20 documents.",
         },
       },
-      required: ["queries"],
+      required: ["question", "queries"],
       additionalProperties: false,
     },
     annotations: READ_ONLY,

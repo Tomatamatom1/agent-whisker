@@ -304,6 +304,17 @@ test("library_search's scope field says no scope searches another project and ho
   assert.match(scope?.description ?? "", /run from that project's directory/);
 });
 
+test("library_search advertises the question first and keeps reranking on for document surveys", () => {
+  const search = TOOL_DEFINITIONS.find((tool) => tool.name === "library_search");
+  assert.ok(search);
+  const { properties, required } = search.inputSchema;
+  assert.equal(Object.keys(properties)[0], "question");
+  assert.deepEqual(required, ["question", "queries"]);
+  assert.doesNotMatch(search.description, /rerank: false/);
+  assert.match(properties.rerank.description, /confident: false/);
+  assert.match(properties.group.description, /never cut/);
+});
+
 // Match the frozen tools/list result both structurally and with JSON.stringify to preserve key order;
 // serialized bytes must fit the tool-definition token/size budget, with actual bytes in assertion diagnostics.
 test("the tool definitions match the frozen copy and stay within the size budget", async (t: TestContext) => {
@@ -318,7 +329,7 @@ test("the tool definitions match the frozen copy and stay within the size budget
   const bytes = Buffer.byteLength(JSON.stringify(result));
   assert.ok(bytes <= TOOLS_LIST_BUDGET, `tools/list is ${bytes} bytes, over the budget of ${TOOLS_LIST_BUDGET}`);
   t.diagnostic(`tools/list result: ${bytes} bytes (budget ${TOOLS_LIST_BUDGET})`);
-  assert.equal(bytes, 9244, `tools/list result is ${bytes} bytes; update TOOLS_LIST_BUDGET when it changes`);
+  assert.equal(bytes, 9401, `tools/list result is ${bytes} bytes; update TOOLS_LIST_BUDGET when it changes`);
   assert.equal(TOOLS_LIST_BUDGET, Math.ceil(bytes / 256) * 256, "budget is the smallest covering 256-byte multiple");
   for (const tool of result.tools as { name: string; inputSchema: unknown }[]) {
     const schema = Buffer.byteLength(JSON.stringify(tool.inputSchema));
