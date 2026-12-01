@@ -26,6 +26,7 @@ import {
 import type { ModOperation } from "../../packages/cli/src/install/herdr-mod.ts";
 import { distributionFailures } from "../../packages/cli/src/install/mcp.ts";
 import { CARRIED, wrapperContent, wrapperRefusal } from "../../packages/cli/src/install/wrapper.ts";
+import { setRerankKey } from "../../packages/cli/src/keystore.ts";
 import { readWrapper } from "../../packages/cli/src/launcher.ts";
 import type { Host } from "../../packages/core/src/host.ts";
 import { fakeHost } from "../helpers/fake-host.ts";
@@ -350,6 +351,19 @@ test("install refuses a rerank choice URL that carries a credential and warns of
       "the rerank address http://clef.lan:18190 is plain http to another machine, so queries, passages and any key travel unencrypted; an https or loopback address avoids that",
     ),
     pending.byId.wrapper?.detail,
+  );
+  const choiceKeyStore = memoryKeyStore();
+  setRerankKey(choiceKeyStore, "jev-key", "https://api.typesafe.ai");
+  const choiceKeyEnv = {
+    ...base,
+    AGENT_WHISKER_RERANK_CHOICE_URL: "https://api.typesafe.ai/v1/systemone",
+    AGENT_WHISKER_RERANK_CHOICE_MODEL: "typesafe/jev-latest",
+  };
+  const withChoiceKey = await installJson(machine.host({ env: choiceKeyEnv }), [], { keyStore: choiceKeyStore });
+  assert.equal(
+    withChoiceKey.byId.wrapper?.detail.includes("so it is not sent"),
+    false,
+    withChoiceKey.byId.wrapper?.detail ?? "",
   );
 });
 

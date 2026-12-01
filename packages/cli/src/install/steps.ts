@@ -545,7 +545,12 @@ const STEPS: readonly Step[] = [
         }
       }
       const choiceUrl = host.env[RERANK_ENV.choiceUrl] ?? facts?.values[RERANK_ENV.choiceUrl];
-      const rerankNotes = joinParts([plainHttpText(url), plainHttpText(choiceUrl), keptKeyText(kept, url)]);
+      const forChoice = kept !== null && choiceUrl !== undefined && kept.origin === rerankOrigin(choiceUrl);
+      const rerankNotes = joinParts([
+        plainHttpText(url),
+        plainHttpText(choiceUrl),
+        forChoice ? "" : keptKeyText(kept, url),
+      ]);
       const run = () => {
         store?.();
         if (windows) {
