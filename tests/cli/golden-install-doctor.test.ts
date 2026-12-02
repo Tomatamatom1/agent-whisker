@@ -62,9 +62,9 @@ const PLUGIN_VERSION = (
 // Substitution
 // ---------------------------------------------------------------------------
 
-/** The version number `version` as a whole token: not inside a longer number such as 0.1.0.5 or 10.1.0. */
+/** The version number `version` as a whole SemVer token: not inside 0.1.0.5, 10.1.0, or 0.2.2-rc.5. */
 function versionPattern(version: string): RegExp {
-  return new RegExp(`(?<![\\d.])${version.replaceAll(".", "\\.")}(?!\\d|\\.\\d)`, "g");
+  return new RegExp(`(?<![\\d.-])${version.replaceAll(".", "\\.")}(?![\\d+]|\\.\\d|-[0-9A-Za-z])`, "g");
 }
 
 /** A path in the three spellings an output can hold it in: as is, with backslashes (win32.join), JSON-escaped. */

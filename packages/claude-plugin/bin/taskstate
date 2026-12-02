@@ -1107,8 +1107,14 @@ function candidates(st, dir) {
   const worked = new Set();
   if (dir !== null) {
     const near = nearTo(dir);
+    const dirs = new Map();
+    const entryDir = (cwd) => {
+      if (!dirs.has(cwd)) dirs.set(cwd, sessionDir(cwd));
+      return dirs.get(cwd);
+    };
     for (const e of st.entries) {
-      if (typeof e.cwd === "string" && path.isAbsolute(e.cwd) && near(e.cwd)) worked.add(e.task);
+      const at = typeof e.cwd === "string" ? entryDir(e.cwd) : null;
+      if (at !== null && near(at)) worked.add(e.task);
     }
   }
   return activeTasks(st)

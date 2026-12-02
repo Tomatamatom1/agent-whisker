@@ -73,7 +73,7 @@ async function load(): Promise<PluginModule> {
 /** A temporary directory removed when the test ends. */
 function tempDir(t: TestContext): string {
   const dir = mkdtempSync(join(tmpdir(), "dsh-plugin-test-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 }));
   return dir;
 }
 
@@ -647,6 +647,7 @@ test("the hard rule: missing and throwing services, hanging and failing children
     assert.equal(await d.waterfall("tools/pre-execute", payload), "next");
   }
   d.emit("agent/status", { agent: throwing, status: "idle" });
+  await until(() => c.log().filter((line) => line === "agent-whisker nudge").length >= 3);
   for (const assembly of [undefined, {}, { agent: throwing }, { agent: { session: null } }]) {
     for (const context of d.contexts) assert.equal(context.text(assembly), "");
   }

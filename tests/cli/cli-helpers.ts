@@ -45,7 +45,7 @@ import {
  */
 export function tempRoot(t: TestContext): string {
   const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "agent-whisker-cli-")));
-  removeLast(t, () => rmSync(dir, { recursive: true, force: true }));
+  removeLast(t, () => rmSync(dir, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 }));
   return dir;
 }
 

@@ -95,7 +95,7 @@ const RUN_LINE = "Record a check: taskstate run --for <E> -- <command>";
 /** A fresh state directory for one test, removed when the test ends. */
 function mkhome(t: TestContext): string {
   const h = mkdtempSync(join(tmpdir(), "taskstate-test-"));
-  t.after(() => rmSync(h, { recursive: true, force: true }));
+  t.after(() => rmSync(h, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 }));
   return h;
 }
 /** The child's environment: the test's state directory, and the session only when one is given. */
@@ -1245,8 +1245,20 @@ test("a fresh session adopts one task worked on nearby, offers several, and igno
   // An entry written from below the session's directory brings its task in too; a link to a directory is that one.
   ok(ts(h, ["claim", "the bed is dug", "--task", "T2"], { session: null, cwd: join(garden, "bed") }));
   assert.deepEqual(start(garden), ["T2", "T1"]);
-  symlinkSync(shed, join(work, "shed-link"));
+  symlinkSync(shed, join(work, "shed-link"), process.platform === "win32" ? "junction" : "dir");
   assert.deepEqual(start(join(work, "shed-link")), ["T2"]);
+  const pond = dir("work", "pond-real");
+  const pondLink = join(work, "pond-link");
+  symlinkSync(pond, pondLink, process.platform === "win32" ? "junction" : "dir");
+  ok(ts(h, ["open", "clean the pond"], { session: null, cwd: pondLink }));
+  // Even when the recorded entry carries the uncanonicalized/8.3 spelling (pondLink), starting in pond finds it.
+  writeFileSync(
+    stateFile(h),
+    `${entries(h)
+      .map((entry) => JSON.stringify(entry.id === "T3" ? { ...entry, cwd: pondLink } : entry))
+      .join("\n")}\n`,
+  );
+  assert.deepEqual(start(pond), ["T3"]);
 });
 
 test("the home directory and the root count only as themselves in the start's task list", {
