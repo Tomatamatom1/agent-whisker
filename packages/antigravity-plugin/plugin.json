@@ -1,5 +1,5 @@
 {
   "name": "agent-whisker",
-  "version": "0.18.1",
+  "version": "0.18.2",
   "description": "What the agent-whisker MCP server holds and when to call it, in every turn; at session start, the earlier sessions recorded in this directory and the attached task's view, written only through taskstate; the task-state skill and a review agent"
 }
