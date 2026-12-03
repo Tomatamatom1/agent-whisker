@@ -592,7 +592,8 @@
               "subagent": false,
               "firstMs": 1775034000000,
               "lastMs": 1775034300000,
-              "entries": 7
+              "entries": 7,
+              "recent": "<other-tag>hiddenword is shown here</other-tag>"
             },
             {
               "session": "codex-32a5db78ce86a563",
@@ -714,7 +715,8 @@
               "subagent": false,
               "firstMs": 1775034000000,
               "lastMs": 1775034300000,
-              "entries": 7
+              "entries": 7,
+              "recent": "<other-tag>hiddenword is shown here</other-tag>"
             },
             {
               "session": "codex-32a5db78ce86a563",
@@ -761,7 +763,8 @@
               "subagent": false,
               "firstMs": 1775034000000,
               "lastMs": 1775034300000,
-              "entries": 7
+              "entries": 7,
+              "recent": "<other-tag>hiddenword is shown here</other-tag>"
             },
             {
               "session": "claude-bfce2adbaba5d606",
@@ -1074,7 +1077,8 @@
                 "subagent": false,
                 "firstMs": 1775034000000,
                 "lastMs": 1775034300000,
-                "entries": 7
+                "entries": 7,
+                "recent": "<other-tag>hiddenword is shown here</other-tag>"
               },
               {
                 "session": "codex-32a5db78ce86a563",
@@ -2982,7 +2986,8 @@
             "subagent": false,
             "firstMs": 1775034000000,
             "lastMs": 1775034300000,
-            "entries": 7
+            "entries": 7,
+            "recent": "<other-tag>hiddenword is shown here</other-tag>"
           },
           {
             "session": "codex-32a5db78ce86a563",

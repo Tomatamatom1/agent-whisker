@@ -292,3 +292,38 @@ test("a session listing gives the latest user request as recent", async (t) => {
   assert.ok(drift?.recent?.endsWith("…"));
   assert.equal(single?.recent, undefined);
 });
+
+// A visible user request starting with markup is still the latest request: a prompt opening with HTML, or a paste
+// whose pasted_content tags recent drops as the title does; a session whose only request is such a paste has none.
+test("a session listing's recent is the latest request even when it starts with markup", async (t) => {
+  const lib = library(t);
+  writePi(lib.homeDir, "markup", [
+    ["user", "Plan the garden beds."],
+    ["assistant", "Planned."],
+    ["user", "<div> why does this flex child overflow its container?"],
+    ["assistant", "min-width: auto."],
+  ]);
+  writePi(lib.homeDir, "pasted", [
+    ["user", "Sort out the build."],
+    ["assistant", "Sorted."],
+    ["user", "Earlier topic."],
+    ["assistant", "Done."],
+    ["user", '<pasted_content id="1">TypeError: x is undefined</pasted_content>\nwhat broke here?'],
+    ["assistant", "x was never set."],
+  ]);
+  writePi(lib.homeDir, "paste-only", [
+    ["user", '<pasted_content id="1">only a paste</pasted_content>'],
+    ["assistant", "Read."],
+  ]);
+  const server = await serve(t, lib);
+  const listed = (await server.call("session_search", {})).value as {
+    sessions: { title: string; recent?: string }[];
+  };
+  const recent = (title: string) => listed.sessions.find((s) => s.title === title)?.recent;
+  assert.equal(recent("Plan the garden beds."), "<div> why does this flex child overflow its container?");
+  assert.equal(recent("Sort out the build."), "TypeError: x is undefined what broke here?");
+  assert.ok(
+    listed.sessions.some((s) => s.title === "only a paste" && s.recent === undefined),
+    JSON.stringify(listed.sessions),
+  );
+});

@@ -127,3 +127,12 @@ test("source comments no longer carry the retired counts and features", () => {
   ];
   for (const [path, pattern] of stale) assert.doesNotMatch(read(path), pattern, path);
 });
+
+test("the library tool's comment names the query the judge ranked by as fallbackQuestion picks it, not queries[0]", () => {
+  const source = read("packages/mcp/src/tools/library.ts");
+  assert.doesNotMatch(source, /QUESTION_FROM_QUERIES|ranked by queries\[0\]/);
+  const comment = source.slice(0, source.indexOf("export function runTool"));
+  assert.match(comment, /queries\[i\]\s+(?:\*\s+)?\(questionFromQueries\)/);
+  assert.match(comment, /fallbackQuestion/);
+  assert.match(source, /function questionFromQueries\(/);
+});

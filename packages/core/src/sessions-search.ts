@@ -17,7 +17,14 @@ import { clipBytes } from "./extract.ts";
 import { registeredProjectPaths } from "./project.ts";
 import { rrfScore } from "./ranking.ts";
 import { CHUNK_FTS_DDL } from "./schema.ts";
-import { HARNESSES, type Harness, shownTitle, type TaskNotification, taskNotificationOf } from "./session-files.ts";
+import {
+  HARNESSES,
+  type Harness,
+  PASTED_TAG,
+  shownTitle,
+  type TaskNotification,
+  taskNotificationOf,
+} from "./session-files.ts";
 import {
   checkRole,
   findShown,
@@ -592,25 +599,25 @@ function summaryOf(parent: ReturnType<typeof parentLookup>, row: Record<string, 
 const RECENT_BYTES = 100;
 
 /**
- * SQL for the start of the latest user request of session s, for recent: its last shown user entry that is what the
- * conversation said (no origin, so no task notification or summary) and does not start with `<`; NULL when it has
- * none. The (session_key, ordinal) index reads it backwards from the session's last entry.
+ * SQL for the start of the latest user request of session s, for recent: its last shown user entry (SHOWN_ENTRY, so no
+ * hidden command marker) that is what the conversation said (no origin, so no task notification or summary); NULL
+ * when it has none. A request starting with `<` counts, such as one opening with HTML or a paste. The
+ * (session_key, ordinal) index reads it backwards from the session's last entry.
  */
 function recentEntry(db: DatabaseSync): string {
   return `(SELECT substr(e.text, 1, 1000) FROM kept.entries e WHERE e.session_key = s.session_key AND e.role = 'user'
-    AND ${SHOWN_ENTRY} AND ${originColumn(db, "kept")} IS NULL
-    AND ltrim(e.text, ' ' || char(9, 10, 13)) NOT GLOB '<*' ORDER BY e.ordinal DESC LIMIT 1)`;
+    AND ${SHOWN_ENTRY} AND ${originColumn(db, "kept")} IS NULL ORDER BY e.ordinal DESC LIMIT 1)`;
 }
 
 /**
- * A listed session's recent from the start of its latest user request, text: on one line (whitespace runs as one
- * space), clipped to RECENT_BYTES with an ellipsis; nothing when there is no such request or the title (as shown, its
- * ellipsis aside) and the request begin alike, one being the start of the other, as when the title was taken from it.
- * Pure.
+ * A listed session's recent from the start of its latest user request, text: its PASTED_TAG tags dropped and the
+ * words inside kept, as shownTitle drops them, on one line (whitespace runs as one space), clipped to RECENT_BYTES
+ * with an ellipsis; nothing when there is no such request or the title (as shown, its ellipsis aside) and the request
+ * begin alike, one being the start of the other, as when the title was taken from it. Pure.
  */
 function recentOf(title: string, text: unknown): { recent?: string } {
   if (typeof text !== "string") return {};
-  const line = text.replace(/\s+/gu, " ").trim();
+  const line = text.replace(PASTED_TAG, " ").replace(/\s+/gu, " ").trim();
   const head = title.replace(/…$/u, "").replace(/\s+/gu, " ").trim();
   if (line === "" || (head !== "" && (line.startsWith(head) || head.startsWith(line)))) return {};
   return {

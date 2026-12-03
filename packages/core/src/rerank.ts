@@ -1297,8 +1297,10 @@ async function mapLimited<T, R>(items: readonly T[], limit: number, fn: (item: T
 
 /**
  * Fallback tournament using single-question choice slices of at most RERANK_CHOICE_SLICE candidates. Each request has
- * one question, avoiding per-question prompt duplication in local systemone servers. Return the failure when any
- * slice fails or does not answer a valid choice.
+ * one question, avoiding per-question prompt duplication in local systemone servers. With two or more slices, the
+ * strongest RERANK_FINALISTS advancing candidates meet in a final: a confident none (choice none, none at least 0.8)
+ * puts every advancing candidate under the threshold and names no winner; otherwise the finalists' blended scores stay
+ * above the advancing candidates left out. Return the failure when any slice fails or does not answer a valid choice.
  */
 async function judgeByChoice(
   ask: Ask,
@@ -1351,12 +1353,19 @@ async function judgeByChoice(
       if (verdict) {
         inputTokens += final.inputTokens;
         const none = verdict.probabilities.get("none") ?? 0;
-        for (const { index, key, score } of finalists) {
-          scores[index] =
-            verdict.choice === "none" && none >= 0.8
-              ? Math.min(underThreshold(threshold), score * (1 - none))
-              : floor + ((1 - floor) * (score + (verdict.probabilities.get(key) ?? 0))) / 2;
-          if (key === verdict.choice) winner = index;
+        if (verdict.choice === "none" && none >= 0.8) {
+          // As in runFinal: every advancing candidate goes under the threshold, not only the finalists, so none
+          // the final never saw outranks the ones it rejected, and no winner is named.
+          for (const { index, score } of advancing) {
+            scores[index] = Math.min(underThreshold(threshold), score * (1 - none));
+          }
+        } else {
+          // Above the first advancing candidate left out of the final too, so none of them outranks a finalist.
+          const above = Math.max(floor, advancing[RERANK_FINALISTS]?.score ?? 0);
+          for (const { index, key, score } of finalists) {
+            scores[index] = above + ((1 - above) * (score + (verdict.probabilities.get(key) ?? 0))) / 2;
+            if (key === verdict.choice) winner = index;
+          }
         }
       }
     }

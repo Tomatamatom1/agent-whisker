@@ -354,3 +354,38 @@ test("taskstate run ends what the command left behind when it exits, and still r
   assert.match(readFileSync(join(run.h, String(recorded?.log)), "utf8"), /finished/);
   assert.match(run.output(), /finished/);
 });
+
+// A leader that exits normally can leave a member that ignores SIGTERM and holds none of its output pipes, so the run's
+// close comes at once: taskstate still waits out the grace period, sends the group SIGKILL and only then records and
+// returns, so nothing the command started outlives the run.
+test("taskstate run ends a SIGTERM-resistant member with no output pipes before it returns after a normal exit", {
+  skip: POSIX_ONLY,
+}, async (t) => {
+  const started = Date.now();
+  const run = startRun(
+    t,
+    `echo $$ > PIDFILE.leader; trap '' TERM; sleep 30 </dev/null >/dev/null 2>&1 & echo $! > PIDFILE; echo leaving`,
+  );
+  let leader = 0;
+  let gc = 0;
+  // The pids are kept here, since the task home with the pid files is removed before this runs.
+  t.after(() => {
+    for (const target of [-leader, gc]) {
+      try {
+        if (target !== 0) process.kill(target, "SIGKILL");
+      } catch {
+        /* gone */
+      }
+    }
+  });
+  const code = await Promise.race([run.closed, new Promise<string>((r) => setTimeout(() => r("timeout"), 3500))]);
+  leader = Number(readFileSync(`${run.pidFile}.leader`, "utf8").trim());
+  gc = run.grandchild();
+  assert.equal(code, 0, `taskstate run did not end within 3.5 s: ${run.output()}`);
+  t.diagnostic(`ended ${Date.now() - started} ms after it started`);
+  assert.equal(alive(gc), false, "the SIGTERM-resistant member was ended before taskstate run returned");
+  assert.throws(() => process.kill(-leader, 0), { code: "ESRCH" }, "the process group no longer exists");
+  const [recorded] = entries(run.h).filter((e) => e.kind === "run");
+  assert.equal(recorded?.exit, 0);
+  assert.match(run.output(), /leaving/);
+});

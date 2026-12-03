@@ -26,7 +26,7 @@ core 负责本地存储：存储的身份标识、日志、blob、reducer、作�
 
 得分分别来自 `answers.p0.noul` 等字段。在段落模式中，若有至少两个得分达到 `AGENT_WHISKER_RERANK_THRESHOLD`（默认 0.5），网关再发一个 `choice` 问题 `questions.best`，比较最多八个入围段落，并允许选 `none`。选中 `none`，或它的概率至少为 0.5 时，所有达到阈值的候选（无论是否入围）都被压到阈值以下，回答为不确定；否则用选择及其概率排列入围段落，选中的段落排第一。文档模式跳过第二阶段。
 
-使用本地 llama-server 时，可将 `#choice` 加在 `AGENT_WHISKER_RERANK_URL` 地址后，例如 `http://127.0.0.1:8788/v1/systemone#choice`。片段不会发往服务器。这样会直接跳过批量请求；多问题批次返回 HTTP 400、413 或 500 时也会切换到相同流程：每个单选问题比较最多十个候选，必要时再进行一次决选；在这里，选中 `none` 且概率至少为 0.8 时才下调候选，而由 `AGENT_WHISKER_RERANK_CHOICE_URL` 设置的第二阶段仍会运行上面的决选。`doctor` 的单段探测仍发送 `questions.a`，类型为 `noul`。
+使用本地 llama-server 时，可将 `#choice` 加在 `AGENT_WHISKER_RERANK_URL` 地址后，例如 `http://127.0.0.1:8788/v1/systemone#choice`。片段不会发往服务器。这样会直接跳过批量请求；多问题批次返回 HTTP 400、413 或 500 时也会切换到相同流程：每个单选问题比较最多十个候选，必要时再进行一次决选；在这里，选中 `none` 且概率至少为 0.8 时，所有晋级候选（不只八个决赛候选）都降到阈值以下，而由 `AGENT_WHISKER_RERANK_CHOICE_URL` 设置的第二阶段仍会运行上面的决选。`doctor` 的单段探测仍发送 `questions.a`，类型为 `noul`。
 
 ## 重排级联
 

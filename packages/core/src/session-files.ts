@@ -2278,7 +2278,7 @@ export function titleOf(
 }
 
 /** The opening and closing tags Claude Code wraps around pasted text, `<pasted_content id="…">` and its end. */
-const PASTED_TAG = /<\/?pasted_content(?:\s[^>]*)?>/gu;
+export const PASTED_TAG = /<\/?pasted_content(?:\s[^>]*)?>/gu;
 
 /**
  * A stored title as answers show it: the PASTED_TAG tags dropped and the words inside kept, also the start of such a

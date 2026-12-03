@@ -131,7 +131,9 @@ export type LaterSearch = { pending: PendingLibrarySearch; shape(found: LibraryS
  * (core's dropped) on any answer; stale appears only when true, with STALE_INDEX_NOTE.
  * rerank: false asks core for no judge.
  * A call without queries searches its question as the one query, and its note says so (QUERIES_FROM_QUESTION).
- * A call the judge ranked without a question has its note say the judge ranked by queries[0] (QUESTION_FROM_QUERIES).
+ * A call the judge ranked without a question has its note name the query the judge ranked by, queries[i]
+ * (questionFromQueries): core's fallbackQuestion, the first with text, or a later one in natural phrasing (CJK, a
+ * sentence) after a first that is a bare ASCII keyword bag.
  * docs maps each doc id in hits and more to `{ version, title, source, scope }` plus its source mark (markFields),
  * stated once per response; document entries and library_read answers (after version) carry the same mark. Sources are
  * read while the handle is open, for the candidates, and checked when the answer is shaped, for the documents it names.

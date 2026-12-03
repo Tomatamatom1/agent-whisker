@@ -375,8 +375,12 @@ export function storeSyncIndex(ctx: CallContext, options?: SyncIndexOptions): Sy
           throw error;
         }
       }
+      // A document that would take the batch past INDEX_BATCH_PREPARED_BYTES first applies the batch before it, so a
+      // document of that size or more is applied alone.
+      const docBytes = preparedBytes(prepared);
+      if (batch.length > 0 && batchBytes + docBytes > INDEX_BATCH_PREPARED_BYTES) flush();
       batch.push({ task, prepared });
-      batchBytes += preparedBytes(prepared);
+      batchBytes += docBytes;
       if (batch.length >= batchDocuments || batchBytes >= INDEX_BATCH_PREPARED_BYTES) flush();
     }
     flush();

@@ -36,6 +36,8 @@ const TEXT_MAX = 600; // each free text in the injected view
 const NOT_COVERED_MAX = 160; // a conclusion's not-covered text in the injected view
 const SESSIONS_SHOWN = 3;
 const KILL_GRACE_MS = 2000; // what a run's command left running gets SIGTERM, then SIGKILL this long after
+const GROUP_POLL_MS = 50; // how often a run waiting on its command's group checks whether it is gone
+const KILL_WAIT_MS = 200; // how long a run waits for its command's group to go after SIGKILL
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 // Agent types are names such as Explore or plugin-scoped ones such as agent-whisker:review.
 const AGENT_TYPE = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/;
@@ -821,12 +823,14 @@ function run(o, tail) {
   // The command's whole process tree ends with the run. On POSIX the command leads a process group of its own
   // (detached), so a signal taskstate is sent (a dispatcher's timeout, Ctrl-C at a terminal, a closed terminal) goes
   // to the group, and what the command leaves running when it exits (a background job holding its output pipes, which
-  // would keep the run from ending) is sent SIGTERM, then SIGKILL after KILL_GRACE_MS. A SIGTERM or SIGHUP comes once
-  // (no one is left to send it again), so it also sends the group SIGKILL KILL_GRACE_MS later: a leader that ignores
-  // it cannot hold the run open. A Ctrl-C is only forwarded: the user at the terminal can press it again or kill.
-  // The group outlives its leader while any member does, so its id is not reused meanwhile. In its own session the command has no controlling
-  // terminal: a prompt that opens /dev/tty (ssh, sudo) cannot ask. On Windows, where a console's Ctrl-C reaches the
-  // command anyway, a SIGTERM or SIGHUP ends the tree with taskkill /T /F.
+  // would keep the run from ending) is sent SIGTERM, then SIGKILL after KILL_GRACE_MS. A member holding none of the
+  // pipes does not delay close, so the run then waits for the group (at most KILL_GRACE_MS, then SIGKILL) before it
+  // records and returns. A SIGTERM or SIGHUP comes once (no one is left to send it again), so it also sends the group
+  // SIGKILL KILL_GRACE_MS later: a leader that ignores it cannot hold the run open. A Ctrl-C is only forwarded: the
+  // user at the terminal can press it again or kill. The group outlives its leader while any member does, so its id is
+  // not reused meanwhile. In its own session the command has no controlling terminal: a prompt that opens /dev/tty
+  // (ssh, sudo) cannot ask. On Windows, where a console's Ctrl-C reaches the command anyway, a SIGTERM or SIGHUP ends
+  // the tree with taskkill /T /F.
   const posix = process.platform !== "win32";
   const child = direct
     ? spawn(direct.file, direct.args, { stdio, windowsHide: true, windowsVerbatimArguments: direct.verbatim })
@@ -875,26 +879,52 @@ function run(o, tail) {
   process.on("SIGINT", posix ? forward("SIGINT") : () => {});
   process.on("SIGTERM", ending("SIGTERM"));
   process.on("SIGHUP", ending("SIGHUP"));
+  let termAt = null; // when the group was sent SIGTERM after its leader exited
+  let reaper = null; // the SIGKILL that follows it
+  const endGroup = () => {
+    if (termAt !== null) return;
+    termAt = Date.now();
+    toGroup("SIGTERM");
+  };
   if (posix)
     child.on("exit", () => {
-      toGroup("SIGTERM");
-      setTimeout(() => toGroup("SIGKILL"), KILL_GRACE_MS).unref();
+      endGroup();
+      reaper = setTimeout(() => toGroup("SIGKILL"), KILL_GRACE_MS);
+      reaper.unref();
     });
   let spawnError = null;
   child.on("error", (err) => {
     spawnError = err;
   });
   child.on("close", (code, signal) => {
-    // Once the group is gone the armed SIGKILL has nothing to end, and taskstate need not wait for it; while a member
-    // is left, it still comes at the end of the grace period.
-    if (killer !== null && !groupAlive()) clearTimeout(killer);
     const exit = code ?? (signal ? 128 + (os.constants.signals[signal] || 0) : 127);
-    try {
-      record(signal, exit);
-    } catch (e) {
-      process.stderr.write(`taskstate: the run finished but was not recorded: ${e.message}\n`);
-    }
-    process.exitCode = exit;
+    const finish = () => {
+      // The group is gone (or what is left cannot be signalled): no armed SIGKILL has anything left to end.
+      if (killer !== null) clearTimeout(killer);
+      if (reaper !== null) clearTimeout(reaper);
+      try {
+        record(signal, exit);
+      } catch (e) {
+        process.stderr.write(`taskstate: the run finished but was not recorded: ${e.message}\n`);
+      }
+      process.exitCode = exit;
+    };
+    if (!posix || !child.pid) return finish();
+    endGroup();
+    if (!groupAlive()) return finish();
+    // A member that holds none of the output pipes (its stdio redirected or closed) can outlive the leader without
+    // keeping close from coming, and ignore SIGTERM: wait for the group, at most the rest of the grace period since
+    // SIGTERM, then send it SIGKILL and wait briefly for it to go, before recording, on timers that keep taskstate
+    // running until then, so nothing the command started outlives the run.
+    const waitGone = (deadline, then) => {
+      const poll = () => (!groupAlive() || Date.now() >= deadline ? then() : setTimeout(poll, GROUP_POLL_MS));
+      poll();
+    };
+    waitGone(termAt + KILL_GRACE_MS, () => {
+      if (!groupAlive()) return finish();
+      toGroup("SIGKILL");
+      waitGone(Date.now() + KILL_WAIT_MS, finish);
+    });
   });
   function record(signal, exit) {
     fs.closeSync(fd);

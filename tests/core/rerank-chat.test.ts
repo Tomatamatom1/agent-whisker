@@ -715,6 +715,43 @@ test("a final none at threshold 0 leaves two or more gateway passages unsure, ne
   for (const item of result.more ?? []) assert.ok((item.relevance ?? 0) < 0, `${item.relevance}`);
 });
 
+test("a #choice final none rejects all ten passages advancing from two slices, not only its eight finalists", async (t) => {
+  const { dir, store } = setupSearch(t);
+  ingestLamps(store, dir, 20);
+  for (const threshold of ["0.5", "0"]) {
+    const sent: number[] = [];
+    const host = fakeHost({
+      homeDir: dir,
+      env: {
+        ...TEST_RERANK_ENV,
+        AGENT_WHISKER_RERANK_URL: `${TEST_RERANK_ENV.AGENT_WHISKER_RERANK_URL}#choice`,
+        AGENT_WHISKER_RERANK_THRESHOLD: threshold,
+      },
+      fetch: async (_url, { body }) => {
+        const batch = JSON.parse(body) as { state: { passages: Record<string, unknown> } };
+        const keys = Object.keys(batch.state.passages);
+        sent.push(keys.length);
+        // A slice of ten advances its first five (each at 0.15); the final of eight answers none with certainty.
+        const probabilities =
+          keys.length === 8
+            ? { ...Object.fromEntries(keys.map((key) => [key, 0])), none: 1 }
+            : { ...Object.fromEntries(keys.map((key, i) => [key, i < 5 ? 0.15 : 0])), none: 0.25 };
+        return Response.json({
+          answers: { best: { choice: keys.length === 8 ? "none" : keys[0], probabilities } },
+        });
+      },
+    });
+    const result = await passages(store, host, { limit: 20 });
+    assert.deepEqual(sent, [10, 10, 8], `threshold ${threshold}: two slices of ten, a final of eight`);
+    assert.equal(result.rerank.applied, true);
+    assert.equal(result.confident, false, `threshold ${threshold}: the two non-finalists do not leapfrog`);
+    assert.deepEqual(result.hits, []);
+    for (const item of result.more ?? []) {
+      assert.ok((item.relevance ?? 1) < Number(threshold), `threshold ${threshold}: ${item.relevance}`);
+    }
+  }
+});
+
 // ---------------------------------------------------------------------------
 // The question a call without one is judged by
 // ---------------------------------------------------------------------------

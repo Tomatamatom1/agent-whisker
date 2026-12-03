@@ -95,6 +95,22 @@ test("batched and per-document builds of the same store have the same rows", (t)
   }
 });
 
+test("a document of 4 Mi prepared units or more is applied alone, after the small batch before it commits", (t) => {
+  const { home, store } = storeWith(t, 3);
+  // Sorted after the three notes by its title; about 4.5 Mi units of prepared text, over INDEX_BATCH_PREPARED_BYTES.
+  craftVersion(store, putDoc(store, "note 99 huge"), `# Huge\n\n${"hugeword ".repeat(500_000)}\n`);
+  // A small note sorted after it, which must not share its transaction either.
+  craftVersion(store, putDoc(store, "note zz"), "# Note zz\n\nbatchwordzz body\n");
+  const seen: number[] = [];
+  setHook(t, "afterDocument", () => {
+    seen.push(committedDocs(home));
+  });
+  assert.deepEqual(store.syncIndex(), { added: 5, replaced: 0, removed: 0, failed: 0 });
+  // The three small notes commit first, then the long document in a transaction of its own, then the last note.
+  assert.deepEqual(seen, [3, 3, 3, 4, 5]);
+  assertIndexMatchesState(home, "after the oversized document");
+});
+
 test("a newer sync between two batches rolls back only the batch it superseded", (t) => {
   const { home, store, docs } = storeWith(t, 5);
   const other = open(t, home);
