@@ -16,6 +16,7 @@ const DSH = join(import.meta.dirname, "..", "..", "packages", "dsh-plugin", "ind
 /** The variables both checks refuse to see set. */
 const COMMON = [
   "AGENT_WHISKER_TASK_AGENT",
+  "AGENT_WHISKER_TASK_MODEL",
   "AGENT_WHISKER_TASK_SESSION",
   "CODEX_SESSION_ID",
   "PI_SESSION_ID",
@@ -92,6 +93,7 @@ function scriptVerdict(home: string, command: string): Verdict {
   for (const k of Object.keys(env)) if (k.startsWith("GIT_")) delete env[k];
   delete env.AGENT_WHISKER_TASK_SESSION;
   delete env.AGENT_WHISKER_TASK_AGENT;
+  delete env.AGENT_WHISKER_TASK_MODEL;
   const r = spawnSync(process.execPath, [BIN, "hook", "pre-bash"], { encoding: "utf8", input, cwd: home, env });
   assert.equal(r.status, 0, r.stderr);
   if (r.stdout === "") return "pass";

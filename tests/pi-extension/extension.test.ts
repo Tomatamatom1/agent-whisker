@@ -1389,7 +1389,7 @@ test("the package manifests: pi finds the extension and the skill in its package
       name: "agent-whisker",
       version: root.version,
       min_herdr_version: "0.9.0",
-      platforms: ["macos", "linux"],
+      platforms: ["macos"],
     },
     tables: {
       events: [{ on: "pane.agent_status_changed", command: ["agent-whisker", "nudge", "--from-herdr"] }],

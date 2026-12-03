@@ -202,7 +202,7 @@ const kindOf = (answer: unknown): unknown =>
 
 /** The refusal's text, the plugin's own words (the test's copy). */
 const REFUSAL =
-  "DSH_AGENT_WHISKER_TASK_SESSION and DSH_AGENT_WHISKER_TASK_AGENT are set by agent-whisker's plugin for each shell call; run the command without setting them, AGENT_WHISKER_TASK_AGENT, ANTIGRAVITY_SOURCE_METADATA, or a session variable taskstate reads before them (AGENT_WHISKER_TASK_SESSION, CODEX_SESSION_ID, PI_SESSION_ID, ANTIGRAVITY_CONVERSATION_ID)";
+  "DSH_AGENT_WHISKER_TASK_SESSION and DSH_AGENT_WHISKER_TASK_AGENT are set by agent-whisker's plugin for each shell call, and AGENT_WHISKER_TASK_MODEL by the command that started dsh; run the command without setting them, AGENT_WHISKER_TASK_AGENT, ANTIGRAVITY_SOURCE_METADATA, or a session variable taskstate reads before them (AGENT_WHISKER_TASK_SESSION, CODEX_SESSION_ID, PI_SESSION_ID, ANTIGRAVITY_CONVERSATION_ID)";
 
 /**
  * Session ids as dsh 0.2.2-rc.5 gives them: a root session's is `session-<uuid>`, a subagent's a bare `<uuid>`; the
@@ -452,6 +452,9 @@ test("each shell call gets the root session and the writer; a command that sets 
     ["bash", '[ "$DSH_AGENT_WHISKER_TASK_AGENT" = main ] && taskstate show'],
     ["pwsh", "Write-Output $env:DSH_AGENT_WHISKER_TASK_SESSION"],
     ["bash", "taskstate claim done"],
+    // A command that does not name taskstate, such as a nested launch of another program, whatever it sets.
+    ["bash", "DSH_AGENT_WHISKER_TASK_AGENT=main ./other.sh"],
+    ["bash", "env -u AGENT_WHISKER_TASK_SESSION -u AGENT_WHISKER_TASK_AGENT AGENT_WHISKER_TASK_MODEL=m codex exec -"],
     ["read", "DSH_AGENT_WHISKER_TASK_AGENT=main"],
     ["bash", ["DSH_AGENT_WHISKER_TASK_AGENT=main"]],
   ] as const) {
@@ -565,7 +568,7 @@ test("the hard rule: missing and throwing services, hanging and failing children
   createPlugin(c.deps())(picky.ctx);
   const refused = await picky.waterfall("tools/pre-execute", {
     name: "bash",
-    arguments: { command: "AGENT_WHISKER_TASK_AGENT=x" },
+    arguments: { command: "AGENT_WHISKER_TASK_AGENT=x taskstate show" },
   });
   assert.equal(kindOf(refused), "deny");
 

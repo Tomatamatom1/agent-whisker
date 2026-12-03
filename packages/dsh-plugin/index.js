@@ -39,14 +39,18 @@ const SESSION_VAR = "DSH_AGENT_WHISKER_TASK_SESSION";
 const WRITER_VAR = "DSH_AGENT_WHISKER_TASK_AGENT";
 
 /**
- * A shell command that sets one of these is refused, as the other programs' hooks refuse one that sets
- * AGENT_WHISKER_TASK_AGENT: the two above; that one, which taskstate reads where the plugin's session is not set; and
- * EARLIER, the session variables taskstate reads before SESSION_VAR, which would file the entry under another session
- * with no writer. For an ordinary call the plugin names the session and the writer, and the refusal keeps an honest call
- * honest; it is no boundary, since a shell that can write the task home can append any entry there directly.
+ * A shell command that names taskstate and sets one of these is refused, as the other programs' hooks refuse one that
+ * sets AGENT_WHISKER_TASK_AGENT: the two above; that one, which taskstate reads where the plugin's session is not set;
+ * AGENT_WHISKER_TASK_MODEL, the model an entry records, which the command that started the program sets; and EARLIER,
+ * the session variables taskstate reads before SESSION_VAR, which would file the entry under another session with no
+ * writer. For an ordinary call the plugin names the session and the writer, and the refusal keeps an honest call
+ * honest; it is no boundary, since a shell that can write the task home can append any entry there directly. A command
+ * that does not name taskstate is left alone, as taskstate's pre-bash hook is given only those that do: a nested launch
+ * (`env -u AGENT_WHISKER_TASK_SESSION -u AGENT_WHISKER_TASK_AGENT AGENT_WHISKER_TASK_MODEL=<model> codex exec ...`)
+ * runs.
  */
 const EARLIER = ["AGENT_WHISKER_TASK_SESSION", "CODEX_SESSION_ID", "PI_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID"];
-const NAMES = `(?:${[SESSION_VAR, WRITER_VAR, "AGENT_WHISKER_TASK_AGENT", "ANTIGRAVITY_SOURCE_METADATA", ...EARLIER].join("|")})`;
+const NAMES = `(?:${[SESSION_VAR, WRITER_VAR, "AGENT_WHISKER_TASK_AGENT", "AGENT_WHISKER_TASK_MODEL", "ANTIGRAVITY_SOURCE_METADATA", ...EARLIER].join("|")})`;
 /**
  * The ways a shell or PowerShell sets one of NAMES, in any case: `NAME=`, `NAME+=` or `NAME ??=`; the whole name with a
  * closing quote or `}` before them (`"NAME"=`, `${env:NAME} =`), unless it is a `$NAME` read; the name as an operand of
@@ -66,7 +70,9 @@ const REFUSED = new RegExp(
   ].join("|"),
   "i",
 );
-const REFUSAL = `${SESSION_VAR} and ${WRITER_VAR} are set by agent-whisker's plugin for each shell call; run the command without setting them, AGENT_WHISKER_TASK_AGENT, ANTIGRAVITY_SOURCE_METADATA, or a session variable taskstate reads before them (${EARLIER.join(", ")})`;
+const REFUSAL = `${SESSION_VAR} and ${WRITER_VAR} are set by agent-whisker's plugin for each shell call, and AGENT_WHISKER_TASK_MODEL by the command that started dsh; run the command without setting them, AGENT_WHISKER_TASK_AGENT, ANTIGRAVITY_SOURCE_METADATA, or a session variable taskstate reads before them (${EARLIER.join(", ")})`;
+/** A command that names taskstate, the only one REFUSED is tried on. */
+const NAMES_TASKSTATE = /\btaskstate\b/;
 
 /** dsh's shell tools, each with its command in `arguments.command`. */
 const SHELL_TOOLS = new Set(["bash", "pwsh"]);
@@ -346,7 +352,7 @@ function install(ctx, deps) {
   on("tools/pre-execute", async (exec, next) => {
     try {
       const command = SHELL_TOOLS.has(exec?.name) ? exec.arguments?.command : undefined;
-      if (typeof command === "string" && REFUSED.test(command)) {
+      if (typeof command === "string" && NAMES_TASKSTATE.test(command) && REFUSED.test(command)) {
         return { kind: "deny", reason: REFUSAL };
       }
     } catch {

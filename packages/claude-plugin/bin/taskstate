@@ -35,6 +35,7 @@ const VIEW_MAX = 6000;
 const TEXT_MAX = 600; // each free text in the injected view
 const NOT_COVERED_MAX = 160; // a conclusion's not-covered text in the injected view
 const SESSIONS_SHOWN = 3;
+const KILL_GRACE_MS = 2000; // what a run's command left running gets SIGTERM, then SIGKILL this long after
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 // Agent types are names such as Explore or plugin-scoped ones such as agent-whisker:review.
 const AGENT_TYPE = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/;
@@ -49,6 +50,7 @@ const PREFIX = {
   park: "P",
   unpark: "U",
   hold: "H",
+  withdrawal: "W",
 };
 const VERDICTS = ["met", "not-met", "not-verified"];
 const USE_LINES = [
@@ -152,6 +154,19 @@ const agentOf = () => {
   if (more.length || !SAFE_ID.test(id) || type === undefined || (type && !AGENT_TYPE.test(type))) return null;
   return { type: type || null, id };
 };
+// The model the writer runs on, as the command that started its program says in AGENT_WHISKER_TASK_MODEL (for example
+// `AGENT_WHISKER_TASK_MODEL=gpt-6.2-astra codex exec ...`): trimmed, one line of at most 128 characters with no control,
+// format or private-use character; null when unset or not of that form. No program sets it on its own, so an entry
+// written without it names no model. The pre-bash hook refuses a taskstate call that sets it (SETS_WRITER_OR_SESSION).
+const MODEL_VAR = "AGENT_WHISKER_TASK_MODEL";
+const MODEL_FORM = /^[^\p{C}\p{Z}](?:[^\p{C}\p{Zl}\p{Zp}]{0,126}[^\p{C}\p{Z}])?$/u;
+const modelLabel = (m) => (typeof m === "string" && MODEL_FORM.test(m) ? m : null);
+const modelOf = () => modelLabel((process.env[MODEL_VAR] ?? "").trim());
+// Whether two entries' models are the same model: both recorded, equal in any case.
+const sameModel = (a, b) => {
+  const [x, y] = [modelLabel(a), modelLabel(b)];
+  return x !== null && y !== null && x.toLowerCase() === y.toLowerCase();
+};
 function agentLabel(agent) {
   if (agent === "main") return agent;
   if (typeof agent?.id !== "string" || !SAFE_ID.test(agent.id)) return null;
@@ -173,9 +188,10 @@ function wellFormed(e) {
   if (typeof e.id !== "string" || !ID_FORM.test(e.id) || e.id[0] !== PREFIX[e.kind]) return false;
   if (typeof e.task !== "string" || !/^T[1-9][0-9]*$/.test(e.task) || (e.kind === "task" && e.task !== e.id))
     return false;
-  const needsFor = e.kind === "run" || e.kind === "conclusion";
+  const needsFor = e.kind === "run" || e.kind === "conclusion" || e.kind === "withdrawal";
   const forOk = typeof e.for === "string" ? EXPECTATION_ID.test(e.for) : e.for == null && !needsFor;
   if (!forOk) return false;
+  if (e.kind === "withdrawal") return e.by == null || (typeof e.by === "string" && EXPECTATION_ID.test(e.by));
   if (e.kind !== "conclusion") return true;
   const ids = Array.isArray(e.basis) ? e.basis : [];
   return VERDICTS.includes(e.verdict) && ids.length > 0 && ids.every((b) => typeof b === "string" && ID_FORM.test(b));
@@ -258,6 +274,7 @@ function nextId(st, kind) {
 }
 
 function entry(st, kind, task, fields, id = nextId(st, kind)) {
+  const model = modelOf();
   return {
     id,
     kind,
@@ -265,6 +282,7 @@ function entry(st, kind, task, fields, id = nextId(st, kind)) {
     at: new Date().toISOString(),
     session: sessionId(),
     agent: agentOf(),
+    ...(model ? { model } : {}),
     cwd: process.cwd(),
     ...fields,
   };
@@ -391,6 +409,11 @@ function expectation(st, E, given) {
   if (given && given !== e.task) fail(`${E} belongs to ${e.task}, not ${given}`);
   return e;
 }
+// The latest withdrawal of expectation E (its id), or null: the user cancelled E or replaced it by another expectation
+// (by). A later withdrawal of the same expectation takes the place of an earlier one.
+const withdrawnOf = (st, E) => st.entries.findLast((e) => e.kind === "withdrawal" && e.for === E) ?? null;
+// A withdrawal as the view and facts write it: `withdrawn W1 — superseded by E2: "<reason>"`, the reason quoted by q.
+const withdrawnText = (w, q) => `withdrawn ${w.id}${w.by ? ` — superseded by ${w.by}` : ""}: ${q(String(w.reason ?? ""))}`;
 
 // ---------- facts: a pure function of the state and the files as they are now ----------
 const fileHashes = new Map();
@@ -414,6 +437,7 @@ function hashFile(p) {
 // a passing run that is not void is usable, and only usable runs support "met" or show a check seen red.
 function factsFor(st, E) {
   const runs = st.entries.filter((e) => e.kind === "run" && e.for === E.id);
+  const withdrawn = withdrawnOf(st, E.id);
   const red = runs.filter((r) => r.exit !== 0);
   const passing = runs.filter((r) => r.exit === 0 && !r.expect_fail);
   const changed = new Map();
@@ -433,7 +457,9 @@ function factsFor(st, E) {
   const usable = passing.filter((r) => !changed.has(r.id) && !failed.has(r.id));
   // Red runs on the command of a usable run: the runs the core rule reads, and the ones "seen red" names.
   const seenRed = red.filter((f) => usable.some((r) => r.command === f.command));
+  // A withdrawn expectation needs no run: nothing is concluded on it, so nothing stands against "met".
   const reasons = [];
+  if (withdrawn) return { runs, passing, usable, changed, failed, seenRed, reasons, withdrawn };
   if (!passing.length) reasons.push("no passing run");
   else if (!usable.length) {
     if (changed.size)
@@ -445,7 +471,7 @@ function factsFor(st, E) {
   }
   if (E.core && !seenRed.length && (usable.length || !red.length))
     reasons.push("core expectation with no failing run of the same command");
-  return { runs, passing, usable, changed, failed, seenRed, reasons };
+  return { runs, passing, usable, changed, failed, seenRed, reasons, withdrawn };
 }
 
 // A commit id as facts shows it, its first 12 characters; null for a run that recorded none (no git work tree, or a
@@ -462,12 +488,19 @@ function factsText(st, T) {
   for (const E of exps) {
     const f = factsFor(st, E);
     lines.push(`${E.id}${E.core ? " (core)" : ""}: ${oneLine(E.text)}`);
+    if (f.withdrawn) {
+      const w = f.withdrawn;
+      lines.push(
+        `  withdrawn (${w.id}: ${quoted(oneLine(w.reason)).text})${w.by ? `, superseded by ${w.by}` : ""}; it takes no conclusion`,
+      );
+    }
     if (!f.runs.length) lines.push("  runs: none");
     for (const r of f.runs) {
       const c = shortCommit(r.commit);
       const code = c ? ` on commit ${c}${r.dirty ? " with uncommitted changes" : ""}` : ", no commit recorded";
+      const model = modelLabel(r.model);
       lines.push(
-        `  ${r.id} exit ${r.exit}${r.expect_fail ? " (expect-fail)" : ""}${code}: ${clip(oneLine(r.command), 160)}`,
+        `  ${r.id} exit ${r.exit}${r.expect_fail ? " (expect-fail)" : ""}${code}${model ? `, model ${quoted(model).text}` : ""}: ${clip(oneLine(r.command), 160)}`,
       );
     }
     lines.push(`  passing runs: ${f.passing.map((r) => r.id).join(", ") || "none"}`);
@@ -524,6 +557,7 @@ const runJson = (r) => ({
   started: r.started ?? null,
   session: r.session ?? null,
   agent: agentLabel(r.agent),
+  model: modelLabel(r.model),
   log: typeof r.log === "string" ? r.log : null,
   targets: (r.targets || []).map((t) => t.path),
 });
@@ -543,20 +577,44 @@ function factsJson(st, E) {
     changed: Object.fromEntries(f.changed),
     failed: Object.fromEntries(f.failed),
     reasons: f.reasons,
-    canBeMet: f.reasons.length === 0,
+    canBeMet: f.reasons.length === 0 && !f.withdrawn,
+    withdrawn: f.withdrawn
+      ? { id: f.withdrawn.id, reason: String(f.withdrawn.reason ?? ""), ...(f.withdrawn.by ? { by: f.withdrawn.by } : {}) }
+      : null,
   };
 }
+// Whether conclusion v of the task whose entries are es is a self-review, and why. sameSession: every run its basis
+// names was recorded by the writer of the conclusion itself (the same session and the same agent), so no other
+// writer's run stands behind it; a review that runs a recorded command again and names both runs, as the review agent
+// does, is not one, and a subagent has an agent of its own, so it is not its main session. sameModel: the conclusion
+// names a model (AGENT_WHISKER_TASK_MODEL) and a run of the task by an implementing writer (a session that wrote no
+// conclusion on the task) names the same one, in any case: the work and its review ran on one model.
+function selfReviewOf(st, es, v) {
+  const basisRuns = v.basis.map((b) => st.byId.get(b)).filter((e) => e?.kind === "run");
+  const sameSession =
+    !!v.session &&
+    basisRuns.length > 0 &&
+    basisRuns.every((r) => r.session === v.session && agentLabel(r.agent) === agentLabel(v.agent));
+  const reviewers = new Set(es.filter((e) => e.kind === "conclusion").map((e) => e.session ?? null));
+  const model =
+    modelLabel(v.model) !== null &&
+    es.some((r) => r.kind === "run" && !(r.session && reviewers.has(r.session)) && sameModel(r.model, v.model));
+  return { sameSession, sameModel: model, selfReview: sameSession || model };
+}
+// How the view and conclude name a self-review: `self-review (same session)`, `(same model)` or both; "" for none.
+const selfReviewText = (s) =>
+  s.selfReview
+    ? `self-review (${[s.sameSession && "same session", s.sameModel && "same model"].filter(Boolean).join(" and ")})`
+    : "";
 // The latest conclusion of E as JSON, or null. stale: a run of E was recorded after the conclusion, or the conclusion
-// is "met" and E cannot be concluded "met" now (a target changed or the command failed again). selfReview: every run
-// its basis names was recorded by the writer of the conclusion itself (the same session and the same agent), so no
-// other writer's run stands behind it. A review that runs a recorded command again and names both runs, as the review
-// agent does, is not a self-review; a subagent has an agent of its own, so it is not its main session.
+// is "met" and E cannot be concluded "met" now (a target changed or the command failed again). selfReview, with
+// sameSession and sameModel: selfReviewOf.
 function conclusionJson(st, es, E, facts) {
   const v = es.filter((e) => e.kind === "conclusion" && e.for === E.id).pop();
   if (!v) return null;
   const at = es.indexOf(v);
   const later = es.slice(at + 1).some((e) => e.kind === "run" && e.for === E.id);
-  const basisRuns = v.basis.map((b) => st.byId.get(b)).filter((e) => e?.kind === "run");
+  const self = selfReviewOf(st, es, v);
   return {
     id: v.id,
     verdict: v.verdict,
@@ -565,11 +623,11 @@ function conclusionJson(st, es, E, facts) {
     at: v.at ?? null,
     session: v.session ?? null,
     agent: agentLabel(v.agent),
+    model: modelLabel(v.model),
     stale: later || (v.verdict === "met" && facts.reasons.length > 0),
-    selfReview:
-      !!v.session &&
-      basisRuns.length > 0 &&
-      basisRuns.every((r) => r.session === v.session && agentLabel(r.agent) === agentLabel(v.agent)),
+    selfReview: self.selfReview,
+    sameSession: self.sameSession,
+    sameModel: self.sameModel,
   };
 }
 function taskJson(st, T) {
@@ -595,7 +653,14 @@ function listJson(st) {
       const marks = exps.map((E) => {
         const facts = factsFor(st, E);
         const v = conclusionJson(st, es, E, facts);
-        return { id: E.id, core: !!E.core, verdict: v?.verdict ?? null, stale: v?.stale ?? false, usable: facts.usable.length };
+        return {
+          id: E.id,
+          core: !!E.core,
+          verdict: v?.verdict ?? null,
+          stale: v?.stale ?? false,
+          usable: facts.usable.length,
+          withdrawn: facts.withdrawn ? facts.withdrawn.id : null,
+        };
       });
       return { ...taskJson(st, t.id), expectations: marks, gaps: es.filter((e) => e.kind === "gap").length };
     });
@@ -611,7 +676,15 @@ function showJson(st, T) {
     });
   const claims = es
     .filter((e) => e.kind === "claim")
-    .map((c) => ({ id: c.id, for: c.for ?? null, text: String(c.text ?? ""), at: c.at ?? null, session: c.session ?? null, agent: agentLabel(c.agent) }));
+    .map((c) => ({
+      id: c.id,
+      for: c.for ?? null,
+      text: String(c.text ?? ""),
+      at: c.at ?? null,
+      session: c.session ?? null,
+      agent: agentLabel(c.agent),
+      model: modelLabel(c.model),
+    }));
   const gaps = es
     .filter((e) => e.kind === "gap")
     .map((g) => ({ id: g.id, text: String(g.text ?? ""), check: g.check ?? null, at: g.at ?? null, session: g.session ?? null }));
@@ -654,15 +727,18 @@ function viewText(st, T, { cut = false, extra = [] } = {}) {
   body.push(exps.length ? "Expectations:" : "Expectations: none recorded");
   for (const E of exps) {
     const v = es.filter((e) => e.kind === "conclusion" && e.for === E.id).pop();
-    const { passing, usable } = factsFor(st, E);
+    const { passing, usable, withdrawn } = factsFor(st, E);
     const writer = agentLabel(v?.agent);
+    const model = modelLabel(v?.model);
+    const self = v ? selfReviewText(selfReviewOf(st, es, v)) : "";
     const concl = v
       ? `conclusion ${v.id}: ${v.verdict} (basis ${v.basis.join(", ")})${v.not_covered ? `; not covered: ${text(v.not_covered, NOT_COVERED_MAX)}` : ""}`
       : "no conclusion";
     const runs = `usable passing runs: ${usable.length}${usable.length < passing.length ? ` of ${passing.length}` : ""}`;
+    const marks = [E.core && "core", withdrawn && withdrawnText(withdrawn, (s) => text(s, TEXT_MAX))].filter(Boolean);
     body.push(
-      `- ${E.id}${E.core ? " (core)" : ""}: ${text(E.text, TEXT_MAX)}`,
-      `  ${concl}${writer ? `; agent: ${writer}` : ""}; ${runs}`,
+      `- ${E.id}${marks.length ? ` (${marks.join(", ")})` : ""}: ${text(E.text, TEXT_MAX)}`,
+      `  ${concl}${writer ? `; agent: ${writer}` : ""}${model ? `; model ${text(model, TEXT_MAX)}` : ""}${self ? `; ${self}` : ""}; ${runs}`,
     );
   }
   const claims = es
@@ -742,28 +818,50 @@ function run(o, tail) {
   const tree = gitState(); // before the command starts, which may change the tree itself
   const started = new Date();
   const stdio = ["inherit", "pipe", "pipe"];
+  // The command's whole process tree ends with the run. On POSIX the command leads a process group of its own
+  // (detached), so a signal taskstate is sent (a dispatcher's timeout, Ctrl-C at a terminal, a closed terminal) goes
+  // to the group, and what the command leaves running when it exits (a background job holding its output pipes, which
+  // would keep the run from ending) is sent SIGTERM, then SIGKILL after KILL_GRACE_MS. The group outlives its leader
+  // while any member does, so its id is not reused meanwhile. In its own session the command has no controlling
+  // terminal: a prompt that opens /dev/tty (ssh, sudo) cannot ask. On Windows, where a console's Ctrl-C reaches the
+  // command anyway, a SIGTERM or SIGHUP ends the tree with taskkill /T /F.
+  const posix = process.platform !== "win32";
   const child = direct
     ? spawn(direct.file, direct.args, { stdio, windowsHide: true, windowsVerbatimArguments: direct.verbatim })
-    : process.platform === "win32"
+    : !posix
       ? spawn(shell, ["-c", command], { stdio, windowsHide: true })
-      : spawn(command, { shell, stdio });
+      : spawn(command, { shell, stdio, detached: true });
   const tee = (dst) => (d) => {
     dst.write(d);
     fs.writeSync(fd, d);
   };
   child.stdout.on("data", tee(process.stdout));
   child.stderr.on("data", tee(process.stderr));
-  const ignore = () => {};
+  const toGroup = (sig) => {
+    try {
+      if (child.pid) process.kill(-child.pid, sig);
+    } catch {
+      /* ESRCH: the group is gone */
+    }
+  };
   const forward = (sig) => () => {
+    if (posix) return toGroup(sig);
+    if (child.pid)
+      spawnSync("taskkill", ["/T", "/F", "/PID", String(child.pid)], { stdio: "ignore", windowsHide: true });
     try {
       child.kill(sig);
     } catch {
       /* gone */
     }
   };
-  process.on("SIGINT", ignore);
+  process.on("SIGINT", posix ? forward("SIGINT") : () => {});
   process.on("SIGTERM", forward("SIGTERM"));
   process.on("SIGHUP", forward("SIGHUP"));
+  if (posix)
+    child.on("exit", () => {
+      toGroup("SIGTERM");
+      setTimeout(() => toGroup("SIGKILL"), KILL_GRACE_MS).unref();
+    });
   let spawnError = null;
   child.on("error", (err) => {
     spawnError = err;
@@ -813,6 +911,7 @@ function run(o, tail) {
 const USAGE = `taskstate: the task state of agent sessions (state in ${HOME})
   taskstate open "<goal>"                         new task; attaches this session
   taskstate expect "<text>" [--core]              an expectation; --core marks an effect the user asked for
+  taskstate withdraw <E> --reason "<text>" [--by <E'>]   the user cancelled E, or replaced it by E'; quote them
   taskstate run --for <E> [--expect-fail] [--target <path>]... -- <command...>
   taskstate claim "<text>" [--for <E>]            what an agent says; never evidence
   taskstate attach <T> | close <T>
@@ -823,7 +922,8 @@ const USAGE = `taskstate: the task state of agent sessions (state in ${HOME})
   (list, show, facts and where take --json: one line of JSON with "schema": 1)
   taskstate conclude <E> met|not-met|not-verified --basis <id,id...> [--not-covered "<text>"]
   taskstate gap "<text>" [--check "<proposed command>"]
-Pass --task <T> to name the task explicitly on an evidence write.`;
+Pass --task <T> to name the task explicitly on an evidence write.
+Set AGENT_WHISKER_TASK_MODEL in the command that starts a program to record the model its entries were written on.`;
 
 const OPTIONS = {
   task: { type: "string" },
@@ -835,10 +935,13 @@ const OPTIONS = {
   "not-covered": { type: "string" },
   check: { type: "string" },
   json: { type: "boolean" },
+  reason: { type: "string" },
+  by: { type: "string" },
 };
 const ALLOWED = {
   open: [],
   expect: ["task", "core"],
+  withdraw: ["task", "reason", "by"],
   run: ["task", "for", "expect-fail", "target"],
   claim: ["task", "for"],
   attach: [],
@@ -905,6 +1008,24 @@ function cli(argv) {
         }).id,
       );
     }
+    case "withdraw": {
+      const [E] = p;
+      if (!E || p.length !== 1) fail('usage: taskstate withdraw <E> --reason "<text>" [--by <E\'>] [--task <T>]');
+      const reason = String(o.reason ?? "").trim();
+      if (!reason) fail('withdraw needs --reason "<text>": why the user cancelled or replaced the expectation, in their words');
+      return out(
+        withLock(() => {
+          const st = load();
+          const ex = expectation(st, E, o.task);
+          requireOpen(st, ex.task);
+          if (o.by !== undefined) {
+            if (o.by === E) fail(`${E} cannot be superseded by itself`);
+            expectation(st, o.by, ex.task);
+          }
+          return append(entry(st, "withdrawal", ex.task, { for: E, reason, by: o.by ?? null }));
+        }).id,
+      );
+    }
     case "gap": {
       const t = text(p, "text");
       return out(
@@ -925,26 +1046,35 @@ function cli(argv) {
         .map((s) => s.trim())
         .filter(Boolean);
       if (!basis.length) fail("conclude needs --basis <id,id...>: the entries the conclusion rests on");
-      return out(
-        withLock(() => {
-          const st = load();
-          const ex = expectation(st, E, o.task);
-          requireOpen(st, ex.task);
-          for (const b of basis) if (st.byId.get(b)?.task !== ex.task) fail(`basis ${b} is not an entry of ${ex.task}`);
-          const { reasons } = factsFor(st, ex);
-          if (verdict === "met" && reasons.length)
-            fail(`conclude met is refused for ${E}: ${reasons.map((r) => `cannot be "met": ${r}`).join("; ")}`);
-          return append(
-            entry(st, "conclusion", ex.task, {
-              for: E,
-              verdict,
-              basis,
-              not_covered: o["not-covered"] ?? null,
-              seen: lastOf(st, ex.task).id,
-            }),
+      const v = withLock(() => {
+        const st = load();
+        const ex = expectation(st, E, o.task);
+        requireOpen(st, ex.task);
+        for (const b of basis) if (st.byId.get(b)?.task !== ex.task) fail(`basis ${b} is not an entry of ${ex.task}`);
+        const { reasons, withdrawn } = factsFor(st, ex);
+        if (withdrawn)
+          fail(
+            `${E} was withdrawn (${withdrawn.id}: ${quoted(oneLine(withdrawn.reason)).text}); a withdrawn expectation takes no conclusion${withdrawn.by ? `: conclude ${withdrawn.by}, which supersedes it` : ""}`,
           );
-        }).id,
-      );
+        if (verdict === "met" && reasons.length)
+          fail(`conclude met is refused for ${E}: ${reasons.map((r) => `cannot be "met": ${r}`).join("; ")}`);
+        const e = append(
+          entry(st, "conclusion", ex.task, {
+            for: E,
+            verdict,
+            basis,
+            not_covered: o["not-covered"] ?? null,
+            seen: lastOf(st, ex.task).id,
+          }),
+        );
+        indexEntry(st, e);
+        return { e, self: selfReviewText(selfReviewOf(st, ofTask(st, ex.task), e)) };
+      });
+      if (v.self)
+        process.stderr.write(
+          `taskstate: ${v.e.id} is a ${v.self}: the work it concludes on was not reviewed by another writer and model\n`,
+        );
+      return out(v.e.id);
     }
     case "attach":
     case "close":
@@ -1050,11 +1180,15 @@ const EVENTS = {
 // interactive terminal and VS Code sessions on a direct Anthropic API connection, apart from the cases it lists, and
 // that a hook need not change for a denial that does come: Claude can send the rewritten command again, and one that
 // already starts with the export this hook would write passes unchanged.
-// For an ordinary call the hook names the writer and the program names the session, so a command that sets the
-// variable itself, or one of SESSION_VARS, is denied (SETS_WRITER_OR_SESSION): the check keeps an honest call honest.
+// For an ordinary call the hook names the writer, the program names the session and the command that started the
+// program names its model (MODEL_VAR), so a command that sets the writer variable itself, MODEL_VAR or one of
+// SESSION_VARS, is denied (SETS_WRITER_OR_SESSION): the check keeps an honest call honest. A command that does not name
+// taskstate is never given to the check, so a nested launch such as
+// `env -u AGENT_WHISKER_TASK_SESSION -u AGENT_WHISKER_TASK_AGENT AGENT_WHISKER_TASK_MODEL=<model> codex exec ...`, which
+// files the child program's entries under its own session and model, runs as long as its line does not name taskstate.
 // It is no boundary: it sees only the calls the hook is given, and a shell that can write the task home can append any
 // entry to state.jsonl directly.
-const WRITER_OR_SESSION = `(?:AGENT_WHISKER_TASK_AGENT|${AGY_SOURCE}|${SESSION_VARS.join("|")})`;
+const WRITER_OR_SESSION = `(?:AGENT_WHISKER_TASK_AGENT|${MODEL_VAR}|${AGY_SOURCE}|${SESSION_VARS.join("|")})`;
 // A command that sets one of the names in a way a shell or PowerShell assigns a variable, in any case (PowerShell's and
 // Windows' names have none): `NAME=`, `NAME+=` or `NAME ??=`; the whole name with a closing quote or `}` before them
 // (`"NAME"=`, `${env:NAME} =`), unless it is a `$NAME` read; the name as an operand of declare, typeset, export,
@@ -1086,14 +1220,16 @@ function preBash(input) {
   if (SETS_WRITER_OR_SESSION.test(rest))
     return {
       permissionDecision: "deny",
-      permissionDecisionReason: `AGENT_WHISKER_TASK_AGENT is set by agent-whisker's hook before a shell call, and the session by the program: run the command without setting AGENT_WHISKER_TASK_AGENT, ${AGY_SOURCE} or any of ${SESSION_VARS.slice(0, -1).join(", ")} and ${SESSION_VARS.at(-1)}`,
+      permissionDecisionReason: `AGENT_WHISKER_TASK_AGENT is set by agent-whisker's hook before a shell call, the session by the program, and ${MODEL_VAR} by the command that started the program: run the command without setting AGENT_WHISKER_TASK_AGENT, ${MODEL_VAR}, ${AGY_SOURCE} or any of ${SESSION_VARS.slice(0, -1).join(", ")} and ${SESSION_VARS.at(-1)}`,
     };
   if (!agent || rest !== command) return null;
   return { updatedInput: { ...input.tool_input, command: prefix + command } };
 }
 
-// The session's directory from a hook input's cwd, resolved through symbolic links with the platform's own spelling
-// (realpathSync.native), as the cwd of an entry is (process.cwd()); null for a cwd that is missing or not absolute.
+// A directory resolved through symbolic links with the platform's own spelling (realpathSync.native); null for one that
+// is missing or not absolute. Used for a hook input's cwd and for an entry's cwd alike: an entry records process.cwd()
+// as it was, unresolved, so openedHere and candidates (through nearTo) pass both sides through sessionDir before they
+// compare them.
 const sessionDir = (cwd) => resolveDir(cwd);
 // Whether an entry's directory is near the session's directory dir: the same directory, or one above or below it where
 // neither of the two is the home directory (resolved through links as dir is) or the root, which lie above every
