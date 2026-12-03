@@ -187,8 +187,9 @@ function writeAntigravity(homeDir: string, id: string, title: string, steps: Par
   writeSummaries(install, [{ id, title, workspace: pathToFileURL(join(homeDir, "work")).href }]);
 }
 
-// An uploaded image of an Antigravity user step shows as [image: its file name] after the text, or alone when the
-// step holds no text, and an image held by its media type alone as [image]; search finds the marks too.
+// An image a user attached to an Antigravity step (19.9: 1 media type, 2 bytes, 4 source, 5 saved path) shows as
+// [image: its saved file name] after the text, or alone when the step holds no text, whatever the size of its bytes;
+// one with no saved path, of an image media type, shows as [image]; search finds the marks too.
 test("antigravity user steps show their uploaded images as marks", async (t) => {
   const lib = library(t);
   const T0 = Date.UTC(2026, 10, 30, 9);
@@ -196,21 +197,20 @@ test("antigravity user steps show their uploaded images as marks", async (t) => 
     pathToFileURL(
       join(lib.homeDir, ".gemini", "antigravity-cli", "brain", "c1", ".user_uploaded", `uploaded_media_${n}_17961.jpg`),
     ).href;
-  const media = (n: number) =>
+  const media = (n: number, bytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0])) =>
     [
-      3,
+      9,
       [
-        [
-          2,
-          [
-            [1, upload(n)],
-            [2, "image/jpeg"],
-          ],
-        ],
+        [1, "image/jpeg"],
+        [2, bytes],
+        [4, "clipboard"],
+        [5, upload(n)],
       ],
     ] as const;
+  // A multi-megabyte screenshot, as real uploads are: its bytes are never read as a message.
+  const screenshot = new Uint8Array(3 * 1024 * 1024 + 17).fill(0x0a);
   writeAntigravity(lib.homeDir, "a1000000-0000-4000-8000-0000000000a1", "Model screenshot", [
-    rawStep(T0, 14, [[19, [[2, "look at this model"], [3, [[1, "look at this model"]]], media(0)]]]),
+    rawStep(T0, 14, [[19, [[2, "look at this model"], [3, [[1, "look at this model"]]], media(0, screenshot)]]]),
     rawStep(T0 + 1000, 15, [[20, [[1, "It is the Piccolo model."]]]]),
     rawStep(T0 + 2000, 14, [[19, [media(0), media(1)]]]),
     rawStep(T0 + 3000, 14, [
@@ -220,10 +220,29 @@ test("antigravity user steps show their uploaded images as marks", async (t) => 
           [2, "inline"],
           [3, [[1, "inline"]]],
           [
-            4,
+            9,
             [
               [1, "image/png"],
               [2, new Uint8Array([1, 2, 3])],
+            ],
+          ],
+        ],
+      ],
+    ]),
+    rawStep(T0 + 3500, 14, [
+      [
+        19,
+        [
+          [2, "two inline, a named one and a document"],
+          [3, [[1, "two inline, a named one and a document"]]],
+          [9, [[1, "image/png"]]],
+          media(2),
+          [9, [[1, "image/webp"]]],
+          [
+            9,
+            [
+              [1, "application/pdf"],
+              [5, "/x/.user_uploaded/notes.pdf"],
             ],
           ],
         ],
@@ -240,11 +259,12 @@ test("antigravity user steps show their uploaded images as marks", async (t) => 
       ["assistant", "It is the Piccolo model."],
       ["user", "[image: uploaded_media_0_17961.jpg] [image: uploaded_media_1_17961.jpg]"],
       ["user", "inline\n[image]"],
+      ["user", "two inline, a named one and a document\n[image] [image: uploaded_media_2_17961.jpg] [image]"],
       ["user", "a path in the text /x/.user_uploaded/uploaded_media_9.png is no upload"],
     ],
   );
   const grep = await server.call("session_grep", { pattern: "[image", fixed: true, harness: "antigravity" });
-  assert.equal((grep.value as { entries: number }).entries, 3, grep.text);
+  assert.equal((grep.value as { entries: number }).entries, 4, grep.text);
 });
 
 // A listing gives a session whose latest user request is not its title that request as recent, one line of at most

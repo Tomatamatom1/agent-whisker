@@ -182,7 +182,8 @@ export const SESSION_SOURCES = [
   {
     id: "antigravity",
     name: "Antigravity",
-    rev: 3,
+    // rev 4 reads a user step's attached images (19.9) as marks.
+    rev: 4,
     // No variable is known to move the client's directory; each install below it keeps its own conversations.
     root: { variable: null, home: [".gemini"], leaf: "" },
     reader: ANTIGRAVITY_READER,
