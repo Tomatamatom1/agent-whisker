@@ -19,7 +19,7 @@
 
 `search` 和 `sessions search` 把每个位置参数当作一条查询，最多 8 条，每条最多 1024 个 UTF-8 字节。用引号把多个词作为一条查询，例如 `agent-whisker search "audit risk"`。
 
-`sessions search` 默认只搜用户和助手的对话；用 `--role all` 可包含工具。`sessions grep` 搜索保留的条目（包括工具调用和保留的结果）。`sessions read --results` 还可以从未改变的源文件读出未保留的结果。
+`sessions search` 默认只搜用户和助手的对话；用 `--role all` 可包含工具。`sessions grep` 搜索保留的条目（包括工具调用和保留的结果）。`sessions read --results` 还可以从未改变的源文件读出未保留的结果。`sessions read` 沿用 core 的 24 KB 预算（24,576 字节，`SESSION_READ_DEFAULT_BYTES`），是 MCP 服务 `session_read` 默认 12 KB 的两倍，读到预算时会说明用哪条命令接着读。
 
 ## 安装与诊断
 

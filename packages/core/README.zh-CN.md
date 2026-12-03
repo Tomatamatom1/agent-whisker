@@ -48,7 +48,7 @@ AGENT_WHISKER_RERANK_CHOICE_MODEL=clef-flash-4bit AGENT_WHISKER_RERANK_LOCAL=1 a
 
 ## Chat Completions
 
-路径以 `/chat/completions` 结尾的重排地址，例如 `https://api.deepseek.com/chat/completions`，选用评判网关和重排服务之外的第三种格式：检索把问题和候选段落放进一次 Chat Completions 请求，发给 `AGENT_WHISKER_RERANK_MODEL` 指定的模型（DeepSeek 用 `deepseek-flash`），密钥作为 bearer token 发送，再从 JSON 回答里读出得分。请求不带 `user_id`，所以本机的每次检索共享服务商的前缀缓存；它把固定的说明和段落放在问题之前，所以对同一批候选追问时会复用已缓存的前缀。地址的片段设定推理强度，默认 `#high`：`#none` 关闭推理以求最快回答，`#low`、`#high` 和 `#max` 选择一个档位；片段在发送前去掉。`doctor` 的 `rerank` 一行用同样的说明探测这个端点，顺带预热缓存，并显示延迟和 `cachedTokens`，即服务商从缓存里提供的提示 token 数。云端地址不是回环地址，所以只发送 `open` 段落。
+路径以 `/chat/completions` 结尾的重排地址，例如 `https://api.deepseek.com/chat/completions`，选用评判网关和重排服务之外的第三种格式：检索把问题和候选段落放进一次 Chat Completions 请求，发给 `AGENT_WHISKER_RERANK_MODEL` 指定的模型（DeepSeek 用 `deepseek-flash`），密钥作为 bearer token 发送，再从 JSON 回答里读出得分。请求不带 `user_id`，所以本机的每次检索共享服务商的前缀缓存；它把固定的说明和段落放在问题之前，所以对同一批候选追问时会复用已缓存的前缀。地址的片段设定推理强度，默认 `#high`：`#none` 关闭推理以求最快回答，`#low`、`#high` 和 `#max` 选择一个档位；片段在发送前去掉。`doctor` 的 `rerank` 一行用同样的说明探测这个端点，顺带预热缓存，并显示模型、延迟和服务商从缓存里提供的提示 token 数（`deepseek-flash (chat): 812 ms, cached 1408 tokens`）；模型名为 DeepSeek 已停用的 `deepseek-chat` 或 `deepseek-reasoner` 时，它会给出警告。其他片段一律不发送，`doctor` 会说明原因。不推理（`#none`）时每次请求限时 8 秒、一次检索总共 9 秒；推理时分别是 30 秒和 35 秒。云端地址不是回环地址，所以只发送 `open` 段落。
 
 从本地级联迁移过来时，在同一次安装里清掉级联的设置：之后的 `install --apply wrapper` 会保留环境里没有设置的每个携带值，而空值会把它删掉。密钥存进密钥库，从不写进启动脚本：
 

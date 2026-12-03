@@ -214,10 +214,10 @@ checkout, the plugin loads in place from this directory: edits apply at the next
   command again, which the hook passes unchanged.
   The hook starts one process (about 30 ms) per Bash call that runs `taskstate`, and none for other calls,
   except commands Claude Code cannot split into subcommands. `taskstate` called by a path, inside a script, or
-  from the Monitor tool is recorded with `agent: null`, and such a command can set `AGENT_WHISKER_TASK_AGENT`, `ANTIGRAVITY_SOURCE_METADATA`, or a
-  session variable `taskstate` reads, itself: the hook refuses only the commands it sees that set one, in the ways a
-  shell or PowerShell sets a variable (`NAME=`, a quoted name before `=`, `export`, `declare`, `read`, `printf -v`,
-  `env`, `$env:` and the like). That keeps an honest call honest and is no boundary: a shell that can write the state
+  from the Monitor tool is recorded with `agent: null`, and such a command can set `AGENT_WHISKER_TASK_AGENT`,
+  `AGENT_WHISKER_TASK_MODEL`, `ANTIGRAVITY_SOURCE_METADATA`, or a session variable `taskstate` reads, itself: the
+  hook refuses only the commands it sees that set one, in the ways a shell or PowerShell sets a variable (`NAME=`, a
+  quoted name before `=`, `export`, `declare`, `read`, `printf -v`, `env`, `$env:` and the like). That keeps an honest call honest and is no boundary: a shell that can write the state
   directory can append any entry to `state.jsonl` itself.
 - A subagent shares its session's id, so `session` alone does not tell the main session's writes from a
   subagent's; `agent` does, where it is known.
