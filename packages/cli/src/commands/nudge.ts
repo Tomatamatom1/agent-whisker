@@ -10,15 +10,22 @@ import {
   writeResult,
 } from "../command.ts";
 
-/** Whether a Herdr `pane.agent_status_changed` payload names an active (non-idle) state that needs no nudge yet. */
+/** The agent states that mean the agent is still busy: Herdr's own `working` and `blocked`, and older spellings. */
+const ACTIVE_HERDR_STATUSES = new Set(["working", "blocked", "running", "starting", "thinking"]);
+
+/**
+ * Whether a Herdr `pane.agent_status_changed` payload names an active (non-idle) state that needs no nudge yet. Herdr
+ * puts the state in `agent_status` (its event schema, events.rs), at the top level or under `data`; `status` is read
+ * where `agent_status` is missing.
+ */
 function isActiveHerdrStatus(raw: string | undefined): boolean {
   if (raw === undefined || raw === "") return false;
   try {
     const event: unknown = JSON.parse(raw);
     if (!isPlainObject(event)) return false;
-    const status =
-      typeof event.status === "string" ? event.status : isPlainObject(event.data) ? event.data.status : undefined;
-    return status === "running" || status === "working" || status === "starting" || status === "thinking";
+    const data = isPlainObject(event.data) ? event.data : {};
+    const status = [event.agent_status, event.status, data.agent_status, data.status].find((s) => s !== undefined);
+    return typeof status === "string" && ACTIVE_HERDR_STATUSES.has(status);
   } catch {
     return false;
   }

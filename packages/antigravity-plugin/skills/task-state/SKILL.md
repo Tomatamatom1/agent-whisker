@@ -39,8 +39,33 @@ plugin does once `agent-whisker install --apply dsh-plugin` has added it. Where 
   3. the same command string again, without `--expect-fail`.
   Keep the command string identical so the two runs form a red/green pair.
 - Use `taskstate claim "<text>" [--for <E>]` for a short handoff. Cite run IDs for evidence; the claim itself is not proof.
-- When delegating, give the subagent the task id and have it pass `--task <T>` on its writes. The view is
-  injected into the subagent; you need not restate the expectations in the brief.
+- A check on a live service, another machine or a target OS is evidence only as a `taskstate run` of the command
+  that performs it (or of a wrapper script that points `AGENT_WHISKER_HOME` and `AGENT_WHISKER_TASK_HOME` at
+  disposable directories). A claim that it worked, or a note, is never evidence.
+- When the user cancels an expectation or replaces it with another, record it with
+  `taskstate withdraw <E> --reason "<the user's words>" [--by <E'>]`, not with a claim. The reason quotes the user;
+  a withdrawn expectation needs no run and takes no conclusion. Never withdraw an expectation because a check is hard.
+
+## Delegating implementation
+
+- An implementer works in its own `git worktree` on a branch such as `t<n>/<slug>`, never in the main checkout,
+  which installed plugins and launchers may run from. It may commit on that branch; it does not push.
+- The brief states: the task id (`--task <T>` on every write) and target expectations; the worktree, branch and base
+  commit; a closed list of files it may change; the red/green check command; and what it must not do (touch the main
+  checkout or the live store, run `install` or `service`, push or publish, run `conclude`, `close` or `open`). Say
+  that the worker does not see this conversation, so the brief carries everything it needs.
+- At most two attempts per expectation; after the second failure, ask the user. A retry starts on a new branch, and
+  a claim records that the earlier attempt's entries are void.
+- The worker's completion report has three parts: what changed, what it found, what remains; then its run IDs and
+  its head commit.
+- To wait for a worker, a reviewer or another session, never poll in a loop: wait for your program's own wakeup, or
+  for `agent-whisker sessions wait` as described at the end of the next section.
+- When one program starts another (`codex exec`, `claude -p`, `pi -p`), start it under
+  `env -u AGENT_WHISKER_TASK_SESSION -u AGENT_WHISKER_TASK_AGENT` so its entries are filed under its own session,
+  and set `AGENT_WHISKER_TASK_MODEL=<model>` there so they name the model it runs on. Do not pass `--ephemeral` or
+  `--no-session` to an implementer or a reviewer: its session could then not be waited on or read afterwards. Keep
+  the word `taskstate` out of that command line (put the prompt in a file): a command that names it and sets these
+  variables is refused.
 
 ## Reporting, and the review
 
@@ -49,22 +74,17 @@ plugin does once `agent-whisker install --apply dsh-plugin` has added it. Where 
 2. A review runs once after a round of changes is merged, not for each pull request or commit; a round is
    the changes recorded under one task. Start it once, with the task id and the merged range (for example
    `<commit before the round>..<last merge commit>`), not an account of the work.
-3. Start it on another model than the one that did the work, because a model reviewing its own work tends to
-   agree with it. The review's instructions are `agents/review.md` in this skill's folder or two folders above it.
-   By program:
-   - Claude Code: the `agent-whisker:review` agent, with the Agent tool's `model` set to an alias of another
-     model family (an alias of your own family runs on your model; `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` or a
-     mod can override it).
-   - Codex: start a fresh reviewer with the task ID, merged range and review file, not the implementation
-     conversation. If a different model is unavailable in this host, use another program.
-   - pi: from the shell, `pi -p --no-session --model <provider/model> --tools read,grep,find,ls,bash
-     --append-system-prompt <that file> "<task id and range>"`.
-   - Antigravity: the agent-whisker plugin's review agent, which runs on your own model; for another, run another
-     program.
-   - DeepSeek Harness: run another program.
-   Another program's run is, for example, `claude -p` or `codex exec` from the shell, told to follow that file
-   for the task and range. The review's answer names the model it ran on; if that is the model that did the
-   work, say so when you report.
+3. Start it on another model family than the one that did the work, because a model reviewing its own work tends
+   to agree with it. The review's instructions are `agents/review.md` in this skill's folder or two folders above it.
+   An independent review is another program started from the shell in a detached worktree at the merged head
+   (`git worktree add --detach <dir> <head>`), told to follow that file for the task and range: `codex exec`,
+   `claude -p --agent agent-whisker:review` from a program other than Claude Code, or `pi -p --model
+   <provider/model> --tools read,grep,find,ls,bash --append-system-prompt <that file> "<task id and range>"`.
+   Start it as described under "Delegating implementation", with `AGENT_WHISKER_TASK_MODEL` set. A program's
+   built-in review agent (Claude Code's `agent-whisker:review` subagent, Antigravity's review agent) runs on your
+   own model family: it is a second read, not an independent review. The review's answer names the model it ran
+   on, and `taskstate show` marks a conclusion written on the same model as the work (or by the same session) as a
+   self-review; say so when you report.
 4. Report its conclusions as they are. "not verified" is an honest result to report; do not turn it
    into "done".
 5. When the user agrees the task is finished, `taskstate close <T>`.
@@ -82,6 +102,7 @@ needs none of this: Claude Code reports its end.
     taskstate open "<goal>" | attach <T> | close <T>
     taskstate park <T> | unpark <T> | hold [<T>]
     taskstate expect "<text>" [--core]
+    taskstate withdraw <E> --reason "<the user's words>" [--by <E'>]
     taskstate run --for <E> [--expect-fail] [--target <path>]... -- <command...>
     taskstate claim "<text>" [--for <E>]
     taskstate show [<T>] | log [<T>] | facts [<T>]

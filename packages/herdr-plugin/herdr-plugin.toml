@@ -5,7 +5,7 @@ name = "agent-whisker"
 version = "0.2.2"
 # Minimum supported Herdr version; this plugin only registers events and startup hooks.
 min_herdr_version = "0.9.0"
-platforms = ["macos", "linux"]
+platforms = ["macos"]
 
 [[events]]                       # Nudge session indexing when the agent becomes idle or finishes.
 on = "pane.agent_status_changed"

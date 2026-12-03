@@ -12,3 +12,5 @@ Add or remove an entry only together with the case that prompted it.
    Case: sandbox requests the agent wrote itself passed; live traffic caught the rest.
 6. Did something not run, or skip, and count as a pass?
    Case: a skipped test counted as passing.
+7. Did the recorded runs run where the expectation says, on the OS, machine or service it names?
+   Case: an expectation for a real Windows machine whose every run ran on macOS.
