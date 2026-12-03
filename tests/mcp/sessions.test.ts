@@ -69,8 +69,8 @@ function checkSummary(line: string): string {
   return match[1];
 }
 
-/** Entire session_read response budget: 24 KB. */
-const READ_BUDGET = 24 * 1024;
+/** Entire session_read response budget by default: 12 KB (SESSION_READ_TOOL_BYTES). */
+const READ_BUDGET = 12 * 1024;
 
 // Only subagents get MCP markers; link and continuation parameters must cross the protocol boundary.
 test("MCP exposes parent links, aliases and exact continuation", async (t) => {
@@ -227,7 +227,7 @@ async function instructionsOf(t: TestContext, host: ReturnType<typeof fakeHost>)
 
 // Even outside any project and unrelated to session working directories, session_search finds all providers
 // without project filtering. harness filters apply; omitted queries lists recent sessions and reports sync time.
-// session_read includes surrounding entries and optional tool results within 24 KB.
+// session_read includes surrounding entries and optional tool results within 12 KB.
 // Invalid arguments and missing sessions return isError with an actionable reason.
 test("session_search and session_read answer from any working directory", async (t: TestContext) => {
   const lib = library(t);
@@ -335,6 +335,8 @@ test("session_search and session_read answer from any working directory", async 
     "first",
     "last",
     "entries",
+    // Its latest user request is not its title.
+    "recent",
   ]);
   assert.equal((listed.sessions[3] as { subagent?: boolean }).subagent, true, "a subagent session is marked");
 
@@ -544,8 +546,8 @@ test("session_read around a hidden entry says it is not shown", async (t: TestCo
   await client.end();
 });
 
-// A long session cannot fit in one read; keep the MCP text within 24 KB and report how to continue, or read it whole.
-test("session_read stays within 24 KB and says where to read on", async (t: TestContext) => {
+// A long session cannot fit in one read; keep the MCP text within 12 KB and report how to continue, or read it whole.
+test("session_read stays within 12 KB and says where to read on", async (t: TestContext) => {
   const lib = library(t);
   const dir = dirAt(lib.homeDir, ".pi", "agent", "sessions", "--long--");
   const lines = [
@@ -802,7 +804,7 @@ function writeWideOne(homeDir: string): string {
 type WideItem = { at?: number; who: string; text: string; cut?: true | "retained"; bytes?: number };
 
 // The entry at names, and the tool output after its call, take the budget, not a share of it: at the default budget a
-// 32 KB entry read by at comes as 24 KB, and a 30 KB tool output read by its call too.
+// 32 KB entry read by at comes as 12 KB, and a 30 KB tool output read by its call too.
 test("session_read at gives the entry it names the budget, not a share", async (t: TestContext) => {
   const lib = library(t);
   writeWideOne(lib.homeDir);
@@ -972,7 +974,7 @@ test("session_search session searches one session without the three-hit cap", as
   await client.end();
 });
 
-// max_bytes raises the whole session_read budget above 24 KB and scales per-entry clipping with it, so 12 KB entries
+// max_bytes raises the whole session_read budget above 12 KB and scales per-entry clipping with it, so 12 KB entries
 // and a 5 KB tool result arrive whole. Omitting it or passing the default keeps the old text byte for byte; windows
 // past the old 100-entry maximum and session_search limits past the old 50 are accepted.
 test("session_read max_bytes lifts the response and per-entry caps on request", async (t: TestContext) => {

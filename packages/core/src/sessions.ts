@@ -103,7 +103,9 @@ export type SessionHit = {
 
 /**
  * Listed session with title (as shown, shownTitle), first and last entry times, and entry count; harness as on a hit.
- * titleMatch only on a session of a search's titled: its title holds every word of a subquery.
+ * titleMatch only on a session of a search's titled: its title holds every word of a subquery. recent, on a listing
+ * without queries only: the start of the session's latest user request, one line of at most RECENT_BYTES, when the
+ * title does not already begin with it (a session's topic can drift far from its title).
  */
 export type SessionSummary = {
   session: string;
@@ -117,6 +119,7 @@ export type SessionSummary = {
   lastMs: number;
   entries: number;
   sourceGone?: true;
+  recent?: string;
 };
 
 /**
@@ -351,6 +354,8 @@ export type SessionCount = {
  * an explicit maxBytes it reads forward from from, or from entry 0, until that budget is full, as from without after
  * does.
  * size adds bytes to the result, so a caller can choose between a window and whole; without it the result has no bytes.
+ * outline shows each entry as a one-line preview of at most OUTLINE_BYTES with its whole size in bytes (cut true when
+ * the preview is shorter), so a budget holds many more entries; results is then ignored.
  * A child result includes parent only if the primary session resolves uniquely.
  */
 export type SessionReadQuery = {
@@ -364,6 +369,7 @@ export type SessionReadQuery = {
   whole?: boolean;
   size?: boolean;
   results?: boolean;
+  outline?: boolean;
   maxBytes?: number;
 };
 

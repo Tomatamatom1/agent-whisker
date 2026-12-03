@@ -423,7 +423,11 @@ function stepVerdict(row: Record<string, unknown>): RecordVerdict {
     reduced,
   });
   if (type === REPEAT) return ok([]);
-  if (type === USER) return ok([{ kind: "user", text: textAt(message, [19, 3, 1]) ?? textAt(message, [19, 2]) ?? "" }]);
+  if (type === USER) {
+    const typed = textAt(message, [19, 3, 1]) ?? textAt(message, [19, 2]) ?? "";
+    const marks = imageMarks(message);
+    return ok([{ kind: "user", text: marks === "" ? typed : typed.trim() === "" ? marks : `${typed}\n${marks}` }]);
+  }
   if (type === ASSISTANT) return ok([{ kind: "assistant", text: textAt(message, [20, 1]) ?? "" }]);
   const call = valuesAt(message, [5, 4]);
   if (call === null) throw MALFORMED;
@@ -442,6 +446,73 @@ function stepVerdict(row: Record<string, unknown>): RecordVerdict {
     { kind: "tool", text: args === "" ? name : `${name} ${args}`, name, ...tie },
     { kind: "result", text: output, ...tie, ...(failed ? { error: true as const } : {}) },
   ]);
+}
+
+/** The deepest nesting, below a user step's input (field 19), at which imageMarks looks for an image. */
+const MEDIA_DEPTH = 8;
+
+/** The longest value imageMarks decodes as a message: an image's own bytes, inline, are never a message to read. */
+const MEDIA_MESSAGE_BYTES = 1024 * 1024;
+
+/**
+ * A file the client copied an upload to: a path or file URI with a `.user_uploaded` folder, or a file named
+ * `uploaded_media…`, as the client names an image the user attached (<brain>/<id>/.user_uploaded/uploaded_media_….jpg).
+ */
+const UPLOADED = /^(?:file:\/\/|[A-Za-z]:[\\/]|[\\/])\S*(?:[\\/]\.user_uploaded[\\/]|[\\/]uploaded_media)[^\\/\s]+$/u;
+
+/** A media type of an image, as an attachment held inline names it. */
+const IMAGE_TYPE = /^image\/[a-z0-9.+-]+$/iu;
+
+/**
+ * The marks of the images a user step attached, space-separated: `[image: name]` for each uploaded file (UPLOADED),
+ * once per file name, or, without any, `[image]` (`[image xN]` for N) for each image media type (IMAGE_TYPE) of an
+ * attachment held inline; empty when it has none. The field that holds an attachment is not known for certain, so
+ * every value below the step's input (field 19, down to MEDIA_DEPTH) is looked at, as text and as a message, except
+ * the typed text itself (19.2 and 19.3.1), so a path the user typed is no attachment. A value that is no message or no
+ * text is skipped; never throws.
+ */
+function imageMarks(message: ProtoMessage): string {
+  const names: string[] = [];
+  let inline = 0;
+  const visit = (fields: ProtoMessage, path: readonly number[]): void => {
+    for (const [field, values] of fields) {
+      const at = [...path, field];
+      const typed = (at.length === 1 && at[0] === 2) || (at.length === 2 && at[0] === 3 && at[1] === 1);
+      for (const value of values) {
+        if (value.wire !== 2 || typed) continue;
+        const text = textOf(value);
+        if (text !== null && UPLOADED.test(text)) {
+          const name = uploadName(text);
+          if (!names.includes(name)) names.push(name);
+          continue;
+        }
+        if (text !== null && IMAGE_TYPE.test(text)) {
+          inline++;
+          continue;
+        }
+        if (at.length >= MEDIA_DEPTH || value.value.length > MEDIA_MESSAGE_BYTES) continue;
+        const inner = decodeMessage(value.value);
+        if (inner !== null) visit(inner, at);
+      }
+    }
+  };
+  for (const input of message.get(19) ?? []) {
+    if (input.wire !== 2) continue;
+    const fields = decodeMessage(input.value);
+    if (fields !== null) visit(fields, []);
+  }
+  if (names.length > 0) return names.map((name) => `[image: ${name}]`).join(" ");
+  return inline === 0 ? "" : inline === 1 ? "[image]" : `[image x${inline}]`;
+}
+
+/** The file name at the end of an upload's path or file URI, its percent escapes decoded where they are valid. */
+function uploadName(path: string): string {
+  const name = path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
+  try {
+    return path.startsWith("file:") ? decodeURIComponent(name) : name;
+  } catch {
+    return name;
+  }
 }
 
 /**

@@ -95,7 +95,7 @@ const IGNORED_BECAUSE: Readonly<Record<AdjustingTool, Readonly<Record<string, st
     tail: SESSION_LOCATOR_RULE,
     before: "before counts entries before at",
     after: "after counts entries after at or from",
-    outline: "a session has no outline",
+    results: "an outline shows no tool output",
   },
   library_grep: LIBRARY_GREP_IGNORED,
   grep_documents: {
@@ -351,7 +351,6 @@ const UNLISTED: Readonly<Partial<Record<ToolName, Readonly<Record<string, Proper
   },
   library_catalog: { max_results: { type: "integer" } },
   session_search: { max_results: { type: "integer" } },
-  session_read: { outline: { type: "boolean" } },
   library_grep: { max_results: { type: "integer" }, ...GREP_NATIVE },
   session_grep: { max_results: { type: "integer" }, ...GREP_NATIVE, path: { type: "string" } },
 };
