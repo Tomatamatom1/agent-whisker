@@ -59,7 +59,8 @@ export function servicePaths(home: string): ServicePaths {
  * bug). Other StoreErrors, including MaintenanceInProgress, Corrupt, StorageFailed (a file of the store that cannot
  * be read or written), Busy and StoreTooNew, mean the store exists but is unavailable; let the service start
  * and record them in lastError. No lock survives close. Only openStore's side effects occur
- * (possible derived/ creation and stale-temp cleanup); it never creates a store.
+ * (possible derived/ creation, stale-temp cleanup, and rebuilding a derived index still on tokenizer t1); it never
+ * creates a store.
  */
 export function requireStore(home: string): void {
   try {

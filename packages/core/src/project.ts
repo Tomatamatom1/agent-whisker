@@ -599,7 +599,7 @@ const REMOVE_FIELDS = new Set(["projectId", "maxTier", "removed", "actor", "entr
  * Reads the current registration under the journal write lock and writes a deactivate or restore event at the
  * lowest tier at which the project is visible, without changing alias order or documents.
  * Appends nothing when the status is unchanged. Invalid parameters, or a project not in this view, raise
- * InvalidArgument; errors such as waiting for the write lock or a retired writer propagate as usual.
+ * InvalidArgument; errors such as waiting for the write lock propagate as usual.
  */
 export function storeSetProjectRemoved(ctx: CallContext, input: SetProjectRemovedInput): SetProjectRemovedResult {
   const { projectId, maxTier, removed, actor, entry } = asArgumentCheck(() => {
@@ -667,7 +667,7 @@ export function storeSetProjectRemoved(ctx: CallContext, input: SetProjectRemove
  * as is.
  * On failure nothing is written (the transaction rolls back); the projection catch-up was committed to state.db
  * separately and is not affected by the rollback (state.ts's readStateInWriteTx).
- * Side effects: reads files inside root's `.git`; commits 0 to 3 events, advancing the clock.
+ * Side effects: reads files inside root's `.git`; commits 0 to 3 events.
  */
 export function storeAddProject(ctx: CallContext, input: AddProjectInput): AddProjectResult {
   const { root: given, name, actor, entry } = checkAddInput(input);

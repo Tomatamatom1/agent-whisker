@@ -17,7 +17,7 @@ Do not open a public issue or pull request about it, and do not post details els
 
 ## Supported versions
 
-Only the newest release gets fixes.
+Security fixes go into the newest release; if a maintenance backport is published, it does not take GitHub Latest.
 
 ## What this project is not
 

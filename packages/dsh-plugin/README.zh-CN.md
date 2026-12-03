@@ -6,7 +6,7 @@ DeepSeek Harness（dsh）插件：一个普通的 JavaScript 文件 `index.js`�
 
 ## 组成部分
 
-- **根会话的两段运行时上下文**。dsh 把它们放在模型上下文里对话之后，只有其中一段变了才重新发送：一段是 `agent-whisker hook dsh` 给出的开场提示（这个目录及其下各目录里记录过多少个早先的主会话、最近的日期，以及列出这些会话的 `mcp__agent-whisker__session_search` 调用，调用里写明目录）；另一段是 `taskstate hook session-start dsh` 给出的所挂接任务的视图，在每个接收新提示的步骤之前检查（`taskstate hook prompt dsh`），每轮结束时也会检查。尚未关联任务的根会话会接管唯一的候选：任务未暂停，七天内有过条目，且在附近做过，或已用 `taskstate hold <T>` 指定交接；后者甚至可以从家目录接管。有多个候选时只在启动时列出。记录和关联都没有变化时，每步会复用缓存的上下文，不启动钩子。任务变化时刷新；任务关闭或暂停后，若没有替代内容，就清除过时的视图或候选。`taskstate park <T>` 会将任务排除在自动交接之外。子代理得到它的根会话的视图，没有开场提示。两段上下文都不会被当作含有 `{{…}}` 变量来解析。
+- **根会话的两段运行时上下文**。dsh 把它们放在模型上下文里对话之后，只有其中一段变了才重新发送：一段是 `agent-whisker hook dsh` 给出的开场提示（这个目录及其下各目录里记录过多少个早先的主会话、最近的日期，以及列出这些会话的 `mcp__agent-whisker__session_search` 调用，调用里写明目录）；另一段是 `taskstate hook session-start dsh` 给出的所挂接任务的视图，在每个接收新提示的步骤之前检查（`taskstate hook prompt dsh`），每轮结束时也会检查。尚未关联任务的根会话会接管唯一的候选：任务未暂停，七天内有过条目，且在附近做过，或已用 `taskstate hold <T>` 指定交接；后者甚至可以从家目录接管。有多个候选时，启动时会列出它们；每当代理进入空闲，空闲刷新都会重新评估 `session-start` 候选，所以会话中途也可能列出。记录和关联都没有变化时，每步会复用缓存的上下文，不启动钩子。任务变化时刷新；任务关闭或暂停后，若没有替代内容，就清除过时的视图或候选。`taskstate park <T>` 会将任务排除在自动交接之外。子代理得到它的根会话的视图，没有开场提示。两段上下文都不会被当作含有 `{{…}}` 变量来解析。
 - **每次 shell 调用里的两个变量**：`DSH_AGENT_WHISKER_TASK_SESSION` 是根会话的 id，`DSH_AGENT_WHISKER_TASK_AGENT` 是 `main` 或子代理的 `<id>/<provider>`。`taskstate` 把记录记在这个会话名下，并写明这个写入者。设置其中任何一个、设置 `AGENT_WHISKER_TASK_AGENT`、`ANTIGRAVITY_SOURCE_METADATA`，或者设置 `taskstate` 在它们之前读取的会话变量（`AGENT_WHISKER_TASK_SESSION`、`CODEX_SESSION_ID`、`PI_SESSION_ID`、`ANTIGRAVITY_CONVERSATION_ID`）的 `bash` 或 `pwsh` 命令会被拒绝，无论它用的是 shell 或 PowerShell 设置变量的哪种方式（`NAME=`、`=` 前带引号的名字、`export`、`declare`、`read`、`printf -v`、`env`、`$env:`、`Set-Item env:` 等）；只是提到它们的命令照常运行。这能让诚实的调用保持诚实，但不是一道边界：能写任务状态目录的 shell 可以自己往里追加任何条目。
 - **提醒后台服务**：任何代理的一轮结束时、根会话结束时，在后台运行 `agent-whisker nudge`，让服务在下一次运行时收集新的会话内容。
 - **加载记录**：`$DSH_HOME/agent-whisker-plugin.json`，内容是 `{"at": <time>, "dsh": <version>, "session": <id>}`，每个根会话开始时整个重写，这样 `agent-whisker doctor` 能判断 dsh 更新之后是否还在加载这个插件。
@@ -37,7 +37,7 @@ agent-whisker install --remove dsh-plugin
 
 dsh 在启动时读取插件：做完这个步骤要重启它。`doctor` 的 `dsh-plugin` 一行说明：主目录那一层里有没有这一行（profile 自己的补丁文件关不掉它，因为 dsh 先应用那一层；主目录那一层里后面的补丁可以）；它写的是不是这个检出目录里的文件；两个路径是不是可执行文件；dsh 的版本是不是 `checked.json` 里的某一个；agent-whisker 收集到的最新一个 dsh 会话有没有写加载记录（没有写时说“dsh sessions since … ran without the plugin”）。文字有没有到达模型，它判断不了。
 
-**更新 agent-whisker 之后**：那一行不需要动，它加载的就是这个检出目录里的文件；重启 dsh 即可。任务状态技能是一份副本：`agent-whisker install --apply dsh-skill` 用这个检出目录里的版本覆盖它。
+**更新 agent-whisker 之后**：那一行不需要动，它加载的就是这个检出目录里的文件；重启 dsh 即可。任务状态技能是一份副本：`agent-whisker install --apply dsh-skill` 用这个检出目录里的版本覆盖它，写入 `$DSH_HOME/skills/task-state`，`SKILL.md`、`agents/review.md` 和 `review-perspectives.md` 都取自 Claude Code 插件。本包里的 `skills/task-state/SKILL.md` 由测试保证与其他宿主的副本逐字节相同，并不是安装程序复制的那份；它指向的 `agents/review.md` 在安装后的目录里才存在，本包里没有。
 
 ## 可写的任务状态目录
 

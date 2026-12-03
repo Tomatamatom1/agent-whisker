@@ -85,7 +85,7 @@ import { foreignLauncher, taskstateContent, taskstatePathOf, taskstateState, win
  * The order of removal, which is also the order `--remove` reports in: install's order with its groups reversed
  * (within a group, the table's order), so that what runs a thing goes before it. The service goes first, so launchd
  * never starts again a service whose launcher is gone; the units before the MCP entries, so dsh's plugin row leaves the
- * home layer before its entry; the launchers last, since every unit, entry and the service run them. It holds every
+ * home layer before its entry (pi's package, pi-package, comes after them); the launchers last, since every unit, entry and the service run them. It holds every
  * step that has an action, once; a step without one (NO_ACTION_STEPS) has nothing to remove and is not in it.
  */
 export const REMOVE_ORDER: readonly StepId[] = [

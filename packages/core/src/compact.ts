@@ -2,8 +2,8 @@
 // file is free pages. Nothing else is ever compacted: truth/ is the record that cannot be rebuilt, and compacting
 // state.db would be a change of its own.
 // VACUUM holds the database's write lock for as long as it copies, so once its connection is open it does not wait
-// for a lock itself, and it never starts on more live data than it can copy inside the time other connections wait
-// for that lock.
+// for a lock itself. The session index never starts on more live data than it can copy inside the time other
+// connections wait for that lock; the document index has no such ceiling, only the disk-space rule.
 // The trigger, the ceiling and the disk-space rule are COMPACT_LIMITS below, each with its reason.
 import { statfsSync } from "node:fs";
 import { dirname } from "node:path";
@@ -87,7 +87,8 @@ export type CompactResult =
  *
  * Expects StoreHandle.run: the maintenance barrier's shared lock keeps maintenance from moving the file, and no
  * transaction is open on the handle's connections. In WAL mode readers keep their snapshot throughout; writers in
- * other processes wait for VACUUM to commit, at most about as long as maxLiveBytes allows.
+ * other processes wait for VACUUM to commit: for the session index at most about as long as maxLiveBytes allows, for
+ * the document index (maxLiveBytes Infinity) as long as copying its live data takes.
  * Throws InvalidArgument for any other file. Corrupt or StoreTooNew from opening an unusable database, Corrupt for
  * damage found while compacting (either Corrupt names the repair command), StorageFailed for a full disk or an I/O
  * error (derivedDbError); other SQLite errors and disk-space check errors propagate unchanged. VACUUM is one

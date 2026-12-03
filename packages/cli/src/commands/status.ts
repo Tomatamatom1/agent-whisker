@@ -1,4 +1,4 @@
-// Reports the state of the current device, project, service, index and retained sessions, with optional JSON output.
+// Reports the state of the current device, project, service and index, with optional JSON output.
 // Read-only; when the data directory cannot be opened it still reports the service state it can get independently.
 import { initCreatesStore, openStore, probeStore, type Store, StoreError } from "@agent-whisker/core";
 import { serviceStatus } from "@agent-whisker/service";

@@ -4,8 +4,8 @@
 // declared in extractors.ts.
 //
 // Runs programs only through the row's run (Host.run: no shell, the row's deadline, CONVERTER_OUTPUT_MAX_BYTES of
-// combined output) so the CLI and MCP share one implementation; tests inject run without touching real tools. Core has
-// no runtime dependencies, so no JavaScript PDF library. Excess output, timeout, or nonzero exit fails this file, never truncates it:
+// combined output) so the CLI and MCP share one implementation; tests inject run without touching real tools. Core's only
+// runtime dependency is jieba-wasm, so no JavaScript PDF library. Excess output, timeout, or nonzero exit fails this file, never truncates it:
 // truncated text would look complete when it is not.
 
 import { StoreError } from "./errors.ts";

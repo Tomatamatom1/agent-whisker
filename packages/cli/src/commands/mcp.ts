@@ -8,8 +8,8 @@
 // - needsStore is false: the server starts even without an initialised data directory, and each tool call answers
 //   NotAStore; the MCP process never creates a data directory. So runCli never returns 3 for it, and the CLI tests have
 //   no "not initialised" case for it.
-// - **It touches process.stdin and process.stdout directly.** This is the other place in the CLI that bypasses Host
-//   (besides process.argv and process.exitCode in main.ts): the protocol needs two streams (read bytes, write one
+// - **It touches process.stdin and process.stdout directly.** This is one of the few places in the CLI that bypasses
+//   Host (others include process.argv and process.exitCode in main.ts, and signal or stdin handling in a few commands): the protocol needs two streams (read bytes, write one
 //   message per line), and Host only offers `out` for writing text, with no way to read stdin. From here on stdout
 //   carries protocol messages only: this command writes nothing to host.out, and the mcp package logs to host.err.
 import type { Host } from "@agent-whisker/core";

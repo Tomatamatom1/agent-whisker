@@ -31,7 +31,7 @@ export const ERROR_CODES = [
   "InvalidEvent", // Invalid journal input (event fields, payloads, ingested files); also used by other foundation argument checks
   "InvalidArgument", // Invalid query/read arguments (search, catalog, readSection, resolveProject, three session calls): fix arguments and retry
   "MissingBlob", // A blob required by an event or read is missing
-  "MissingSource",
+  "MissingSource", // Extraction: an input file or the source PDF is no longer on disk
   "CorruptBlob", // Blob contents do not match its hash
   "NoSuchDocument", // Referenced document does not exist
   "Corrupt", // A database is damaged: not a database, the wrong identity, or failed integrity checks; details identifies the file, and a derived file's message names agent-whisker index repair
@@ -39,7 +39,7 @@ export const ERROR_CODES = [
   "UnsupportedFormat", // Ingestion: no extractor for the extension
   "NotUtf8", // Ingestion: file is not valid UTF-8
   "NotACharBoundary", // Source read: offset is not on a character boundary
-  "NotAvailable", // Ingestion: required external converter is unavailable (install it and retry)
+  "NotAvailable", // Ingestion: required external converter is unavailable (install it and retry); also SQLite without the FTS5 features the index needs, and extraction that is off, not configured or refused by its endpoint
   "ConvertFailed", // Ingestion: converter timed out, exited nonzero, or exceeded the output limit (other files can still be ingested)
   "NoTextLayer", // Ingestion: PDF yields no text (a scan needs OCR first)
   "Excluded", // Ingestion: the path is a directory holding .agent-whisker-exclude or lies below one (other files can still be ingested)

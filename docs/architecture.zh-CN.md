@@ -34,15 +34,15 @@
 
 | 路径 | 类别 | 内容 | 由谁写入 |
 | --- | --- | --- | --- |
-| `store.lock` | 协调 | 一个 SQLite 文件，它的身份标识表明这个目录是一个存储；它的锁就是维护屏障。 | 由 `init` 创建。每次打开存储都以共享方式持有它的锁；维护操作（`index repair`、`index reclassify-kinds`）以独占方式持有。 |
+| `store.lock` | 协调 | 一个 SQLite 文件，它的身份标识表明这个目录是一个存储；它的锁就是维护屏障。 | 由 `init` 创建。每次打开存储都以共享方式持有它的锁；维护操作（`index repair`、`index reclassify-kinds`、`index gc`）以独占方式持有。 |
 | `maintenance/` | 协调 | 等待独占锁的维护操作的请求文件。 | core 的屏障。 |
 | `truth/journal.db` | 权威 | 只追加的日志：`library`、`registry` 和 `trace` 三个流的事件，按追加的顺序以 `seq` 编号，以及设备 id。 | 由 `init` 创建。之后只由 core 的追加函数写入，服务于修改文档库或项目的 CLI 命令（`ingest`、`document`、`project`、`index reclassify-kinds`）。 |
-| `truth/blobs/` | 权威 | 以 SHA-256 命名的不可变文件：每个版本的源文件字节、提取出的文本和大纲。 | `ingest`。 |
+| `truth/blobs/` | 权威 | 以 SHA-256 命名的不可变文件：每个版本提取出的文本和大纲（不保存源文件本身）。 | `ingest` 写入；`index gc` 在独占锁下删除没有任何事件引用的文件。 |
 | `truth/sessions.db` | 权威 | 每个 agent 程序留存的会话，包括条目和保留下来的工具结果摘录；程序删除自己的文件后仍可读取。 | `sessions sync` 和后台服务的每一轮；`sessions forget`；从 CLI 或 MCP 服务读取一个会话时，会刷新它读取的那一个会话。使用它自己的 SQLite 事务，而不是日志事件。 |
 | `derived/state.db` | 可重建 | 日志的投影：项目及其路径、文档、版本、位置。 | core 的投影，在打开存储时和读取之前，由打开存储的那个进程进行。 |
 | `derived/index.db` | 可重建 | 文档库中块和标题的 FTS5 索引。 | `agent-whisker index`、后台服务的每一轮，以及发现它落后的文档检索。 |
 | `derived/sessions.db` | 可重建 | 留存的会话条目的 FTS5 索引。 | `sessions sync` 和后台服务的每一轮；读取一个会话会更新该会话的行，`sessions forget` 删除它们。 |
-| `run/` | 进程状态 | `nudge`、`service.lock`、`service.json` 和 `service.log`（[后台服务的文件](../packages/service/README.zh-CN.md)）。 | `nudge`：由 `agent-whisker nudge` 写入，插件的钩子和 pi 扩展会运行它。其余文件：后台服务，`service.log` 由 launchd 写入。 |
+| `run/` | 进程状态 | `nudge`、`stop`、`service.lock`、`service.json` 和 `service.log`（[后台服务的文件](../packages/service/README.zh-CN.md)）。 | `nudge`：由 `agent-whisker nudge` 写入，插件的钩子和 pi 扩展会运行它。`stop`：Windows 上由 `service uninstall` 和重启写入。其余文件：后台服务；`service.log` 在 macOS 上由 launchd 打开，在 Windows 上由分离启动（`service ensure`）打开。 |
 | `~/.local/state/agent-whisker-task/state.jsonl`（`$AGENT_WHISKER_TASK_HOME` 是绝对路径时为它），**在存储之外** | 权威，用于任务状态 | Claude Code 插件只追加的任务记录：目标、预期、带退出码的运行、声明、结论。运行记录和会话文件放在它旁边。 | 只有 `taskstate`。它从不打开存储，也从不触碰 `truth/`（[插件指南](../packages/claude-plugin/README.zh-CN.md#状态)）。 |
 
 文档的 id 在创建时确定，导入从不改变它。文档的文件在哪里，记录为它的位置：项目文档对所有检出目录只有一个位置，即相对项目根目录的路径；用户文档每台设备一个位置，在家目录下记为 `~/…`，在其他地方记为绝对路径，所以每台机器记录自己的位置。为一个文件选定文档时，导入依次取：`--doc` 指定的文档；已经有这个位置的文档，或者位置只差大小写或 Unicode 规范化、并指向同一个文件的文档；源文件字节相同、而旧位置已不存在的文档，也就是被移动的文件；都没有时，新建一个文档。
@@ -55,7 +55,7 @@
 
 集成安装程序支持 macOS 和 Windows，受管理的后台服务在 macOS 上是 LaunchAgent。Windows 上不向系统注册任何东西：`service ensure`（`nudge` 和 MCP 服务的启动都会运行它）在服务没有运行时把它启动起来，`service install` 立即启动它，`service uninstall` 用一个停止文件让它停下（见 [CLI 指南](../packages/cli/README.zh-CN.md#windows)）。在其他平台上，`service run` 和 `service status` 本身不受平台限制，但没有接入 systemd 或其他服务管理器。在这些平台上，`launchAgentState` 不运行 launchd 命令，`doctor` 给出警告，`service install` 和 `uninstall` 报告 `NotAvailable`，`service ensure` 报告同样的情况，但以退出码 0 结束。在 Linux 上安装后台服务属于[路线图](roadmap.zh-CN.md#下一步)上的标准安装。
 
-安装程序和 doctor 探测 shell 时，优先使用非空的 `AGENT_WHISKER_SHELL`；否则，`SHELL` 的文件名是 zsh、bash 或 sh 时就用它，再不然退回 `/bin/zsh`。这个 shell 必须支持用 `-lc` 做登录探测、用 `-c` 做非登录探测。
+安装程序和 doctor 探测 shell 时，优先使用非空的 `AGENT_WHISKER_SHELL`；否则，`SHELL` 的文件名是 zsh、bash 或 sh 时就用它，再不然在 macOS 上退回 `/bin/zsh`，在其他平台上退回 `/bin/sh`。这个 shell 必须支持用 `-lc` 做登录探测、用 `-c` 做非登录探测。
 
 ## 共享基础函数
 

@@ -18,8 +18,9 @@ background to be woken when another session has new entries or has stopped chang
 
 ## Parts
 
-- `bin/taskstate`: the only writer, one JavaScript file (Node 22 or later, no dependencies, no build). Claude
-  Code puts the plugin's `bin/` on the Bash tool's PATH while the plugin is enabled.
+- `bin/taskstate`: the only writer, a JavaScript program with two modules beside it, `bin/task-dirs.mjs` (which
+  directory a task counts as nearby) and `bin/windows-launch.mjs` (starting commands on Windows) (Node 22 or later, no
+  dependencies, no build). Claude Code puts the plugin's `bin/` on the Bash tool's PATH while the plugin is enabled.
 - `hooks/hooks.json`: SessionStart, UserPromptSubmit and SubagentStart call `taskstate hook …` to inject the
   view. At start or on a prompt, an unattached main session adopts the sole non-parked open task active in the last
   7 days that was worked on nearby or explicitly held for handoff. With several matches, only SessionStart lists
@@ -57,7 +58,9 @@ background to be woken when another session has new entries or has stopped chang
   (`taskstate hook pre-bash codex`), and the nudges. Its commands run `taskstate` and `agent-whisker` from the PATH.
   When `agent-whisker` is not on the PATH, or the data directory is not initialised, the start handler gives the same
   notice as in Claude Code instead, as `systemMessage`, which Codex shows you as a warning and its model does not get.
-  Codex runs them only after you trust them, and asks again after each update of the plugin.
+  Codex runs them only after you trust them, and asks again after each update of the plugin. On Windows Codex runs
+  each handler's `commandWindows`, a `cmd.exe /d /c` line, instead; those lines have no branch for a missing
+  command, so without `agent-whisker` on the PATH the start handler gives no notice there, only silence.
 - `agents/review.md`: the `agent-whisker:review` subagent ([Review](#review)); `review-perspectives.md` is its
   question list.
 - `agents/recall.md`: the `agent-whisker:recall` subagent, for a question about earlier work asked in the user's own
@@ -85,12 +88,19 @@ twice, under `mcp__agent-whisker__…` and `mcp__plugin_agent-whisker_agent-whis
     taskstate expect "<text>" [--core]           expectation (E…); --core = an effect the user asked for
     taskstate run --for <E> [--expect-fail] [--target <path>]... -- <command...>     run (R…)
     taskstate claim "<text>" [--for <E>]         claim (C…); never evidence
+    taskstate withdraw <E> --reason "<text>" [--by <E'>]   the user dropped or replaced an expectation
     taskstate attach <T> | close <T>             close appends an entry (X…); nothing is deleted
     taskstate park <T> | unpark <T> | hold [<T>]
     taskstate show [<T>] | log [<T>] | facts [<T>]
     taskstate list | where                       every task and its state; where the state is kept
     taskstate conclude <E> met|not-met|not-verified --basis <id,...> [--not-covered "<text>"]   (V…)
     taskstate gap "<text>" [--check "<proposed command>"]                                    (G…)
+
+When the user drops or replaces an expectation mid-task, record it with `taskstate withdraw <E> --reason "<text>"`,
+quoting the user's words in `--reason`, and `--by <E'>` naming the expectation that replaces it, if any; a claim does
+not do this, since a review never takes a claim as evidence. A withdrawn expectation no longer waits for a conclusion.
+When the writer's environment sets `AGENT_WHISKER_TASK_MODEL` (the model the writing agent runs on), each entry
+records it, so a review drawn on the same model as the work it reviews can be told from one on another model.
 
 Use `taskstate park <T>` to keep a checklist open without offering it to new sessions. Parking detaches the caller
 from that task; other sessions explicitly attached to it may keep working. `taskstate unpark <T>` makes it eligible
@@ -135,11 +145,14 @@ commands print is unchanged.
 A review runs once after a round of changes is merged (a round is the changes recorded under one task), not
 for each pull request or commit. The agent that starts `agent-whisker:review` gives it the task id and the merged
 range, and starts it on another model than the one that did the work, because a model reviewing its own work
-tends to agree with it. The agent file sets no `model`, so the caller chooses one with the Agent tool's `model`
-parameter: an alias of another model family, since an alias of the caller's own family runs on the caller's
-model ([choose a model](https://code.claude.com/docs/en/sub-agents#choose-a-model)). Without the parameter the
-review runs on `CLAUDE_CODE_SUBAGENT_MODEL` or on the caller's model; `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` and
-mods can override it. The review's answer ends with the model it ran on.
+tends to agree with it. The agent file sets no `model`: started as a subagent, the review runs on
+`CLAUDE_CODE_SUBAGENT_MODEL` or on the caller's model, and `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` and mods can override
+it ([choose a model](https://code.claude.com/docs/en/sub-agents#choose-a-model)), so a review inside the same
+program is a second reading on the same family. The review that counts runs through another program on another
+model family: from Claude Code with `codex exec`, and from Codex, Antigravity or pi with `claude -p`, started
+without the parent's `AGENT_WHISKER_TASK_SESSION` and `AGENT_WHISKER_TASK_AGENT` and without `--ephemeral` or
+`--no-session`, so that its session is recorded and `agent-whisker sessions wait` can follow it. The review's
+answer ends with the model it ran on.
 
 The review writes conclusions and gaps, and may record a run of a command already recorded for an
 expectation, unchanged, so that what it saw for itself is an entry it can name as a basis. It reads the command

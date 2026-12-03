@@ -2,9 +2,11 @@
 
 /**
  * ServiceError codes:
- * - NotAvailable: unsupported platform; LaunchAgent requires macOS (darwin). CLI displays this
- *   code/message directly rather than treating an unsupported platform as a program bug.
- * - NoWrapper: `<homeDir>/.local/bin/agent-whisker` is missing or not a regular file; do not write a plist.
+ * - NotAvailable: unsupported platform; the LaunchAgent requires macOS (darwin), and the on-demand service runs on
+ *   macOS and Windows. CLI displays this code/message directly rather than treating an unsupported platform as a
+ *   program bug.
+ * - NoWrapper: the launcher (`<homeDir>/.local/bin/agent-whisker`, on Windows `agent-whisker.mjs` there) is missing or
+ *   not a regular file; do not write a plist or start the service.
  * - NotInitialised: store is uninitialized; do not install a LaunchAgent.
  * - Launchd: id -u or launchctl failed (nonzero exit, timeout or spawn failure); message names command and exit code.
  * - Foreign: the plist at the service's label is not one install could have written (a person's edit or text, a link,

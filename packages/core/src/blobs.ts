@@ -264,7 +264,7 @@ function readAll(fd: number, size: number): Uint8Array {
  * Parameters match getBlob. Returns true only for a regular file at the target path; does not follow symlinks.
  * Throws InvalidEvent for malformed hashes, StorageFailed when the path cannot be inspected (blobFailure). Read-only,
  * no lock required.
- * Append and ingest use this to check required blobs; get and backup verification check content rather than reading entire files before commit.
+ * Append and ingest use this to check required blobs; getBlob checks content rather than reading entire files before commit.
  */
 export function hasBlob(dir: string, hash: string): boolean {
   const path = blobPath(dir, hash);

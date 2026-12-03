@@ -1,6 +1,6 @@
 // A pure decoder of the protobuf wire format: the fields of a message read without a schema, for session sources
 // whose records are protobuf messages with no published schema (Antigravity's).
-// Core has no runtime dependencies, so this is its own. It decodes the four wire types a message holds (varint,
+// Core's only runtime dependency is jieba-wasm, so this is its own. It decodes the four wire types a message holds (varint,
 // 64-bit, length-delimited, 32-bit) and nothing else: groups, a truncated field, a field number 0 or a varint of more
 // than 64 bits make the message malformed, and text must be valid UTF-8. No function here throws, whatever the length
 // of a message or of a repeated field. Text is checked with extract.ts's strict decoder, its only import.

@@ -6,7 +6,7 @@ This package provides two integrations. The Herdr TUI uses a plugin manifest; th
 
 ## Herdr TUI
 
-`herdr-plugin.toml` calls `agent-whisker nudge --from-herdr` when a pane's agent status changes and `agent-whisker service ensure` at startup. On macOS, preview setup with `agent-whisker install --dry-run`, then select `agent-whisker install --apply herdr-plugin` after installing the CLI launcher.
+`herdr-plugin.toml` declares `platforms = ["macos"]`: at startup it runs `agent-whisker service ensure`, which starts the LaunchAgent when it is stopped, and when a pane's agent status changes it runs `agent-whisker nudge --from-herdr`, which skips the nudge while the event's `agent_status` is `working` or `blocked`. On macOS, preview setup with `agent-whisker install --dry-run`, then select `agent-whisker install --apply herdr-plugin` after installing the CLI launcher.
 
 ## Herdr app
 

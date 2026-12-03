@@ -1,5 +1,5 @@
 # section	path	regex (first matching line is the anchor)	note
-# Paths: @pi/ is the installed pi package; any other path is relative to the repository root.
+# Paths: @pi/ is the installed pi package; reference/ is the reference checkout directory (REFERENCE_DIR, else reference/ beside the main checkout); any other path is relative to the repository root.
 # Render with `node scripts/code-map.ts`, verify with `node scripts/code-map.ts --check`. Notes must not contain a vertical bar.
 Session files	@pi/docs/session-format.md	^### SessionHeader	The header and version of a pi session file.
 Session files	@pi/dist/core/session-manager.js	_rewriteFile\(\) \{	Loading an old format rewrites the whole file, so a session file is not strictly append-only.

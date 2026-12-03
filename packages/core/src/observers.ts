@@ -40,7 +40,7 @@ export type SessionObserver = { beforeFile: (path: string) => void };
 /**
  * Optional observer callbacks for ingestFile (ingest-file.ts), supplied by callers through
  * OpenStoreOptions.observers.ingestFile; nothing is observed when omitted.
- * - afterBlobsStored: after the three blobs are stored and crash point file.blobs-stored, before the write
+ * - afterBlobsStored: after the two blobs (extracted text and outline) are stored and crash point file.blobs-stored, before the write
  *   transaction opens. The journal.db write lock is not held.
  * - beforeCommit: after the appends are done (or it decided to append nothing) and crash point file.appended,
  *   before COMMIT. The write lock is held.
