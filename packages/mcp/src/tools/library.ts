@@ -259,7 +259,7 @@ export function runTool(
         args.queries === undefined
           ? queries[0] === args.question
             ? QUERIES_FROM_QUESTION
-            : QUERIES_FROM_LONG_QUESTION
+            : longQuestionNote(found.rerank.applied)
           : !questioned && found.rerank.applied
             ? questionFromQueries(Math.max(0, queries.indexOf(pending.query)))
             : null;
@@ -646,10 +646,14 @@ const QUERIES_FROM_QUESTION = "queries was not given, so question was searched a
 
 /**
  * The sentence on a library_search that gave no queries and a question longer than a query may be: its head was
- * searched as the one query (standInQuery), and the judge read the whole question.
+ * searched as the one query (standInQuery), and, only when the judge ran (judged), the judge read the whole question.
+ * Without a judge (rerank: false, none configured, or one that failed or was skipped) nothing read the rest of it.
  */
-const QUERIES_FROM_LONG_QUESTION =
-  "queries was not given and question is longer than a query may be (1024 bytes), so its head was searched as the one query; the judge read all of question.";
+function longQuestionNote(judged: boolean): string {
+  const head =
+    "queries was not given and question is longer than a query may be (1024 bytes), so its head was searched as the one query";
+  return judged ? `${head}; the judge read all of question.` : `${head}.`;
+}
 
 /**
  * The sentence on a library_search the judge ranked without a question (absent or blank): core gave it the query at

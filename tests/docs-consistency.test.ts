@@ -91,6 +91,21 @@ test("the core guide documents the Chat Completions rerank format", () => {
   }
 });
 
+test("the core guide states the question a call without one is judged by, and the final's none rule", () => {
+  for (const path of pair("packages/core/README.md")) {
+    const lines = read(path).split("\n");
+    const request = lines.find((line) => line.includes("`state.passages`") && line.includes("`POST`")) ?? "";
+    // fallbackQuestion: a later natural-language query, not blindly the first.
+    assert.ok(request.includes('`["lantern wick", "灯芯怎么修剪"]`'), `${path}: ${request}`);
+    assert.ok(request.includes("`灯芯怎么修剪`"), `${path}: ${request}`);
+    assert.doesNotMatch(request, /its first query\.|未给则取第一个查询。/u, path);
+    // runFinal: choice none, or none at 0.5 or more, puts every passing candidate under the threshold.
+    const final = lines.find((line) => line.includes("`questions.best`")) ?? "";
+    assert.match(final, /0\.5/u, path);
+    assert.doesNotMatch(final, /0\.8/u, path);
+  }
+});
+
 test("the MCP guide states the extract switch and the loopback rule", () => {
   for (const path of pair("packages/mcp/README.md")) {
     const text = read(path);

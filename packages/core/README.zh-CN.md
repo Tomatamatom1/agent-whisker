@@ -18,15 +18,15 @@ core 负责本地存储：存储的身份标识、日志、blob、reducer、作�
 
 ## 评判网关
 
-网关地址（忽略结尾斜杠后，路径的最后一段不是 `rerank`，路径也不以 `/chat/completions` 结尾）只收到前 20 个 `open` 层级候选。检索发一个批量 `POST` 请求，带 `content-type: application/json`，设置密钥时还带 `authorization: Bearer <key>`。问题取显式给定的问题，未给则取第一个查询。`state.passages` 的每一项对应一个 `noul` 问题；两个候选的请求如下：
+网关地址（忽略结尾斜杠后，路径的最后一段不是 `rerank`，路径也不以 `/chat/completions` 结尾）只收到前 20 个 `open` 层级候选。检索发一个批量 `POST` 请求，带 `content-type: application/json`，设置密钥时还带 `authorization: Bearer <key>`。问题取显式给定的问题；未给时取第一个非空查询，但若它只是不带句子标点的纯 ASCII 关键词，而后面有自然语言的查询（含 CJK 字符或 `?` 等句子标点），就改用后者：`["lantern wick", "灯芯怎么修剪"]` 按 `灯芯怎么修剪` 评判。`state.passages` 的每一项对应一个 `noul` 问题；两个候选的请求如下：
 
 ```json
 {"model":"<model>","state":{"query":"<question>","passages":{"p0":{"document":"<title>","section":"<section>","passage":"<text>"},"p1":{"document":"<title>","section":"<section>","passage":"<text>"}}},"questions":{"p0":{"type":"noul","instructions":"Passage p0 in state.passages contains the information needed to answer state.query"},"p1":{"type":"noul","instructions":"Passage p1 in state.passages contains the information needed to answer state.query"}}}
 ```
 
-得分分别来自 `answers.p0.noul` 等字段。在段落模式中，若有至少两个得分达到 `AGENT_WHISKER_RERANK_THRESHOLD`（默认 0.5），网关再发一个 `choice` 问题 `questions.best`，比较最多八个入围段落，并允许选 `none`。选中 `none` 且概率至少为 0.8 时，下调疑似误匹配段落的得分；否则用选择及其概率排列入围段落。文档模式跳过第二阶段。
+得分分别来自 `answers.p0.noul` 等字段。在段落模式中，若有至少两个得分达到 `AGENT_WHISKER_RERANK_THRESHOLD`（默认 0.5），网关再发一个 `choice` 问题 `questions.best`，比较最多八个入围段落，并允许选 `none`。选中 `none`，或它的概率至少为 0.5 时，所有达到阈值的候选（无论是否入围）都被压到阈值以下，回答为不确定；否则用选择及其概率排列入围段落，选中的段落排第一。文档模式跳过第二阶段。
 
-使用本地 llama-server 时，可将 `#choice` 加在 `AGENT_WHISKER_RERANK_URL` 地址后，例如 `http://127.0.0.1:8788/v1/systemone#choice`。片段不会发往服务器。这样会直接跳过批量请求；多问题批次返回 HTTP 400、413 或 500 时也会切换到相同流程：每个单选问题比较最多十个候选，必要时再进行一次决选。`doctor` 的单段探测仍发送 `questions.a`，类型为 `noul`。
+使用本地 llama-server 时，可将 `#choice` 加在 `AGENT_WHISKER_RERANK_URL` 地址后，例如 `http://127.0.0.1:8788/v1/systemone#choice`。片段不会发往服务器。这样会直接跳过批量请求；多问题批次返回 HTTP 400、413 或 500 时也会切换到相同流程：每个单选问题比较最多十个候选，必要时再进行一次决选；在这里，选中 `none` 且概率至少为 0.8 时才下调候选，而由 `AGENT_WHISKER_RERANK_CHOICE_URL` 设置的第二阶段仍会运行上面的决选。`doctor` 的单段探测仍发送 `questions.a`，类型为 `noul`。
 
 ## 重排级联
 

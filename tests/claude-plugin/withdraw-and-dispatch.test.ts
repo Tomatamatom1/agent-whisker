@@ -299,6 +299,49 @@ for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
   });
 }
 
+// A dispatcher's SIGTERM or a closed terminal's SIGHUP comes once: a command whose group leader ignores it (and a
+// background job that inherited the ignore) still ends, by SIGKILL to the group within the grace period, and the run
+// is recorded.
+for (const sig of ["SIGTERM", "SIGHUP"] as const) {
+  test(`taskstate run ends a group whose leader ignores ${sig}, within the grace period`, {
+    skip: POSIX_ONLY,
+  }, async (t) => {
+    const ignore = `process.on("SIGTERM", () => {}); process.on("SIGHUP", () => {}); setInterval(() => {}, 1000)`;
+    const run = startRun(
+      t,
+      `trap '' TERM HUP; echo $$ > PIDFILE.leader; sleep 30 & echo $! > PIDFILE; echo started; exec "${process.execPath}" -e '${ignore}'`,
+    );
+    const leaderFile = `${run.pidFile}.leader`;
+    let leader = 0;
+    // The pid is kept here, since the task home with the pid files is removed before this runs.
+    t.after(() => {
+      try {
+        if (leader > 0) process.kill(-leader, "SIGKILL");
+      } catch {
+        /* gone */
+      }
+    });
+    assert.ok(await until(() => existsSync(run.pidFile) && readFileSync(run.pidFile, "utf8").trim() !== "", 5000));
+    assert.ok(await until(() => run.output().includes("started"), 5000));
+    leader = Number(readFileSync(leaderFile, "utf8").trim());
+    const gc = run.grandchild();
+    assert.ok(alive(leader) && alive(gc));
+    // Let exec put node in the leader's place before the signal comes.
+    await new Promise((r) => setTimeout(r, 300));
+    const sent = Date.now();
+    run.child.kill(sig);
+    const code = await Promise.race([run.closed, new Promise<string>((r) => setTimeout(() => r("timeout"), 4000))]);
+    assert.notEqual(code, "timeout", `taskstate run did not end within 4 s of ${sig}: ${run.output()}`);
+    t.diagnostic(`ended ${Date.now() - sent} ms after ${sig}`);
+    assert.ok(await until(() => !alive(leader) && !alive(gc), 1000), "the leader and the background job were ended");
+    assert.throws(() => process.kill(-leader, 0), { code: "ESRCH" }, "the process group no longer exists");
+    const recorded = entries(run.h).filter((e) => e.kind === "run");
+    assert.equal(recorded.length, 1);
+    assert.notEqual(recorded[0]?.exit, 0);
+    assert.equal(recorded[0]?.signal, "SIGKILL");
+  });
+}
+
 test("taskstate run ends what the command left behind when it exits, and still records its output", {
   skip: POSIX_ONLY,
 }, async (t) => {

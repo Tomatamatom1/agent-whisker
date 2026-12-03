@@ -941,6 +941,47 @@ test("session_read says how large a shortened item is and which cuts come from t
   await client.end();
 });
 
+// An outline's bytes is an entry's whole size: for an entry cut when it was kept, the source's, read whole as a read
+// without outline reads it. Once the source is gone the entry carries cut: "retained" and the retained size, and the
+// note says a read without outline shows all that is left, not that no read shows more.
+test("session_read outline gives a kept-cut entry its source's whole size, or its retained size once gone", async (t: TestContext) => {
+  const lib = library(t);
+  writeWideOne(lib.homeDir);
+  const paste = `paste ${"p".repeat(40 * 1024)}`;
+  const roots = sessionRoots({}, lib.homeDir);
+  withStore(lib.home, (store) => store.syncSessions(roots));
+  const client = startServer(t, lib.host(lib.elsewhere));
+  await client.initialize();
+  type Answer = { note?: string; items: WideItem[] };
+  const read = async (args: object) => {
+    const outcome = await client.call("session_read", { session: "wide-one", ...args });
+    assert.equal(outcome.isError, false, outcome.text);
+    return outcome.value as Answer;
+  };
+  const outline = await read({ outline: true });
+  const first = outline.items.find((item) => item.at === 0);
+  assert.equal(first?.cut, true);
+  assert.equal(first?.bytes, Buffer.byteLength(paste), "the original paste's size, not the retained prefix's");
+  assert.ok(Buffer.byteLength(first?.text ?? "") <= 120);
+  assert.ok(first?.text.startsWith("paste ppp"));
+  assert.doesNotMatch(outline.note ?? "", /retained/u);
+  rmSync(join(roots.pi, "--wide--", "2026-04-04T00-00-00-000Z_wide.jsonl"));
+  withStore(lib.home, (store) => store.syncSessions(roots));
+  const kept = (await read({ at: 0, before: 0, after: 0, max_bytes: 1 << 20 })).items[0];
+  assert.equal(kept?.cut, "retained");
+  const retained = Buffer.byteLength(kept?.text ?? "");
+  assert.ok(retained < Buffer.byteLength(paste));
+  const gone = await read({ outline: true });
+  const cut = gone.items.find((item) => item.at === 0);
+  assert.equal(cut?.cut, "retained");
+  assert.equal(cut?.bytes, retained, "the retained size, all that is left");
+  assert.ok(Buffer.byteLength(cut?.text ?? "") <= 120);
+  assert.match(gone.note ?? "", /cut: "retained"/u);
+  assert.match(gone.note ?? "", /without outline/u);
+  assert.doesNotMatch(gone.note ?? "", /no read can show more/u);
+  await client.end();
+});
+
 // session narrows session_search to one session, named as session_read takes it, without the three-hit cap; naming a
 // subagent's session reaches it although searches leave subagents out by default.
 test("session_search session searches one session without the three-hit cap", async (t: TestContext) => {

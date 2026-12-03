@@ -821,8 +821,10 @@ function run(o, tail) {
   // The command's whole process tree ends with the run. On POSIX the command leads a process group of its own
   // (detached), so a signal taskstate is sent (a dispatcher's timeout, Ctrl-C at a terminal, a closed terminal) goes
   // to the group, and what the command leaves running when it exits (a background job holding its output pipes, which
-  // would keep the run from ending) is sent SIGTERM, then SIGKILL after KILL_GRACE_MS. The group outlives its leader
-  // while any member does, so its id is not reused meanwhile. In its own session the command has no controlling
+  // would keep the run from ending) is sent SIGTERM, then SIGKILL after KILL_GRACE_MS. A SIGTERM or SIGHUP comes once
+  // (no one is left to send it again), so it also sends the group SIGKILL KILL_GRACE_MS later: a leader that ignores
+  // it cannot hold the run open. A Ctrl-C is only forwarded: the user at the terminal can press it again or kill.
+  // The group outlives its leader while any member does, so its id is not reused meanwhile. In its own session the command has no controlling
   // terminal: a prompt that opens /dev/tty (ssh, sudo) cannot ask. On Windows, where a console's Ctrl-C reaches the
   // command anyway, a SIGTERM or SIGHUP ends the tree with taskkill /T /F.
   const posix = process.platform !== "win32";
@@ -844,6 +846,14 @@ function run(o, tail) {
       /* ESRCH: the group is gone */
     }
   };
+  const groupAlive = () => {
+    try {
+      process.kill(-child.pid, 0);
+      return true;
+    } catch (e) {
+      return e.code === "EPERM";
+    }
+  };
   const forward = (sig) => () => {
     if (posix) return toGroup(sig);
     if (child.pid)
@@ -854,9 +864,17 @@ function run(o, tail) {
       /* gone */
     }
   };
+  let killer = null; // the SIGKILL a SIGTERM or SIGHUP arms, once
+  const ending = (sig) => {
+    const send = forward(sig);
+    return () => {
+      send();
+      if (posix && killer === null) killer = setTimeout(() => toGroup("SIGKILL"), KILL_GRACE_MS);
+    };
+  };
   process.on("SIGINT", posix ? forward("SIGINT") : () => {});
-  process.on("SIGTERM", forward("SIGTERM"));
-  process.on("SIGHUP", forward("SIGHUP"));
+  process.on("SIGTERM", ending("SIGTERM"));
+  process.on("SIGHUP", ending("SIGHUP"));
   if (posix)
     child.on("exit", () => {
       toGroup("SIGTERM");
@@ -867,6 +885,9 @@ function run(o, tail) {
     spawnError = err;
   });
   child.on("close", (code, signal) => {
+    // Once the group is gone the armed SIGKILL has nothing to end, and taskstate need not wait for it; while a member
+    // is left, it still comes at the end of the grace period.
+    if (killer !== null && !groupAlive()) clearTimeout(killer);
     const exit = code ?? (signal ? 128 + (os.constants.signals[signal] || 0) : 127);
     try {
       record(signal, exit);

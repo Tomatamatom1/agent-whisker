@@ -240,29 +240,35 @@ export function storeReadSession(ctx: CallContext, query: SessionReadQuery): Ses
       /**
        * The item of an entry row showing text: the row's own, or its whole text from the source (sourced), which
        * says nothing of the retention cut. A kept result keeps its stored role's share: it is one entry, and holds at
-       * most its excerpt.
+       * most its excerpt. An outline item is the text's preview, its bytes the size of that text: the source's whole
+       * text when sourced; otherwise, for an entry cut when it was kept, cut "retained" and the retained size.
        */
       const itemOf = (row: Record<string, unknown>, text: string, sourced: boolean): SessionItem => {
         const ordinal = Number(row.ordinal);
         const role = roleOf(row.role);
         const origin = noticeFields(db, "main", found, taskNotificationOf(found.harness, role, text));
+        const keptCutRow = !sourced && Number(row.cut) === 1;
         if (q.outline) {
-          return { ...previewOf(ordinal, role, Number(row.ts_ms), text), ...shownRole(role, row.origin), ...origin };
+          const preview = previewOf(ordinal, role, Number(row.ts_ms), text);
+          const retained = keptCutRow ? { cut: "retained" as const } : {};
+          return { ...preview, ...shownRole(role, row.origin), ...origin, ...retained };
         }
         const max = ordinal === located ? q.maxBytes : shareOf(role, q.maxBytes);
         const clipped = shown(ordinal, role, Number(row.ts_ms), text, max);
-        const retained = !clipped.cut && !sourced && Number(row.cut) === 1 ? { cut: "retained" as const } : {};
+        const retained = !clipped.cut && keptCutRow ? { cut: "retained" as const } : {};
         return { ...clipped, ...shownRole(role, row.origin), ...origin, ...retained };
       };
-      /** The rows of the user and assistant entries loaded that were cut when they were kept (none for an outline). */
+      /**
+       * The rows of the user and assistant entries loaded that were cut when they were kept, whose whole text the
+       * source may still hold: an outline too takes it from there, for the whole size its bytes gives.
+       */
       const keptCut: Record<string, unknown>[] = [];
       const load = (later: boolean): { items: SessionItem[]; full: boolean } => {
         const items: SessionItem[] = [];
         let pending = 0;
         for (const row of side(later)) {
           const item = itemOf(row, String(row.text), false);
-          if (!q.outline && Number(row.cut) === 1 && (row.role === "user" || row.role === "assistant"))
-            keptCut.push(row);
+          if (Number(row.cut) === 1 && (row.role === "user" || row.role === "assistant")) keptCut.push(row);
           // The retained text never holds more than the source's whole text, so a side stopped on it holds every
           // entry that can fit.
           if (!later || items.length > 0) pending += itemBytes(item);

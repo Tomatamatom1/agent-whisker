@@ -1257,7 +1257,7 @@ async function runFinal(
   const none = probabilities.get("none") ?? 0;
   const rejected = blend && threshold !== null && (choice === "none" || none >= 0.5);
   if (rejected) {
-    for (const { index, score } of passing) scores[index] = Math.min(threshold * 0.98, score * (1 - none));
+    for (const { index, score } of passing) scores[index] = Math.min(underThreshold(threshold), score * (1 - none));
   } else if (blend && threshold !== null) {
     const floor = Math.max(0, threshold, passing[RERANK_FINALISTS]?.score ?? 0);
     for (const { index, key, score } of finalists) {
@@ -1270,6 +1270,15 @@ async function runFinal(
     scores[winner.index] = Math.max(...scores.map((score) => score ?? Number.NEGATIVE_INFINITY));
   }
   return result;
+}
+
+/**
+ * The score a rejected or dropped candidate is capped at: just under threshold, which a score must reach to pass.
+ * threshold × 0.98 above 0 (0.49 at the default 0.5), else 0.01 under it, so a none verdict leaves the answer unsure
+ * at a threshold of 0 or below too, where 0.98 of it would still reach it. Pure.
+ */
+function underThreshold(threshold: number): number {
+  return threshold > 0 ? threshold * 0.98 : threshold - 0.01;
 }
 
 /** fn over items with at most limit calls pending at once, results in item order. Rejections propagate. */
@@ -1321,14 +1330,14 @@ async function judgeByChoice(
     for (const item of slice) {
       const prob = verdict.probabilities.get(item.key) ?? 0;
       if (rejected) {
-        scores[item.index] = Math.min(threshold * 0.98, prob * (1 - none));
+        scores[item.index] = Math.min(underThreshold(threshold), prob * (1 - none));
       } else if (threshold === null || item.key === verdict.choice || prob >= 0.1) {
         const score = floor + (1 - floor) * prob;
         scores[item.index] = score;
         advancing.push({ ...item, score });
         if (slices.length === 1 && item.key === verdict.choice) winner = item.index;
       } else {
-        scores[item.index] = Math.min(threshold * 0.98, prob);
+        scores[item.index] = Math.min(underThreshold(threshold), prob);
       }
     }
   }
@@ -1345,7 +1354,7 @@ async function judgeByChoice(
         for (const { index, key, score } of finalists) {
           scores[index] =
             verdict.choice === "none" && none >= 0.8
-              ? Math.min(threshold * 0.98, score * (1 - none))
+              ? Math.min(underThreshold(threshold), score * (1 - none))
               : floor + ((1 - floor) * (score + (verdict.probabilities.get(key) ?? 0))) / 2;
           if (key === verdict.choice) winner = index;
         }
@@ -1637,7 +1646,7 @@ function parseChatAnswer(content: string, tags: readonly string[]): ChatAnswer |
  * insufficient_system_resource is retried once, after RERANK_CHAT_RETRY_WAIT_MS, when at least
  * RERANK_CHAT_RETRY_MIN_LEFT_MS of the shared deadline are left (by now); nothing else is retried, a timeout included.
  * Scores are the answer's divided by 100, in pool order, 0 for a passage it left out. best none caps every score just
- * under the threshold (threshold × 0.98), so the result is unsure; a best passage is the winner and gets at least the
+ * under the threshold (underThreshold), so the result is unsure; a best passage is the winner and gets at least the
  * threshold and the highest score. Returns the fallback reason on failure: `timed out after <ms> ms` when the shared
  * deadline ran out, else the failure's description.
  */
@@ -1677,7 +1686,7 @@ async function judgeChat(
     const limit = threshold ?? RERANK_THRESHOLD;
     let winner: number | undefined;
     if (answer.best === "none") {
-      const cap = Math.max(0, limit * 0.98);
+      const cap = underThreshold(limit);
       for (const [index, score] of scores.entries()) scores[index] = Math.min(score, cap);
     } else {
       winner = tags.indexOf(answer.best);

@@ -403,6 +403,22 @@ test("best none caps every score under the threshold: the answer is unsure", asy
   );
 });
 
+test("best none at threshold 0 still leaves the answer unsure: no score reaches it", async (t) => {
+  const { dir, store } = setupSearch(t);
+  ingestLamps(store, dir, 3);
+  const host = chatHost(
+    dir,
+    chatFetch((view) => ({ content: answerBy(view, "none", 85, { [marker(0)]: 70, [marker(1)]: 55 }) })),
+    { AGENT_WHISKER_RERANK_THRESHOLD: "0" },
+  );
+  const result = await passages(store, host);
+  assert.equal(result.rerank.applied, true);
+  assert.equal(result.confident, false);
+  assert.deepEqual(result.hits, []);
+  assert.equal(result.more?.length, 3);
+  for (const item of result.more ?? []) assert.ok((item.relevance ?? 0) < 0, `${item.relevance}`);
+});
+
 test("the report carries prompt and cached tokens; cachedTokens is left out at 0", async (t) => {
   const { dir, store } = setupSearch(t);
   ingestLamps(store, dir, 2);
@@ -660,6 +676,43 @@ test("a none verdict keeps every passing passage under the threshold, not only t
     assert.deepEqual(result.hits, []);
     for (const item of result.more ?? []) assert.ok((item.relevance ?? 1) < 0.5, `${item.relevance}`);
   }
+});
+
+test("a final none at threshold 0 leaves two or more gateway passages unsure, never confident", async (t) => {
+  const { dir, store } = setupSearch(t);
+  ingestLamps(store, dir, 3);
+  let finals = 0;
+  const host = fakeHost({
+    homeDir: dir,
+    env: { ...TEST_RERANK_ENV, AGENT_WHISKER_RERANK_THRESHOLD: "0" },
+    fetch: async (_url, { body }) => {
+      const batch = JSON.parse(body) as {
+        state: { passages: Record<string, unknown> };
+        questions: { best?: unknown };
+      };
+      const keys = Object.keys(batch.state.passages);
+      if (batch.questions.best) {
+        finals++;
+        const rest = 0.1 / keys.length;
+        return Response.json({
+          answers: {
+            best: {
+              choice: "none",
+              probabilities: { ...Object.fromEntries(keys.map((key) => [key, rest])), none: 0.9 },
+            },
+          },
+        });
+      }
+      return Response.json({ answers: Object.fromEntries(keys.map((key) => [key, { noul: 0.9 }])) });
+    },
+  });
+  const result = await passages(store, host);
+  assert.equal(finals, 1, "the final ran over the passing passages");
+  assert.equal(result.rerank.applied, true);
+  assert.equal(result.confident, false);
+  assert.deepEqual(result.hits, []);
+  assert.equal(result.more?.length, 3);
+  for (const item of result.more ?? []) assert.ok((item.relevance ?? 0) < 0, `${item.relevance}`);
 });
 
 // ---------------------------------------------------------------------------

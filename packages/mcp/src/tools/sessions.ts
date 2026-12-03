@@ -598,6 +598,12 @@ const ITEM_CUT_NOTE =
 const OUTLINE_CUT_NOTE = "Previews with cut: true are shortened: read at without outline to show an entry whole.";
 const RETAINED_CUT_NOTE =
   'Messages with cut: "retained" were cut when the session was kept; no read can show more of them now.';
+/**
+ * OUTLINE_RETAINED_NOTE takes RETAINED_CUT_NOTE's place in an outline: there a read without outline still shows more
+ * of such a message than its preview, up to its retained size.
+ */
+const OUTLINE_RETAINED_NOTE =
+  'Messages with cut: "retained" were cut when the session was kept: bytes is their retained size, all a read at without outline can show now.';
 const REDUCED_NOTE =
   "Items with reduced: true belong to steps their program has since reduced: the source no longer holds their arguments or output, so what is shown is all there is.";
 const BEFORE_CUT_NOTE = "The byte budget left out entries before from: raise max_bytes to get them.";
@@ -646,7 +652,8 @@ function endNote(role: RoleName, first: number, entries: number): string | null 
  * or TAIL_CUT_NOTE by the sides cut; plus DIALOGUE_HINT when read.toolCalls), after read.adjusted, the sentences on
  * ignored, raised or moved arguments, which every answer carries when given, after NOT_REFRESHED_NOTE when core could
  * not refresh the session (notRefreshed), and after hiddenNote when core gave hiddenAt; ITEM_CUT_NOTE (OUTLINE_CUT_NOTE
- * for read.outline) comes when an item shown is cut: true, RETAINED_CUT_NOTE when a message shown is cut: "retained",
+ * for read.outline) comes when an item shown is cut: true, RETAINED_CUT_NOTE (OUTLINE_RETAINED_NOTE for read.outline)
+ * when a message shown is cut: "retained",
  * and REDUCED_NOTE when one is reduced: true; endNote when read.role is given, the answer has no next and its last
  * entry is not the session's. The answer ends with library_read, the library documents
  * among the files the items it holds name (documentsLine of read.paths, the files of result.items by position, and
@@ -719,7 +726,9 @@ function shapeRead(
           before || after ? `${cut}${read.toolCalls ? DIALOGUE_HINT : ""}` : null,
           items.some((item) => item.cut === true) ? (read.outline ? OUTLINE_CUT_NOTE : ITEM_CUT_NOTE) : null,
           items.some((item) => item.cut === "retained" && (item.who === "user" || item.who === "assistant"))
-            ? RETAINED_CUT_NOTE
+            ? read.outline
+              ? OUTLINE_RETAINED_NOTE
+              : RETAINED_CUT_NOTE
             : null,
           items.some((item) => item.reduced === true) ? REDUCED_NOTE : null,
           read.role === null || next !== null

@@ -62,10 +62,17 @@ plugin does once `agent-whisker install --apply dsh-plugin` has added it. Where 
   for `agent-whisker sessions wait` as described at the end of the next section.
 - When one program starts another (`codex exec`, `claude -p`, `pi -p`), start it under
   `env -u AGENT_WHISKER_TASK_SESSION -u AGENT_WHISKER_TASK_AGENT` so its entries are filed under its own session,
-  and set `AGENT_WHISKER_TASK_MODEL=<model>` there so they name the model it runs on. Do not pass `--ephemeral` or
-  `--no-session` to an implementer or a reviewer: its session could then not be waited on or read afterwards. Keep
-  the word `taskstate` out of that command line (put the prompt in a file): a command that names it and sets these
-  variables is refused.
+  and set `AGENT_WHISKER_TASK_MODEL=<model>` there so they name the model it runs on. `codex exec` passes that
+  variable on to the commands it runs only with `-c shell_environment_policy.inherit=all`:
+
+  ```sh
+  env -u AGENT_WHISKER_TASK_SESSION -u AGENT_WHISKER_TASK_AGENT AGENT_WHISKER_TASK_MODEL=<model> \
+    codex exec -c shell_environment_policy.inherit=all -m <model> - < prompt.txt
+  ```
+
+  Do not pass `--ephemeral` or `--no-session` to an implementer or a reviewer: its session could then not be waited
+  on or read afterwards. Keep the word `taskstate` out of that command line (put the prompt in a file): a command
+  that names it and sets these variables is refused.
 
 ## Reporting, and the review
 

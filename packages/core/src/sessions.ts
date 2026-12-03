@@ -355,7 +355,9 @@ export type SessionCount = {
  * does.
  * size adds bytes to the result, so a caller can choose between a window and whole; without it the result has no bytes.
  * outline shows each entry as a one-line preview of at most OUTLINE_BYTES with its whole size in bytes (cut true when
- * the preview is shorter), so a budget holds many more entries; results is then ignored.
+ * the preview is shorter), so a budget holds many more entries; results is then ignored. The whole size of a user or
+ * assistant entry cut when it was kept is its source's, as a read without outline takes it; when the source cannot
+ * give it, the entry is cut "retained" and bytes is its retained size.
  * A child result includes parent only if the primary session resolves uniquely.
  */
 export type SessionReadQuery = {
