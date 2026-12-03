@@ -343,9 +343,13 @@
           "type": "boolean",
           "description": "Include tool output when the source file matches; default false."
         },
+        "outline": {
+          "type": "boolean",
+          "description": "Entry previews (~120B each) without full text."
+        },
         "max_bytes": {
           "type": "integer",
-          "description": "UTF-8 budget; default 24576, no max."
+          "description": "UTF-8 budget; default 12288, no max."
         }
       },
       "required": [

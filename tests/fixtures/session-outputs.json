@@ -487,7 +487,8 @@
               "subagent": false,
               "firstMs": 1775203201000,
               "lastMs": 1775203204000,
-              "entries": 4
+              "entries": 4,
+              "recent": "Edgeword question about the dsh heron"
             },
             {
               "session": "dsh-561de1e0a780ba7e",
@@ -507,7 +508,8 @@
               "subagent": false,
               "firstMs": 1775131205000,
               "lastMs": 1775131470000,
-              "entries": 9
+              "entries": 9,
+              "recent": "Where should the compost bin stand?"
             },
             {
               "session": "antigravity-59cf3981f36423c3",
@@ -528,7 +530,8 @@
               "subagent": false,
               "firstMs": 1775116800000,
               "lastMs": 1775117220000,
-              "entries": 6
+              "entries": 6,
+              "recent": "Edgeword question about the antigravity otter"
             },
             {
               "session": "pi-da69d31db85c2bcf",
@@ -620,7 +623,8 @@
               "subagent": false,
               "firstMs": 1772366405000,
               "lastMs": 1772368200000,
-              "entries": 4
+              "entries": 4,
+              "recent": "Thanks, the squeak is gone. Next I want to true the rear wheel."
             },
             {
               "session": "claude-9691c42db5c7094e",
@@ -647,7 +651,8 @@
               "subagent": false,
               "firstMs": 1775203201000,
               "lastMs": 1775203204000,
-              "entries": 4
+              "entries": 4,
+              "recent": "Edgeword question about the dsh heron"
             },
             {
               "session": "dsh-561de1e0a780ba7e",
@@ -667,7 +672,8 @@
               "subagent": false,
               "firstMs": 1775131205000,
               "lastMs": 1775131470000,
-              "entries": 9
+              "entries": 9,
+              "recent": "Where should the compost bin stand?"
             },
             {
               "session": "antigravity-05555fc059350f9a",
@@ -677,7 +683,8 @@
               "subagent": false,
               "firstMs": 1775116800000,
               "lastMs": 1775117220000,
-              "entries": 6
+              "entries": 6,
+              "recent": "Edgeword question about the antigravity otter"
             },
             {
               "session": "pi-da69d31db85c2bcf",
@@ -727,7 +734,8 @@
               "subagent": false,
               "firstMs": 1772366405000,
               "lastMs": 1772368200000,
-              "entries": 4
+              "entries": 4,
+              "recent": "Thanks, the squeak is gone. Next I want to true the rear wheel."
             }
           ]
         },
@@ -763,7 +771,8 @@
               "subagent": false,
               "firstMs": 1772366405000,
               "lastMs": 1772368200000,
-              "entries": 4
+              "entries": 4,
+              "recent": "Thanks, the squeak is gone. Next I want to true the rear wheel."
             },
             {
               "session": "claude-9691c42db5c7094e",
@@ -848,7 +857,8 @@
               "subagent": false,
               "firstMs": 1775131205000,
               "lastMs": 1775131470000,
-              "entries": 9
+              "entries": 9,
+              "recent": "Where should the compost bin stand?"
             },
             {
               "session": "pi-da69d31db85c2bcf",
@@ -885,7 +895,8 @@
               "subagent": false,
               "firstMs": 1775116800000,
               "lastMs": 1775117220000,
-              "entries": 6
+              "entries": 6,
+              "recent": "Edgeword question about the antigravity otter"
             }
           ]
         },
@@ -912,7 +923,8 @@
               "subagent": false,
               "firstMs": 1775203201000,
               "lastMs": 1775203204000,
-              "entries": 4
+              "entries": 4,
+              "recent": "Edgeword question about the dsh heron"
             },
             {
               "session": "dsh-561de1e0a780ba7e",
@@ -950,7 +962,8 @@
                 "subagent": false,
                 "firstMs": 1775203201000,
                 "lastMs": 1775203204000,
-                "entries": 4
+                "entries": 4,
+                "recent": "Edgeword question about the dsh heron"
               }
             ],
             "next": "[1775203204000,\"dsh-bae569882d9c7805\"]"
@@ -977,7 +990,8 @@
                 "subagent": false,
                 "firstMs": 1775131205000,
                 "lastMs": 1775131470000,
-                "entries": 9
+                "entries": 9,
+                "recent": "Where should the compost bin stand?"
               },
               {
                 "session": "antigravity-59cf3981f36423c3",
@@ -998,7 +1012,8 @@
                 "subagent": false,
                 "firstMs": 1775116800000,
                 "lastMs": 1775117220000,
-                "entries": 6
+                "entries": 6,
+                "recent": "Edgeword question about the antigravity otter"
               },
               {
                 "session": "pi-da69d31db85c2bcf",
@@ -1090,7 +1105,8 @@
                 "subagent": false,
                 "firstMs": 1772366405000,
                 "lastMs": 1772368200000,
-                "entries": 4
+                "entries": 4,
+                "recent": "Thanks, the squeak is gone. Next I want to true the rear wheel."
               },
               {
                 "session": "claude-9691c42db5c7094e",
@@ -2861,7 +2877,8 @@
             "subagent": false,
             "firstMs": 1775203201000,
             "lastMs": 1775203204000,
-            "entries": 4
+            "entries": 4,
+            "recent": "Edgeword question about the dsh heron"
           },
           {
             "session": "dsh-561de1e0a780ba7e",
@@ -2881,7 +2898,8 @@
             "subagent": false,
             "firstMs": 1775131205000,
             "lastMs": 1775131470000,
-            "entries": 9
+            "entries": 9,
+            "recent": "Where should the compost bin stand?"
           },
           {
             "session": "antigravity-59cf3981f36423c3",
@@ -2902,7 +2920,8 @@
             "subagent": false,
             "firstMs": 1775116800000,
             "lastMs": 1775117220000,
-            "entries": 6
+            "entries": 6,
+            "recent": "Edgeword question about the antigravity otter"
           },
           {
             "session": "pi-da69d31db85c2bcf",
@@ -2994,7 +3013,8 @@
             "subagent": false,
             "firstMs": 1772366405000,
             "lastMs": 1772368200000,
-            "entries": 4
+            "entries": 4,
+            "recent": "Thanks, the squeak is gone. Next I want to true the rear wheel."
           },
           {
             "session": "claude-9691c42db5c7094e",
@@ -3992,7 +4012,8 @@
             "subagent": true,
             "firstMs": 1792497601000,
             "lastMs": 1792497611000,
-            "entries": 11
+            "entries": 11,
+            "recent": "For the pdftotext layout flag, we kept reading order and compared layout output only in a probe."
           },
           {
             "session": "claude-b66ac1e6cc7f259d",
@@ -4082,7 +4103,8 @@
             "subagent": false,
             "firstMs": 1791720001000,
             "lastMs": 1791720011000,
-            "entries": 11
+            "entries": 11,
+            "recent": "For the SKILL.md kind, we relied on the basename rule instead of a frontmatter override."
           },
           {
             "session": "claude-42394384030a94e5",
@@ -4132,7 +4154,8 @@
             "subagent": false,
             "firstMs": 1791288001000,
             "lastMs": 1791288012000,
-            "entries": 12
+            "entries": 12,
+            "recent": "For the removed review command, we kept the usage-error test and dropped the help example."
           },
           {
             "session": "codex-2c54fcea92602fd7",
@@ -4162,7 +4185,8 @@
             "subagent": false,
             "firstMs": 1791028801000,
             "lastMs": 1791028812000,
-            "entries": 12
+            "entries": 12,
+            "recent": "For statementCache keying, we scoped one cache to each projection round and dropped it afterwards."
           },
           {
             "session": "codex-2ff34c4cc2628b4b",
@@ -4182,7 +4206,8 @@
             "subagent": false,
             "firstMs": 1790856001000,
             "lastMs": 1790856012000,
-            "entries": 12
+            "entries": 12,
+            "recent": "For the AGENT_WHISKER_HOME data path, we pointed the migration rehearsal at an isolated scratch h…"
           }
         ]
       },

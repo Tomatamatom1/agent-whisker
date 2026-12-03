@@ -71,8 +71,8 @@ const DEFAULT_AFTER = 8;
 /**
  * readSession byte budget for the serialized answer: default 24 KB, no maximum, so a caller that needs more can ask
  * for it. The minimum leaves room for at least one entry beside READ_ENVELOPE_BYTES; a smaller budget is raised to it.
- * The default is also what the MCP server's session_read shapes its text to and what the CLI's read names when it
- * stops.
+ * The default is also what the CLI's read names when it stops; the MCP server's session_read passes its own, smaller
+ * default (SESSION_READ_TOOL_BYTES in packages/mcp).
  */
 export const SESSION_READ_DEFAULT_BYTES = 24 * 1024;
 const READ_MIN_BYTES = 4 * 1024;
@@ -90,6 +90,12 @@ const RESULT_SHARE = 12;
 /** Reserve space in the response for metadata and truncation information. */
 const READ_ENVELOPE_BYTES = 2 * 1024;
 
+/**
+ * The UTF-8 bytes of an outline read's preview of an entry at most, its ellipsis included: a line long enough to tell
+ * one request from another, short enough that a 12 KB answer lists some fifty entries.
+ */
+const OUTLINE_BYTES = 120;
+
 // ---------------------------------------------------------------------------
 // store.readSession
 // ---------------------------------------------------------------------------
@@ -105,6 +111,7 @@ const READ_FIELDS: ReadonlySet<string> = new Set([
   "whole",
   "size",
   "results",
+  "outline",
   "maxBytes",
 ]);
 
@@ -238,20 +245,24 @@ export function storeReadSession(ctx: CallContext, query: SessionReadQuery): Ses
       const itemOf = (row: Record<string, unknown>, text: string, sourced: boolean): SessionItem => {
         const ordinal = Number(row.ordinal);
         const role = roleOf(row.role);
+        const origin = noticeFields(db, "main", found, taskNotificationOf(found.harness, role, text));
+        if (q.outline) {
+          return { ...previewOf(ordinal, role, Number(row.ts_ms), text), ...shownRole(role, row.origin), ...origin };
+        }
         const max = ordinal === located ? q.maxBytes : shareOf(role, q.maxBytes);
         const clipped = shown(ordinal, role, Number(row.ts_ms), text, max);
-        const origin = noticeFields(db, "main", found, taskNotificationOf(found.harness, role, text));
         const retained = !clipped.cut && !sourced && Number(row.cut) === 1 ? { cut: "retained" as const } : {};
         return { ...clipped, ...shownRole(role, row.origin), ...origin, ...retained };
       };
-      /** The rows of the user and assistant entries loaded that were cut when they were kept. */
+      /** The rows of the user and assistant entries loaded that were cut when they were kept (none for an outline). */
       const keptCut: Record<string, unknown>[] = [];
       const load = (later: boolean): { items: SessionItem[]; full: boolean } => {
         const items: SessionItem[] = [];
         let pending = 0;
         for (const row of side(later)) {
           const item = itemOf(row, String(row.text), false);
-          if (Number(row.cut) === 1 && (row.role === "user" || row.role === "assistant")) keptCut.push(row);
+          if (!q.outline && Number(row.cut) === 1 && (row.role === "user" || row.role === "assistant"))
+            keptCut.push(row);
           // The retained text never holds more than the source's whole text, so a side stopped on it holds every
           // entry that can fit.
           if (!later || items.length > 0) pending += itemBytes(item);
@@ -335,7 +346,8 @@ function lockedByWriter(error: unknown): boolean {
  * maxBytes was raised. located is true when an explicit at is the locator used: that entry is not clipped to a share.
  * whole without an explicit maxBytes reads forward from entry 0 with no limit on entries and an infinite maxBytes, so
  * neither the budget nor its per-entry shares clip; beside one, it reads forward from from (or entry 0) within it, as
- * from without after does. A forward read has no before: nothing before its first entry is asked for. tail, when
+ * from without after does. A forward read has no before: nothing before its first entry is asked for. outline shows
+ * previews in place of texts and takes no tool output, so results beside it is ignored. tail, when
  * given, replaces the window that at, before and after describe; forward is then true too, since no centre entry is
  * shown whatever its role.
  */
@@ -350,6 +362,7 @@ type CheckedRead = {
   role: SessionSearchQuery["role"];
   size: boolean;
   results: boolean;
+  outline: boolean;
   maxBytes: number;
   ignored: string[];
   raised: boolean;
@@ -376,6 +389,8 @@ function checkRead(query: unknown): CheckedRead {
   };
   const results = fields.results === undefined ? false : fields.results;
   if (typeof results !== "boolean") throw invalidArgument("results must be true or false");
+  const outline = fields.outline === undefined ? false : fields.outline;
+  if (typeof outline !== "boolean") throw invalidArgument("outline must be true or false");
   const budget = checkBudget(fields.maxBytes, "maxBytes", READ_MIN_BYTES, SESSION_READ_DEFAULT_BYTES);
   const whole = fields.whole === undefined ? false : fields.whole;
   if (typeof whole !== "boolean") throw invalidArgument("whole must be true or false");
@@ -402,6 +417,7 @@ function checkRead(query: unknown): CheckedRead {
   if (paged && fields.from !== undefined) ignored.splice(ignored.indexOf("from"), 1);
   if (fields.before !== undefined && locator !== undefined && locator !== "at") ignored.push("before");
   if (fields.after !== undefined && (locator === "tail" || locator === "whole")) ignored.push("after");
+  if (outline && results) ignored.push("results");
   const forward = locator === "whole" || locator === "tail" || locator === "from";
   return {
     session,
@@ -415,7 +431,8 @@ function checkRead(query: unknown): CheckedRead {
     after: locator === "whole" || (locator === "from" && fields.after === undefined) ? Number.MAX_SAFE_INTEGER : after,
     role: checkRole(fields.role),
     size,
-    results,
+    results: results && !outline,
+    outline,
     maxBytes: locator === "whole" && !paged ? Number.POSITIVE_INFINITY : budget.bytes,
     ignored,
     raised: budget.raised,
@@ -794,6 +811,17 @@ function shown(at: number | null, role: SessionItem["role"], timeMs: number, tex
   return clipped.length < text.length
     ? { at, role, timeMs, text: clipped, cut: true, bytes: Buffer.byteLength(text) }
     : { at, role, timeMs, text, cut: false };
+}
+
+/**
+ * The outline item of an entry: its text on one line (whitespace runs as one space), clipped to OUTLINE_BYTES with an
+ * ellipsis and cut true when longer, and bytes, the UTF-8 size of the whole text, on every item. Pure.
+ */
+function previewOf(at: number, role: SessionItem["role"], timeMs: number, text: string): SessionItem {
+  const line = text.replace(/\s+/gu, " ").trim();
+  const bytes = Buffer.byteLength(text);
+  if (Buffer.byteLength(line) <= OUTLINE_BYTES) return { at, role, timeMs, text: line, cut: false, bytes };
+  return { at, role, timeMs, text: `${clipBytes(line, OUTLINE_BYTES - 3).trimEnd()}…`, cut: true, bytes };
 }
 
 /**

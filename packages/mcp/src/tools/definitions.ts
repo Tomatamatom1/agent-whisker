@@ -10,8 +10,14 @@ import {
   SEARCH_MAX_LIMIT,
   SEARCH_MAX_QUERIES,
   SESSION_MAX_QUERIES,
-  SESSION_READ_DEFAULT_BYTES,
 } from "@agent-whisker/core";
+
+/**
+ * session_read's default byte budget, smaller than core's (SESSION_READ_DEFAULT_BYTES, which the CLI keeps): 12 KB,
+ * below the size from which a client such as Antigravity stores a tool's output in a file rather than showing it, so
+ * a read is not followed by a second call to read that file. max_bytes still has no maximum.
+ */
+export const SESSION_READ_TOOL_BYTES = 12 * 1024;
 
 /**
  * MCP tool annotations of every tool: none changes the user's documents, sessions or registrations (a call may
@@ -62,9 +68,9 @@ const LIST_AFTER = "Pass returned 'next' cursor to list further.";
  * read tools, which return the most text, ask for only what the task needs in the same words. library_grep's context
  * alone has a maximum, core's (GREP_MAX_CONTEXT), since it multiplies every listed match. max_bytes declares no
  * minimum because core raises a smaller budget to its own and the answer says so. The kind enums, the two query
- * counts, library_search's limit maximum and session_read's default budget are core's constants (DOC_KINDS,
- * SEARCH_MAX_QUERIES, SESSION_MAX_QUERIES, SEARCH_MAX_LIMIT, SESSION_READ_DEFAULT_BYTES), as harness's enum and
- * context's maximum are, so those schemas cannot drift from what core accepts.
+ * counts and library_search's limit maximum are core's constants (DOC_KINDS, SEARCH_MAX_QUERIES, SESSION_MAX_QUERIES,
+ * SEARCH_MAX_LIMIT), as harness's enum and context's maximum are, so those schemas cannot drift from what core accepts;
+ * session_read's default budget is this server's own (SESSION_READ_TOOL_BYTES), which it passes to core.
  */
 export const TOOL_DEFINITIONS = deepFreeze([
   {
@@ -271,9 +277,10 @@ export const TOOL_DEFINITIONS = deepFreeze([
           type: "boolean",
           description: "Include tool output when the source file matches; default false.",
         },
+        outline: { type: "boolean", description: "Entry previews (~120B each) without full text." },
         max_bytes: {
           type: "integer",
-          description: `UTF-8 budget; default ${SESSION_READ_DEFAULT_BYTES}, no max.`,
+          description: `UTF-8 budget; default ${SESSION_READ_TOOL_BYTES}, no max.`,
         },
       },
       required: ["session"],

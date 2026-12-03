@@ -1,8 +1,9 @@
 // The session tools on an open handle (session_search, session_read and session_grep) and their answers. Session
 // tools are not project-scoped: the call's working directory narrows the sessions only when project: true asks for it.
 // session_search's defaults are this layer's (dialogue entries of main sessions), not core's or the CLI's, and a note
-// names the argument that lifts a default which left entries out. session_read fits its answer to max_bytes by
-// dropping whole units farthest from where the read is centred, never the centre's own (shapeRead).
+// names the argument that lifts a default which left entries out. session_read fits its answer to max_bytes (by default
+// SESSION_READ_TOOL_BYTES, smaller than core's) by dropping whole units farthest from where the read is centred, never
+// the centre's own (shapeRead).
 import {
   AGENTS_ENV,
   GREP_DEFAULT_LIMIT,
@@ -10,7 +11,6 @@ import {
   HARNESSES,
   type Harness,
   isoTime,
-  SESSION_READ_DEFAULT_BYTES,
   type SessionGrepResult,
   type SessionHit,
   type SessionReadResult,
@@ -19,6 +19,7 @@ import {
   type Store,
 } from "@agent-whisker/core";
 import { boundedCount, ignoredNote, movedNote, nativeGrep, raisedNote, takenLimit } from "./arguments.ts";
+import { SESSION_READ_TOOL_BYTES } from "./definitions.ts";
 import {
   documentsLine,
   type LibraryDocuments,
@@ -55,8 +56,9 @@ const NO_SESSION_INDEX_HINT =
  * was ignored or moved, has one sentence on a miss (missNote), on entries holding every word that a default left out
  * (outsideNote, from core's counts asked with countOutside while a default applied), on CJK-only queries that matched
  * scattered characters, and on an index older than STALE_INDEX_MS by now, the host's clock (staleNote).
- * Without queries: `{ synced, sessions: [{ session, harness, cwd, title, first, last, entries, subagent? }], next? }`;
- * pass next as after. synced is the last completed catch-up time, or null plus a note if unbuilt.
+ * Without queries: `{ synced, sessions: [{ session, harness, cwd, title, first, last, entries, subagent?, recent? }],
+ * next? }`, recent the start of a session's latest user request when its title does not begin with it; pass next as
+ * after. synced is the last completed catch-up time, or null plus a note if unbuilt.
  * subagent appears only when true; parent only when uniquely resolved. session_search with session searches that one
  * session (core lifts the per-session cap) and, like parent, lifts the main-sessions default. Read returns
  * `{ session, harness, cwd, title, entries, bytes, from, to, items: [{ at?, who, origin?, child?, error?, time, text,
@@ -67,7 +69,8 @@ const NO_SESSION_INDEX_HINT =
  * (shapeItem). Tool results use who: result, after their own call without at, or with at when the result was kept
  * as an entry (with results, its whole text from the source, in its own place), and error: true when the source marks
  * them as failed; read with results, reduced: true marks a tool entry whose step its program has since reduced.
- * shapeRead keeps the entire text within max_bytes (default 24 KB, or the minimum core raised it to) and adds note to a
+ * shapeRead keeps the answer within max_bytes (default SESSION_READ_TOOL_BYTES, passed to core as its budget, or the
+ * minimum core raised it to), except an entry at names and the tool outputs under it (shapeRead), and adds note to a
  * truncated answer; whole: true without max_bytes has no budget, so nothing is dropped and the
  * answer has neither truncated nor next; beside max_bytes it reads forward within it, from from when given. A cut
  * answer around at still holds at.
@@ -77,7 +80,8 @@ const NO_SESSION_INDEX_HINT =
  * session_search with project: true outside a registered project keeps the sessions recorded in cwd or below it, and
  * its note says so, as it names an after a search with queries ignored, an explicit role or group a listing ignored,
  * subagents: false beside parent (whose children are subagent sessions, so it lists them), max_results beside limit
- * and a limit moved to 1. session_read names an outline: true it ignored.
+ * and a limit moved to 1. session_read with outline: true shows each entry as core's one-line preview with its whole
+ * size in bytes, and ignores results.
  */
 export function runSessionTool(
   store: Store,
@@ -100,7 +104,13 @@ export function runSessionTool(
       ...(args.whole === undefined ? {} : { whole: args.whole as boolean }),
       size: true,
       ...(args.results === undefined ? {} : { results: args.results as boolean }),
-      ...(args.max_bytes === undefined ? {} : { maxBytes: args.max_bytes as number }),
+      ...(args.outline === undefined ? {} : { outline: args.outline as boolean }),
+      // This tool's default budget, not core's: an answer a client shows inline. whole: true without max_bytes has none.
+      ...(args.max_bytes !== undefined
+        ? { maxBytes: args.max_bytes as number }
+        : args.whole === true
+          ? {}
+          : { maxBytes: SESSION_READ_TOOL_BYTES }),
     });
     // The locator core used: the one given that it did not ignore (whole: false names none; whole: true is always
     // used, and beside max_bytes it reads within that budget, from from when given).
@@ -115,7 +125,7 @@ export function runSessionTool(
       result,
       whole && !paged
         ? Number.POSITIVE_INFINITY
-        : (result.raisedMaxBytes ?? (args.max_bytes as number | undefined) ?? SESSION_READ_DEFAULT_BYTES),
+        : (result.raisedMaxBytes ?? (args.max_bytes as number | undefined) ?? SESSION_READ_TOOL_BYTES),
       {
         centre:
           whole || used("from")
@@ -126,12 +136,13 @@ export function runSessionTool(
                 ? "last"
                 : 0,
         toolCalls: args.role === undefined || args.role === "all",
+        role: args.role === undefined || args.role === "all" ? null : (args.role as RoleName),
+        outline: args.outline === true,
         paged,
         paths,
         documents,
         adjusted: joinNotes(
-          // outline is in no schema here: a caller that joins it to a library read joins it to this one too.
-          ignoredNote("session_read", [...(result.ignored ?? []), ...(args.outline === true ? ["outline"] : [])]),
+          ignoredNote("session_read", result.ignored),
           raisedNote(args.max_bytes, result.raisedMaxBytes),
           movedNote(moved, args[moved], result.movedTo),
         ),
@@ -367,7 +378,8 @@ export function runSessionGrep(store: Store, args: Record<string, unknown>, cwd:
 
 /**
  * A listed session as answers give it: `{ session, harness, cwd, title, titleMatch?, first, last, entries, subagent?,
- * parent?, sourceGone? }`, titleMatch on a session a search found by its title alone. Pure.
+ * parent?, sourceGone?, recent? }`, titleMatch on a session a search found by its title alone, recent core's (a
+ * listing's only). Pure.
  */
 function listedOf(s: SessionSummary): Record<string, unknown> {
   return {
@@ -380,6 +392,7 @@ function listedOf(s: SessionSummary): Record<string, unknown> {
     ...(s.subagent ? { subagent: true } : {}),
     ...(s.parent === undefined ? {} : { parent: s.parent }),
     ...(s.sourceGone ? { sourceGone: true } : {}),
+    ...(s.recent === undefined ? {} : { recent: s.recent }),
   };
 }
 
@@ -581,6 +594,8 @@ const WHOLE_CUT_NOTE =
   "The whole session did not fit in max_bytes: pass next as from to read on, or leave out max_bytes to get all of it in one answer.";
 const ITEM_CUT_NOTE =
   "Items with cut: true are shortened: at with max_bytes of at least an item's bytes shows it whole (a tool output: at its call, with results).";
+/** OUTLINE_CUT_NOTE takes ITEM_CUT_NOTE's place in an outline, whose every item has bytes, its entry's whole size. */
+const OUTLINE_CUT_NOTE = "Previews with cut: true are shortened: read at without outline to show an entry whole.";
 const RETAINED_CUT_NOTE =
   'Messages with cut: "retained" were cut when the session was kept; no read can show more of them now.';
 const REDUCED_NOTE =
@@ -597,6 +612,29 @@ const NOT_REFRESHED_NOTE =
 /** The note on a read around an at that names a hidden entry (core's hiddenAt): after read.adjusted, before a cut note. */
 const hiddenNote = (at: number) => `Entry ${at} is not shown (a local command); the nearest shown entries follow.`;
 
+/** A session_read role other than all: the kinds of entry it keeps. */
+type RoleName = "dialogue" | "user" | "assistant" | "tool";
+
+/** What a role keeps, as one entry and as several. */
+const ROLE_KINDS: Readonly<Record<RoleName, readonly [string, string]>> = {
+  dialogue: ["user or assistant entry", "user or assistant entries"],
+  user: ["user entry", "user entries"],
+  assistant: ["assistant entry", "assistant entries"],
+  tool: ["tool entry", "tool entries"],
+};
+
+/**
+ * The note on a read with a role that reached the last entry of that role (no next) before the session's end: the
+ * entries after the answer, from first to its last entry, hold none of it, so the caller does not read them with role:
+ * "all" to make sure; null when the answer reached the last entry. Pure.
+ */
+function endNote(role: RoleName, first: number, entries: number): string | null {
+  const last = entries - 1;
+  if (first > last) return null;
+  const [one, many] = ROLE_KINDS[role];
+  return first === last ? `Entry ${first} is not a ${one}.` : `Entries ${first}..${last} hold no ${many}.`;
+}
+
 /**
  * Shape session_read for serialization within maxBytes, the budget also given to core (infinite for whole without
  * max_bytes). Core's budget counts shorter keys/timestamps; if this form is too large, remove whole units (an entry
@@ -607,12 +645,17 @@ const hiddenNote = (at: number) => `Entry ${at} is not shown (a local command); 
  * (READ_CUT_NOTE, or WHOLE_CUT_NOTE for read.paged, a whole: true beside max_bytes; BEFORE_CUT_NOTE, AROUND_CUT_NOTE
  * or TAIL_CUT_NOTE by the sides cut; plus DIALOGUE_HINT when read.toolCalls), after read.adjusted, the sentences on
  * ignored, raised or moved arguments, which every answer carries when given, after NOT_REFRESHED_NOTE when core could
- * not refresh the session (notRefreshed), and after hiddenNote when core gave hiddenAt; ITEM_CUT_NOTE comes when an item shown is cut: true, RETAINED_CUT_NOTE when a message shown is cut:
- * "retained", and REDUCED_NOTE when one is reduced: true. The answer ends with library_read, the library documents
+ * not refresh the session (notRefreshed), and after hiddenNote when core gave hiddenAt; ITEM_CUT_NOTE (OUTLINE_CUT_NOTE
+ * for read.outline) comes when an item shown is cut: true, RETAINED_CUT_NOTE when a message shown is cut: "retained",
+ * and REDUCED_NOTE when one is reduced: true; endNote when read.role is given, the answer has no next and its last
+ * entry is not the session's. The answer ends with library_read, the library documents
  * among the files the items it holds name (documentsLine of read.paths, the files of result.items by position, and
  * read.documents), whose sentence comes in note after those. Once only the centre's unit is left and the answer is
- * still larger, the line's documents go from its end; the unit is not cut further, so an answer holding only the entry
- * at names can stay larger than maxBytes. The loops are bounded by the unit count and NAMED_DOCUMENTS.
+ * still larger, the line's documents go from its end; the unit is not cut further. That unit is what an answer can
+ * exceed maxBytes by: around an explicit at, core clips that entry, and each tool output under it, at maxBytes each
+ * rather than to a share (clipSourced), so an answer holding only an at entry with one output can be about twice
+ * maxBytes, plus its other fields and the JSON escapes of its text; any other centre is clipped to fit. The loops are
+ * bounded by the unit count and NAMED_DOCUMENTS.
  */
 function shapeRead(
   result: SessionReadResult,
@@ -620,6 +663,8 @@ function shapeRead(
   read: {
     centre: number | "first" | "last";
     toolCalls: boolean;
+    role: RoleName | null;
+    outline: boolean;
     paged: boolean;
     adjusted: string | undefined;
     paths: readonly (readonly string[])[];
@@ -672,11 +717,14 @@ function shapeRead(
           result.notRefreshed ? NOT_REFRESHED_NOTE : null,
           result.hiddenAt === undefined ? null : hiddenNote(result.hiddenAt),
           before || after ? `${cut}${read.toolCalls ? DIALOGUE_HINT : ""}` : null,
-          items.some((item) => item.cut === true) ? ITEM_CUT_NOTE : null,
+          items.some((item) => item.cut === true) ? (read.outline ? OUTLINE_CUT_NOTE : ITEM_CUT_NOTE) : null,
           items.some((item) => item.cut === "retained" && (item.who === "user" || item.who === "assistant"))
             ? RETAINED_CUT_NOTE
             : null,
           items.some((item) => item.reduced === true) ? REDUCED_NOTE : null,
+          read.role === null || next !== null
+            ? null
+            : endNote(read.role, (lastAt(items) ?? from - 1) + 1, result.entries),
           library.note,
         ),
       ),

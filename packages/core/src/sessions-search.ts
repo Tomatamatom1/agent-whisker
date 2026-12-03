@@ -13,6 +13,7 @@ import type { CallContext } from "./context.ts";
 import { peekKeptSessionsDb, peekSessionsDb, placeholders } from "./db.ts";
 import { asArgumentCheck, InternalError, invalidArgument, StoreError } from "./errors.ts";
 import { densestStart } from "./excerpt.ts";
+import { clipBytes } from "./extract.ts";
 import { registeredProjectPaths } from "./project.ts";
 import { rrfScore } from "./ranking.ts";
 import { CHUNK_FTS_DDL } from "./schema.ts";
@@ -587,9 +588,39 @@ function summaryOf(parent: ReturnType<typeof parentLookup>, row: Record<string, 
   };
 }
 
+/** The UTF-8 bytes of a listed session's recent at most, its ellipsis included. */
+const RECENT_BYTES = 100;
+
+/**
+ * SQL for the start of the latest user request of session s, for recent: its last shown user entry that is what the
+ * conversation said (no origin, so no task notification or summary) and does not start with `<`; NULL when it has
+ * none. The (session_key, ordinal) index reads it backwards from the session's last entry.
+ */
+function recentEntry(db: DatabaseSync): string {
+  return `(SELECT substr(e.text, 1, 1000) FROM kept.entries e WHERE e.session_key = s.session_key AND e.role = 'user'
+    AND ${SHOWN_ENTRY} AND ${originColumn(db, "kept")} IS NULL
+    AND ltrim(e.text, ' ' || char(9, 10, 13)) NOT GLOB '<*' ORDER BY e.ordinal DESC LIMIT 1)`;
+}
+
+/**
+ * A listed session's recent from the start of its latest user request, text: on one line (whitespace runs as one
+ * space), clipped to RECENT_BYTES with an ellipsis; nothing when there is no such request or the title (as shown, its
+ * ellipsis aside) and the request begin alike, one being the start of the other, as when the title was taken from it.
+ * Pure.
+ */
+function recentOf(title: string, text: unknown): { recent?: string } {
+  if (typeof text !== "string") return {};
+  const line = text.replace(/\s+/gu, " ").trim();
+  const head = title.replace(/…$/u, "").replace(/\s+/gu, " ").trim();
+  if (line === "" || (head !== "" && (line.startsWith(head) || head.startsWith(line)))) return {};
+  return {
+    recent: Buffer.byteLength(line) <= RECENT_BYTES ? line : `${clipBytes(line, RECENT_BYTES - 3).trimEnd()}…`,
+  };
+}
+
 /**
  * Read limit + 1 recent sessions, ordered by last entry time descending and ID
- * ascending. The extra row answers whether another page exists.
+ * ascending. The extra row answers whether another page exists. Each listed session has recent when recentOf gives it.
  */
 function listSessions(db: DatabaseSync, q: CheckedSearch): { sessions: SessionSummary[]; next?: string } {
   const filter = scopeFilter(db, q, { since: "s.last_ms", until: "s.first_ms" });
@@ -605,7 +636,12 @@ function listSessions(db: DatabaseSync, q: CheckedSearch): { sessions: SessionSu
     )
     .all(...filter.params, q.limit + 1);
   const parent = parentLookup(db, "kept");
-  const sessions = rows.slice(0, q.limit).map((row) => summaryOf(parent, row));
+  // Asked for the listed sessions only, after the page is chosen: a backward index scan to each one's latest request.
+  const latest = db.prepare(`SELECT ${recentEntry(db)} AS recent FROM kept.sessions s WHERE s.id = ?`);
+  const sessions = rows.slice(0, q.limit).map((row) => {
+    const summary = summaryOf(parent, row);
+    return { ...summary, ...recentOf(summary.title, latest.get(summary.session)?.recent) };
+  });
   const last = sessions.at(-1);
   return {
     sessions,

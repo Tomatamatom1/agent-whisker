@@ -427,13 +427,15 @@ test("session_read at or from past the last entry reads the end and names the en
   const client = startServer(t, lib.host(lib.elsewhere));
   await client.initialize();
   const read = (args: object) => ({ session: "garden-one", ...args });
-  const cases: [object, object, string][] = [
+  // Entry 11, the last, is an assistant entry: a user read that ends at 10 says so.
+  const cases: [object, object, string, string?][] = [
     [read({ at: 99 }), read({ at: 11 }), "at 99 is past the last entry, so 11 was used."],
     [read({ from: 12 }), read({ from: 11 }), "from 12 is past the last entry, so 11 was used."],
     [
       read({ from: 40, role: "user" }),
       read({ from: 10, role: "user" }),
       "from 40 is past the last entry, so 10 was used.",
+      "Entry 11 is not a user entry.",
     ],
     [
       read({ at: 12, tail: 1 }),
@@ -441,7 +443,8 @@ test("session_read at or from past the last entry reads the end and names the en
       `Ignored tail: ${SESSION_LOCATOR}. at 12 is past the last entry, so 11 was used.`,
     ],
   ];
-  for (const [lenient, strict, note] of cases) await sameAnswer(client, "session_read", lenient, strict, note);
+  for (const [lenient, strict, note, strictNote] of cases)
+    await sameAnswer(client, "session_read", lenient, strict, note, strictNote);
 });
 
 // Outside a registered project, scope: "project" searches what an omitted scope searches there (the hint says that no
@@ -810,42 +813,31 @@ test("max_results is taken as limit where a tool has limit", async (t) => {
   }
 });
 
-// A session has no outline: outline: true on session_read is ignored and named, before the note of a cut answer;
-// outline: false asks for nothing and has no note. outline is in no session_read schema.
-test("session_read ignores outline and names it", async (t) => {
+// session_read takes outline (previews of the entries) and ignores results beside it, naming it; outline: false asks
+// for nothing and has no note.
+test("session_read takes outline and ignores results beside it", async (t) => {
   const lib = library(t);
   writeSession(lib, "garden-one", lib.elsewhere, SHORT);
-  writeSession(
-    lib,
-    "garden-long",
-    lib.elsewhere,
-    Array.from({ length: 12 }, (_, i) => `long entry ${i} ${"compost ".repeat(120)}`),
-  );
   syncSessions(lib);
   const client = startServer(t, lib.host(lib.elsewhere));
   await client.initialize();
-  const note = "Ignored outline: a session has no outline.";
-  await sameAnswer(client, "session_read", { session: "garden-one", outline: true }, { session: "garden-one" }, note);
   await sameAnswer(
     client,
     "session_read",
-    { session: "garden-one", at: 3, tail: 2, outline: true },
-    { session: "garden-one", at: 3 },
-    `Ignored tail and outline: a read uses the first given of whole, from, at and tail; a session has no outline.`,
+    { session: "garden-one", outline: true, results: true },
+    { session: "garden-one", outline: true },
+    "Ignored results: an outline shows no tool output.",
   );
-  await sameAnswer(
-    client,
-    "session_read",
-    { session: "garden-long", from: 0, after: 11, max_bytes: 4096, outline: true },
-    { session: "garden-long", from: 0, after: 11, max_bytes: 4096 },
-    note,
-    'The byte budget cut this answer: pass next as from to read on, or raise max_bytes. role: "dialogue" leaves out tool calls.',
+  const outline = answerOf(await client.call("session_read", { session: "garden-one", outline: true }));
+  assert.deepEqual(
+    (outline.items as { text: string; bytes: number }[]).map((item) => [item.text, item.bytes]),
+    SHORT.slice(0, 9).map((text) => [text, Buffer.byteLength(text)]),
   );
   const plain = await client.call("session_read", { session: "garden-one" });
   assert.equal((await client.call("session_read", { session: "garden-one", outline: false })).text, plain.text);
   const refused = await client.call("session_read", { session: "garden-one", outline: "yes" });
   assert.equal(refused.text, "InvalidArgument: argument 'outline' must be true or false");
-  assert.equal("outline" in TOOL_DEFINITIONS[4].inputSchema.properties, false);
+  assert.equal("outline" in TOOL_DEFINITIONS[4].inputSchema.properties, true);
 });
 
 // queries given as one string is that one query, in both search tools, as query is; nothing is ignored, so no note.
