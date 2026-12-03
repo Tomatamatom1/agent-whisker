@@ -293,7 +293,7 @@ test("core platform reads match the filesystem and default-platform exceptions e
   );
   assert.equal(inspect("process.platform; `process.platform`; // process.platform").platform, 1);
 });
-test("only core and the read-only identity probe import SQLite", () => {
+test("only core and the service's run/service.lock single-instance lock import SQLite", () => {
   const sqlite = (specs: string[]) => specs.includes("node:sqlite");
   assert.deepEqual(
     sources.filter((source) => source.pkg !== "core" && sqlite(source.specs)).map((source) => source.path),

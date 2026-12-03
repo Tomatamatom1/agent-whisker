@@ -15,6 +15,8 @@ node scripts/code-map.ts --check    # verify docs/code-map.md anchors
 pnpm run check                      # full gate: typecheck + lint + full test suite
 ```
 
+Implementation subagents work in an isolated `git worktree` on their own branch, never in the main checkout in place: local plugins, hooks and the launcher may run directly from the main checkout.
+
 ## Release
 
 1. From a clean checkout with current origin refs and tags, run `pnpm release status`, then `pnpm release bump <version>` (optional `--plugins <version>`). The three host manifests share a separate version; a change to their shipped files since the last reachable release tag defaults to a host patch bump.
@@ -24,7 +26,7 @@ pnpm run check                      # full gate: typecheck + lint + full test su
 ## Package boundaries
 
 - **Public entry points only**: Workspace packages (`core`, `cli`, `mcp`, `service`, `pi-extension`, `herdr-plugin`, `claude-plugin`, `antigravity-plugin`, `dsh-plugin`) import each other only via `@agent-whisker/<pkg>` (`src/index.ts`), never deep relative paths across packages. `tests/workspace.test.ts` and `tests/architecture.test.ts` enforce the dependency graph.
-- **`core` owns the store**: Only `@agent-whisker/core` opens `store.lock`, `truth/`, and `derived/` (with the single read-only identity probe in `packages/service/src/files.ts`). `@agent-whisker/core`'s sole runtime npm dependency is `jieba-wasm` (pure WebAssembly CJK word segmentation).
+- **`core` owns the store**: Only `@agent-whisker/core` opens `store.lock`, `truth/`, and `derived/` (`packages/service/src/files.ts` imports `node:sqlite` solely for the single-instance lock on `run/service.lock`, never touching `store.lock`, `truth/`, or `derived/`). `@agent-whisker/core`'s sole runtime npm dependency is `jieba-wasm` (pure WebAssembly CJK word segmentation).
 - **`Host` injection**: Code in `core`, `cli`, `mcp`, and `service` accesses environment variables, home directories, and child processes through `Host` (`packages/core/src/host.ts`), not raw `process.env`, `os.homedir()`, `process.exit()`, or `node:child_process` (`tests/architecture.test.ts` enforces the allowlist). Agent program home variables (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `PI_CODING_AGENT_DIR`, `DSH_HOME`) are defined once in `SESSION_SOURCES` (`packages/core/src/session-files.ts`).
 - **`taskstate` stays standalone**: `packages/claude-plugin/bin/taskstate` records task expectations and verification runs outside `~/.agent-whisker` and never opens the store.
 
@@ -32,6 +34,6 @@ pnpm run check                      # full gate: typecheck + lint + full test su
 
 - **Truth vs. rebuildable derived**: `truth/journal.db`, `truth/blobs/`, and `truth/sessions.db` hold authoritative data; everything under `derived/` (`state.db`, `index.db`, `sessions.db`) is disposable and rebuildable from `truth/`. Database version gates and schema upgrade rules live in [packages/core/README.md](packages/core/README.md#storage-compatibility) and `packages/core/src/schema.ts`.
 - **Read-only MCP**: `@agent-whisker/mcp` exposes read-only retrieval tools (`readOnlyHint: true`). It may catch up internal projections/indexes or refresh a read session, but never initializes the store, mutates user registrations, or deletes data. When changing `packages/mcp/src/tools/definitions.ts`, update `tests/mcp/tool-definitions.json` and `TOOLS_LIST_BUDGET` in `tests/mcp/server.test.ts`.
-- **Safe installer & secret handling**: `install` never modifies user-owned files outside marked rule blocks (`<!-- agent-whisker:begin -->` .. `<!-- agent-whisker:end -->`) or files `install` itself wrote. Never write `AGENT_WHISKER_RERANK_KEY` or credentials into launcher scripts or logs.
+- **Safe installer & secret handling**: `install` never modifies user-owned files outside marked rule blocks (`<!-- agent-whisker:begin -->` .. `<!-- agent-whisker:end -->`) or files `install` itself wrote. Never write `AGENT_WHISKER_RERANK_KEY` or credentials into launcher scripts or logs: `install` refuses any newly supplied rerank URL that carries a user name, password or credential query parameter. The one exception is compatibility: an existing launcher's legacy rerank URL with a credential in its query is kept untouched on rewrite, and `doctor`'s `wrapper` row warns of it.
 - **Bilingual documentation parity**: User-facing English Markdown guides (`README.md`, `packages/*/README.md`, `docs/{README,architecture,roadmap}.md`, `evals/{content,flow}/README.md`) have synchronized `*.zh-CN.md` counterparts with matching headings, code blocks, and per-section inline code spans (`node --test tests/readme-parity.test.ts tests/markdown-links.test.ts`).
 - **Hermetic tests & local safety**: Tests must use temporary directories and synthetic fixtures—never read or write the developer's live `~/.agent-whisker`, `~/.local/bin`, or agent home directories. Never `git push`, publish to npm, or run `install --apply` against the real machine unless the user explicitly asks.

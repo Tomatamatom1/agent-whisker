@@ -29,8 +29,8 @@ export const CHUNK_MAX_BYTES = 2000;
  * Each chunk's heading text includes the document title and ancestor section titles, stored and tokenized separately for each chunk.
  * Titles have no length limit (the foundation outline only requires well-formed Unicode), so a long ancestor title repeats in every
  * descendant section and chunk. For example, a 256 KiB top-level title above 20,000 subsections requires over ten GB of indexing memory
- * and just as many copies in the index. Clipping each title to 200 bytes bounds a chunk's heading text to seven titles
- * (document title plus six levels), comparable to its body (at most 2000 bytes).
+ * and just as many copies in the index. Clipping each title to 200 bytes bounds a chunk's heading text to eight titles
+ * (document title, six levels and, since c2, the source filename stem), comparable to its body (at most 2000 bytes).
  * 200 bytes hold 66 Chinese characters or 200 English letters; normal titles do not reach that limit.
  */
 export const HEADING_TITLE_MAX_BYTES = 200;

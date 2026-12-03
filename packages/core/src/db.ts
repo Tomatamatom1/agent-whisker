@@ -655,7 +655,7 @@ export function requireCurrentVersion(db: DatabaseSync, schema: Schema): void {
  * - Read identity and emptiness in a short read transaction (readStateSnapshot), from one snapshot, then end the transaction.
  * - For nonempty databases, verify the identity just read. Under a shared lock, a nonempty database cannot become empty:
  *   derived databases are only moved aside within the maintenance barrier. Thus this snapshot's identity remains authoritative;
- *   mismatches throw Corrupt, except that an older version (1 or 2) with state.db's application id is rebuilt: under the
+ *   mismatches throw Corrupt, except that a version older than the current one with state.db's application id is rebuilt: under the
  *   write lock below, every table and index is dropped and the current schema applied, and the next state read replays
  *   the journal from scratch.
  * - For empty or older databases, enable WAL, acquire a write lock with BEGIN IMMEDIATE, and reread under that lock.
@@ -1013,7 +1013,7 @@ function isBlank(db: DatabaseSync, identity: Identity): boolean {
  * Set journal mode from schema, create tables and write identity in one BEGIN IMMEDIATE transaction, call fill for initial rows,
  * commit, close, and sync the file.
  *
- * Only for new, unopened directories: initStore and restoreStore temporary directories.
+ * Only for new, unopened directories, such as initStore's temporary directory.
  * Optional fill runs in the same transaction. If it throws, roll back, close, and rethrow unchanged, leaving the file
  * (the caller deletes the temporary directory).
  * Throws InternalError if the file already exists: a caller bug, since the temporary directory is new.

@@ -6,9 +6,9 @@ Claude Code 插件 `agent-whisker`。它让 agent 看到自己手上任务的状
 
 ## 组成部分
 
-- `bin/taskstate`：唯一的写入者，一个 JavaScript 文件（Node 22 或更高版本，无依赖，无需构建）。插件启用期间，Claude Code 会把插件的 `bin/` 加进 Bash 工具的 PATH。
+- `bin/taskstate`：唯一的写入者，一个 JavaScript 程序，旁边带两个模块：`bin/task-dirs.mjs`（判断任务在哪些目录算“附近”）和 `bin/windows-launch.mjs`（在 Windows 上启动命令）（Node 22 或更高版本，无依赖，无需构建）。插件启用期间，Claude Code 会把插件的 `bin/` 加进 Bash 工具的 PATH。
 - `hooks/hooks.json`：SessionStart、UserPromptSubmit 和 SubagentStart 调用 `taskstate hook …` 注入视图。未关联任务的主会话在启动或收到提示时，会自动接管唯一符合条件的任务：任务仍开启、未暂停、最近 7 天有过条目，且在附近做过或被明确指定交接。有多个候选时不会自动关联，只有 SessionStart 会列出最多三个供选择。「附近」指同一目录、其上级或下级；家目录和文件系统根目录只匹配自身。任务有变化或收到压缩信号时立即恢复视图；否则每到第 20 个没有变化的提示就再显示一次。子代理不会自动接管。Bash 上的一个 PreToolUse 钩子只在命令运行 `taskstate` 时启动，它在命令前加上 `export AGENT_WHISKER_TASK_AGENT=…`，这样每个条目都会记下是主会话写的，还是哪个子代理写的。这些钩子从不写 `state.jsonl`，总是以 0 退出；没有要说的、出了任何错误或者缺少 `node` 时，什么也不打印。Stop、SubagentStop 和 SessionEnd 在后台（`"async": true`）运行 `agent-whisker nudge >/dev/null 2>&1; exit 0`：它设置 `<home>/run/nudge` 的修改时间，不打开任何东西。Claude Code 不等它结束；它不会阻塞，什么也不打印，并以 0 退出，即使没有安装 `agent-whisker` 或数据目录尚未初始化也是如此。SessionStart 还会运行 `agent-whisker hook claude`（超时 5 秒），它最多打印一行指引，出了任何问题都不打印；它读取存储，只写每次打开存储都会写的内容，从不写留存的会话、存储的 blob 或索引。`agent-whisker` 不在 PATH 上，或者数据目录尚未初始化时，这个处理器改为给出一条提示，形式是 `systemMessage`，人能看到，模型看不到。SubagentStart 在第二个处理器组里用 matcher `^Explore$` 运行 `command -v agent-whisker >/dev/null 2>&1 && agent-whisker hook claude 2>/dev/null; exit 0`：在那里，这行提示也把主会话计算在内，并提到 `mcp__agent-whisker__session_search`。UserPromptSubmit 也在任务状态处理器旁边运行 `agent-whisker hook claude`，除非 `AGENT_WHISKER_PROMPT_POINTER` 是 `off`（不分大小写，忽略前后的空白）：它的 shell 命令行在 `node` 启动之前检查这个变量，所以关掉时只花一个 shell 的开销。提示词前 400 个字节里有两个罕见的词（中文或日文里是相邻的两个字，和索引保存这类文字的方式一样）在一个以前的主会话的同一个条目里同时出现时，它给出一行：用户输入的这两个词、含有它们的主会话数、最近一个这样的条目的日期，以及带上这两个词的调用 `mcp__agent-whisker__session_search`；从不放进记录里的文字。同一对词在一个会话里只说一次，一个会话最多得到三行这样的提示；说过的词对记在 `<home>/run/hook/` 下这个会话自己的一个小文件里，一周后删除。以 `/` 开头的提示词、在时间预算内还没决定的钩子（从进程启动起 300 毫秒，或者 `AGENT_WHISKER_PROMPT_POINTER` 给出的 50 到 5000 之间的整数毫秒），以及会话开始那一行什么也不说的所有情况，都什么也得不到，也没有提示。
-- `.codex-plugin/plugin.json` 和 `hooks/codex.json`：同一个目录作为 Codex 插件，名称和版本相同。Codex 读取它自己的清单，清单指向 `hooks/codex.json`，所以 Codex 从不运行 `hooks.json`：会话开始时的文字（`agent-whisker hook codex`）、任务视图、在运行 `taskstate` 的 shell 调用里记下写入者（`taskstate hook pre-bash codex`），以及提醒。它的命令从 PATH 运行 `taskstate` 和 `agent-whisker`。`agent-whisker` 不在 PATH 上，或者数据目录尚未初始化时，会话开始的处理器改为给出和 Claude Code 里相同的提示，形式是 `systemMessage`，Codex 把它作为警告显示给你，模型收不到。Codex 只有在你信任这些钩子之后才运行它们，插件每次更新后都会再问一次。
+- `.codex-plugin/plugin.json` 和 `hooks/codex.json`：同一个目录作为 Codex 插件，名称和版本相同。Codex 读取它自己的清单，清单指向 `hooks/codex.json`，所以 Codex 从不运行 `hooks.json`：会话开始时的文字（`agent-whisker hook codex`）、任务视图、在运行 `taskstate` 的 shell 调用里记下写入者（`taskstate hook pre-bash codex`），以及提醒。它的命令从 PATH 运行 `taskstate` 和 `agent-whisker`。`agent-whisker` 不在 PATH 上，或者数据目录尚未初始化时，会话开始的处理器改为给出和 Claude Code 里相同的提示，形式是 `systemMessage`，Codex 把它作为警告显示给你，模型收不到。Codex 只有在你信任这些钩子之后才运行它们，插件每次更新后都会再问一次。在 Windows 上，Codex 改为运行每个处理器的 `commandWindows`，即一行 `cmd.exe /d /c` 命令；这些命令没有处理命令缺失的分支，所以 PATH 上没有 `agent-whisker` 时，会话开始的处理器在那里不给提示，只是不出声。
 - `agents/review.md`：`agent-whisker:review` 子代理（[评审](#评审)）；`review-perspectives.md` 是它的问题清单。
 - `agents/recall.md`：`agent-whisker:recall` 子代理，用于用户用自己的话问起以前的工作：它用几种说法搜索会话和文档库，打开命中的地方，用逐字的引文回答，并给出每条引文所在的位置（会话和条目，文档和页码），这样搜索的过程留在主对话之外。它在 `haiku` 上运行，只能使用 `ToolSearch` 和 agent-whisker 的 MCP 工具（`mcp__agent-whisker__*`、`mcp__plugin_agent-whisker_agent-whisker__*`）；明确禁用 `Write`、`Edit`、`NotebookEdit` 和 `Bash`。
 - `skills/task-state/SKILL.md`：`agent-whisker:task-state` 技能，说明何时开启任务、如何写一条预期、评审之前要报告什么、何时在哪个模型上启动评审，以及如何等待在另一个会话里进行的评审。
@@ -23,12 +23,15 @@ Claude Code 插件 `agent-whisker`。它让 agent 看到自己手上任务的状
     taskstate expect "<text>" [--core]           expectation (E…); --core = an effect the user asked for
     taskstate run --for <E> [--expect-fail] [--target <path>]... -- <command...>     run (R…)
     taskstate claim "<text>" [--for <E>]         claim (C…); never evidence
+    taskstate withdraw <E> --reason "<text>" [--by <E'>]   the user dropped or replaced an expectation
     taskstate attach <T> | close <T>             close appends an entry (X…); nothing is deleted
     taskstate park <T> | unpark <T> | hold [<T>]
     taskstate show [<T>] | log [<T>] | facts [<T>]
     taskstate list | where                       every task and its state; where the state is kept
     taskstate conclude <E> met|not-met|not-verified --basis <id,...> [--not-covered "<text>"]   (V…)
     taskstate gap "<text>" [--check "<proposed command>"]                                    (G…)
+
+用户在任务中途放弃或替换一条预期时，用 `taskstate withdraw <E> --reason "<text>"` 记下来：`--reason` 引用用户的原话，有替代的预期时用 `--by <E'>` 指明；声明做不到这一点，因为评审从不把声明当作证据。撤回的预期不再等待结论。写入者的环境设置了 `AGENT_WHISKER_TASK_MODEL`（写入的 agent 所运行的模型）时，每个条目都会记下它，这样就能分清评审是和被评审的工作在同一个模型上做的，还是在另一个模型上。
 
 用 `taskstate park <T>` 可以让长期清单保持开启，又不让新会话接管它。暂停会解除当前会话与这个任务的关联；其他明确关联的会话仍可继续工作。`taskstate unpark <T>` 让任务重新成为附近会话的候选；`taskstate attach <T>` 也会解除暂停。`taskstate hold [<T>]` 会解除暂停，有会话 ID 时也会关联当前会话。最近一次指定交接且仍开启、未暂停的任务，在最后一条记录之后七天内可从任何目录接管，包括家目录。暂停或关闭会取消这个任务的交接资格，单独解除暂停不会恢复它。这些命令追加条目（P…、U…、H…），钩子不会追加这些条目。
 
@@ -40,7 +43,7 @@ Claude Code 插件 `agent-whisker`。它让 agent 看到自己手上任务的状
 
 ## 评审
 
-评审在一轮改动合并之后运行一次（一轮就是记在同一个任务下的改动），而不是每个 pull request 或每次提交都运行。启动 `agent-whisker:review` 的 agent 交给它任务 id 和已合并的范围，并且在另一个模型上启动它，而不是完成工作的那个模型，因为模型评审自己的工作时往往会认同它。代理文件没有设置 `model`，所以由调用方用 Agent 工具的 `model` 参数选择：要选另一个模型系列的别名，因为调用方自己系列的别名会在调用方的模型上运行（[选择模型](https://code.claude.com/docs/en/sub-agents#choose-a-model)）。不传这个参数时，评审在 `CLAUDE_CODE_SUBAGENT_MODEL` 指定的模型或调用方的模型上运行；`CLAUDE_CODE_SUBAGENT_MODEL_FORCE` 和 mod 可以覆盖它。评审的回答最后会写明它运行在哪个模型上。
+评审在一轮改动合并之后运行一次（一轮就是记在同一个任务下的改动），而不是每个 pull request 或每次提交都运行。启动 `agent-whisker:review` 的 agent 交给它任务 id 和已合并的范围，并且在另一个模型上启动它，而不是完成工作的那个模型，因为模型评审自己的工作时往往会认同它。代理文件没有设置 `model`：作为子代理启动时，评审在 `CLAUDE_CODE_SUBAGENT_MODEL` 指定的模型或调用方的模型上运行，`CLAUDE_CODE_SUBAGENT_MODEL_FORCE` 和 mod 可以覆盖它（[选择模型](https://code.claude.com/docs/en/sub-agents#choose-a-model)），所以同一个程序里的评审只算同一模型系列的第二遍阅读。算数的评审要通过另一个程序、在另一个模型系列上运行：在 Claude Code 里用 `codex exec`，在 Codex、Antigravity 或 pi 里用 `claude -p`；启动时去掉父会话的 `AGENT_WHISKER_TASK_SESSION` 和 `AGENT_WHISKER_TASK_AGENT`，也不加 `--ephemeral` 或 `--no-session`，这样它的会话会被记录下来，`agent-whisker sessions wait` 也能跟上它。评审的回答最后会写明它运行在哪个模型上。
 
 评审写入结论和缺口；它也可以把某条预期已记录过的命令原样再运行一次并记录下来，这样它亲眼看到的结果就成了一个可以作为依据引用的条目。它先读这条命令，只有在命令检查的是仓库的状态时才再运行；从网络获取或经管道接收内容、删除、推送、发布、安装，或者改动检出目录以外任何东西的命令，它不运行，并在一个缺口里说明原因。它自己不写任何文件；这类命令创建的文件属于命令本身。已记录的命令如果再也无法运行，就记为一个缺口。这些都不由 `taskstate` 强制执行。
 

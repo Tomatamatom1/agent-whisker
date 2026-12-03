@@ -201,8 +201,8 @@ export function newProjectId(): string {
 /**
  * The first id of a project document: `d`, a tier letter, `_`, then the 16 bytes of docIdDigest(scope, tier, path)
  * in base64url. Ingest uses it for a new project document when no document with this id exists in the store's
- * projection, removed ones included, so two devices that ingest one project file before they first sync usually
- * converge on one document; otherwise, and in other scopes, a document gets newDocId. A document keeps its id when
+ * projection, removed ones included, so the first id follows from scope, tier and path alone; otherwise, and in
+ * other scopes, a document gets newDocId. A document keeps its id when
  * its file moves, so nothing may read a path back out of an id.
  *
  * Parameters: `scope` a valid scope; `tier` the tier; `path` the location's path, relative to the project root in

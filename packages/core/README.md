@@ -11,14 +11,14 @@ The journal has three streams, `library`, `registry` and `trace`; the first two 
 ## Storage compatibility
 
 - **Authoritative files** (`store.lock`, `truth/journal.db`, `truth/sessions.db`): Each file checks `PRAGMA application_id` and `PRAGMA user_version` at open. A higher version fails with `StoreTooNew`; an in-place schema upgrade of `truth/sessions.db` runs inside the write transaction, while incompatible older journal formats are refused without modifying disk.
-- **Derived files** (`derived/state.db`, `derived/index.db`, `derived/sessions.db`): Checked by version, journal identity, `REDUCER_VERSIONS`, and `TOKENIZER_REV`. Older or mismatched derived files are rebuilt automatically from `truth/`; newer ones fail with `StoreTooNew` (or rebuild under `index repair`).
+- **Derived files** (`derived/state.db`, `derived/index.db`, `derived/sessions.db`): Checked by version, journal identity, the reducer roster `REDUCERS` (recorded in the projection cursor), and `TOKENIZER_REV`. Older or mismatched derived files are rebuilt automatically from `truth/`; newer ones fail with `StoreTooNew` (or rebuild under `index repair`).
 - **Append-only history**: Reclassification or metadata updates append new `doc.put` events rather than rewriting prior journal rows; immutable blobs in `truth/blobs/` keep their SHA-256 names.
 
 Ingest records the SHA-256 of the original bytes in `sourceHash` for version identity and move detection. Only the extracted text and outline need blob files. Unchanged PDFs and Word documents reuse those verified blobs for the same scope and extractor without running converters again. `pruneBlobs({ home })` takes the exclusive maintenance lock and removes unreferenced blobs, including redundant originals from older versions of the software. It preserves the text and outline of every journaled version, including removed documents.
 
 ## The judge gateway
 
-For a gateway URL (one whose path does not end in `rerank`), search takes the first 20 `open`-tier candidates. It sends one batched `POST` with `content-type: application/json` and, when a key is set, `authorization: Bearer <key>`. The question is the search’s explicit question or its first query. Each entry in `state.passages` has its own `noul` question; a two-passage request looks like this:
+For a gateway URL (one whose last path segment, trailing slashes ignored, is not `rerank`, and whose path does not end in `/chat/completions`), search takes the first 20 `open`-tier candidates. It sends one batched `POST` with `content-type: application/json` and, when a key is set, `authorization: Bearer <key>`. The question is the search’s explicit question or its first query. Each entry in `state.passages` has its own `noul` question; a two-passage request looks like this:
 
 ```json
 {"model":"<model>","state":{"query":"<question>","passages":{"p0":{"document":"<title>","section":"<section>","passage":"<text>"},"p1":{"document":"<title>","section":"<section>","passage":"<text>"}}},"questions":{"p0":{"type":"noul","instructions":"Passage p0 in state.passages contains the information needed to answer state.query"},"p1":{"type":"noul","instructions":"Passage p1 in state.passages contains the information needed to answer state.query"}}}
@@ -30,7 +30,7 @@ For a local llama-server, append `#choice` to `AGENT_WHISKER_RERANK_URL`, for ex
 
 ## The rerank cascade
 
-Two more settings add a second stage: `AGENT_WHISKER_RERANK_CHOICE_URL` and `AGENT_WHISKER_RERANK_CHOICE_MODEL`, set together, name a judge gateway that runs the passage-mode `choice` final over at most eight passing candidates in place of the first stage, which then only scores. A failed or timed-out second stage keeps the first stage's scores. With a second stage, the deadlines default to 6 seconds per request and 12 seconds in all. The second stage gets `AGENT_WHISKER_RERANK_KEY` only when it has the first stage's origin; at another address it gets only the key kept for that address, or none, so a keyless loopback proxy for a cloud model works. After a rerank-server first stage, the second stage only names the winner, since the server's scores have a scale of their own.
+Two more settings add a second stage: `AGENT_WHISKER_RERANK_CHOICE_URL` and `AGENT_WHISKER_RERANK_CHOICE_MODEL`, set together, name a judge gateway that runs the passage-mode `choice` final over at most eight passing candidates in place of the first stage, which then only scores. Two cases still run the first stage's slice tournament first: `#choice` on the first stage, and the fallback to choice slices after HTTP 400, 413 or 500 on a multi-question batch; the second stage then has the last word over the tournament's finalists. A failed or timed-out second stage keeps the first stage's scores. With a second stage, the deadlines default to 6 seconds per request and 12 seconds in all. When the first stage is a rerank server, its one request has its own 10-second deadline and the second stage then only its 6 seconds per request, with no shared total, so the worst case is about 16 seconds. The second stage gets `AGENT_WHISKER_RERANK_KEY` only when it has the first stage's origin; at another address it gets only the key kept for that address, or none, so a keyless loopback proxy for a cloud model works. After a rerank-server first stage, the second stage only names the winner, since the server's scores have a scale of their own.
 
 Append `#parallel` to a gateway's `AGENT_WHISKER_RERANK_URL` to score each candidate in its own single-question request, at most four at a time: stock llama-server copies the prompt state for every question of a batch. Each request looks like this:
 
@@ -38,12 +38,24 @@ Append `#parallel` to a gateway's `AGENT_WHISKER_RERANK_URL` to score each candi
 {"model":"<model>","state":{"query":"<question>","document":"<title>","section":"<section>","passage":"<text>"},"questions":{"a":{"type":"noul","instructions":"The passage contains the information needed to answer the query"}}}
 ```
 
-By default only `open` passages are sent, to a loopback address too, so a local proxy for a cloud model never receives more. `AGENT_WHISKER_RERANK_LOCAL` set to `1`, `true`, `yes` or `on` lets `personal` passages in as well, and only when every configured address is loopback (`localhost`, `127.0.0.0/8`, `[::1]`); `sensitive` passages are never sent. Search falls back without sending anything, and `doctor` gives the reason, when that switch is on with any other address, when it holds a value that is neither on nor off, when a choice URL or model is set without the other, and when the choice URL is a rerank server's (a path ending in `/rerank`). `doctor` probes both stages and shows each model with its latency, for example `d1-2b: 900 ms -> clef-flash-4bit: 2100 ms`. A cascade of two local servers:
+By default only `open` passages are sent, to a loopback address too, so a local proxy for a cloud model never receives more. `AGENT_WHISKER_RERANK_LOCAL` set to `1`, `true`, `yes` or `on` lets `personal` passages in as well, and only when every configured address is loopback (`localhost`, `127.0.0.0/8`, `[::1]`); `sensitive` passages are never sent. Search falls back without sending anything, and `doctor` gives the reason, when that switch is on with any other address, when it holds a value that is neither on nor off, when a choice URL or model is set without the other, and when the choice URL is a rerank server's (its last path segment, trailing slashes ignored, is `rerank`). `doctor` probes both stages and shows each model with its latency, for example `d1-2b: 900 ms -> clef-flash-4bit: 2100 ms`. A cascade of two local servers:
 
 ```sh
 AGENT_WHISKER_RERANK_URL='http://127.0.0.1:18189/v1/systemone#parallel' AGENT_WHISKER_RERANK_MODEL=d1-2b \
 AGENT_WHISKER_RERANK_THRESHOLD=0.21 AGENT_WHISKER_RERANK_CHOICE_URL=http://127.0.0.1:18190/v1/systemone \
 AGENT_WHISKER_RERANK_CHOICE_MODEL=clef-flash-4bit AGENT_WHISKER_RERANK_LOCAL=1 agent-whisker install --apply wrapper
+```
+
+## Chat Completions
+
+A rerank URL whose path ends in `/chat/completions`, such as `https://api.deepseek.com/chat/completions`, selects a third format beside the judge gateway and the rerank server: search sends the question and the candidate passages in one Chat Completions request to the model in `AGENT_WHISKER_RERANK_MODEL` (for DeepSeek, `deepseek-flash`), with the key as a bearer token, and reads the scores from the JSON reply. The request carries no `user_id`, so every search on the machine shares the provider's prefix cache, and it puts the fixed instructions and the passages before the question, so a follow-up question over the same candidates reuses the cached prefix. The URL fragment sets the reasoning effort, `#high` by default: `#none` turns reasoning off for the fastest answer, and `#low`, `#high` and `#max` choose a level; the fragment is stripped before sending. `doctor`'s `rerank` row probes the endpoint with the same instructions, which also warms the cache, and shows the latency and `cachedTokens`, the prompt tokens the provider served from its cache. A cloud address is not loopback, so only `open` passages are sent.
+
+Moving from a local cascade, clear the cascade's settings in the same install, since a later `install --apply wrapper` keeps each carried value its environment does not set and an empty one removes it. The key goes into the key store, never into the launcher:
+
+```sh
+AGENT_WHISKER_RERANK_URL='https://api.deepseek.com/chat/completions' AGENT_WHISKER_RERANK_MODEL=deepseek-flash \
+AGENT_WHISKER_RERANK_KEY='<key>' AGENT_WHISKER_RERANK_LOCAL= AGENT_WHISKER_RERANK_THRESHOLD= \
+AGENT_WHISKER_RERANK_CHOICE_URL= AGENT_WHISKER_RERANK_CHOICE_MODEL= agent-whisker install --apply wrapper
 ```
 
 ## Adding a kind of file

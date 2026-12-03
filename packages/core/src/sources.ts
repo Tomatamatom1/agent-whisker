@@ -199,7 +199,7 @@ export function storeDocumentSources(ctx: CallContext, query: DocumentSourcesQue
     return [...distinct.values()].map((ref) => {
       const row = version.get(maxTier, ref.scope, ref.docId, ref.version, ...scopes);
       if (row === undefined) return { ...ref, ingestedMs: null, device, source: "", locations: [], roots: [] };
-      // Two open rows of one location (two devices' ingests before a sync) are one location here.
+      // Should two open rows name one location, they are one location here.
       const seen = new Set<string>();
       const locations = located.all(maxTier, ref.scope, ref.docId).flatMap((l) => {
         const key = `${String(l.device)}\u0000${String(l.path)}`;

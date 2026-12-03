@@ -6,7 +6,7 @@
 
 ## Herdr TUI
 
-窗格里 agent 的状态变化时，`herdr-plugin.toml` 调用 `agent-whisker nudge --from-herdr`；启动时调用 `agent-whisker service ensure`。在 macOS 上，先用 `agent-whisker install --dry-run` 预览设置，装好 CLI 启动脚本后，再选择 `agent-whisker install --apply herdr-plugin`。
+`herdr-plugin.toml` 声明 `platforms = ["macos"]`：启动时运行 `agent-whisker service ensure`，在 LaunchAgent 停止时把它启动起来；窗格里 agent 的状态变化时运行 `agent-whisker nudge --from-herdr`，事件的 `agent_status` 为 `working` 或 `blocked` 时跳过这次 nudge。在 macOS 上，先用 `agent-whisker install --dry-run` 预览设置，装好 CLI 启动脚本后，再选择 `agent-whisker install --apply herdr-plugin`。
 
 ## Herdr 应用
 
