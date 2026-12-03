@@ -261,8 +261,28 @@ function indexError(error: unknown): unknown {
  * - rebuild: when true, step 2 wipes the index first (with a new build_id) whether or not index_meta's revisions
  *   match, then syncs as usual. Default false. `agent-whisker index --rebuild` uses it; search's catch-up sync does
  *   not.
+ * - batchDocuments: the most documents step 3 applies in one transaction, a positive safe integer, default
+ *   INDEX_BATCH_DOCUMENTS. Tests that interleave two syncs at the afterDocument hook pass 1, which gives every document
+ *   a transaction of its own as before batching.
  */
-type SyncIndexOptions = { rebuild?: boolean };
+type SyncIndexOptions = { rebuild?: boolean; batchDocuments?: number };
+
+/**
+ * Most documents step 3 applies in one BEGIN IMMEDIATE transaction. One commit per document cost about 0.5 ms, near
+ * half of a full build (critique C9). Measured on a made-up store of 200 short notes and 8 long documents (Node 26,
+ * macOS, warm, median of five rebuilds): 155 ms with one commit per document, 90 ms in batches of 200, and applying a
+ * batch of 200 notes held the write lock about 23 ms. Other writers wait on it with SQLite's 5-second busy timeout, so
+ * a batch stays far below that.
+ */
+const INDEX_BATCH_DOCUMENTS = 200;
+
+/**
+ * Most prepared text (the four chunk_fts columns of every chunk, as UTF-16 code units) a batch collects before it is
+ * applied, so a batch of long documents holds the lock about as briefly as a batch of short ones: in the measurement
+ * above, five long documents reaching 4 Mi units were applied in about 32 ms. A single document larger than this is
+ * applied alone.
+ */
+const INDEX_BATCH_PREPARED_BYTES = 4 * 1024 * 1024;
 
 /**
  * store.syncIndex(options) on a handle: catches derived/index.db up to the state's cursor C, in these steps:
@@ -270,7 +290,12 @@ type SyncIndexOptions = { rebuild?: boolean };
  * Before 1. Fast path (alreadyCaughtUp; skipped on rebuild): an index already caught up to C returns upToDate.
  * 1. Read state (readDesired): C, cursor.reducers, cursor.journal_id and the desired document set D.
  * 2. Register (register): refuse a newer index, wipe an outdated one, return upToDate or superseded, or set high to C.
- * 3. Process each document to change in a transaction of its own (planDocuments, prepareDocument, applyDocument).
+ * 3. Process the documents to change in batches (planDocuments, prepareDocument, applyDocument): each document is
+ *    prepared outside any transaction, and the prepared documents of a batch (at most batchDocuments, and at most
+ *    INDEX_BATCH_PREPARED_BYTES of prepared text) are applied in one BEGIN IMMEDIATE transaction, so the write lock is
+ *    held for applying only. Each document in it still checks the registration (Superseded rolls back that batch
+ *    only; finished batches stay) and skips a row already as wanted. A preparation that throws first applies the
+ *    documents prepared before it, then propagates. afterDocument runs for each document of a batch after its commit.
  * 4. Finish: set done to C, unless a newer sync or a wipe superseded this one.
  * Why the fast path exists: every search first catches up (catchUpIndex), and usually nothing changed between two
  * searches; without it, every search would load every document as an object and take index.db's write lock, at a
@@ -297,7 +322,7 @@ type SyncIndexOptions = { rebuild?: boolean };
  */
 export function storeSyncIndex(ctx: CallContext, options?: SyncIndexOptions): SyncIndexResult {
   // Step 0, before reading any database.
-  const rebuild = checkSyncOptions(options);
+  const { rebuild, batchDocuments } = checkSyncOptions(options);
   if (!rebuild && alreadyCaughtUp(ctx)) return { upToDate: true };
 
   // Step 1.
@@ -316,15 +341,45 @@ export function storeSyncIndex(ctx: CallContext, options?: SyncIndexOptions): Sy
 
   // Step 3.
   const counts = { added: 0, replaced: 0, removed: 0, failed: 0 };
-  try {
-    for (const task of planDocuments(read.desired, registered.existing)) {
-      const prepared = task.action === "replace" ? prepareDocument(ctx.paths.blobs, task.want) : null;
-      const outcome = applyDocument(db, statements, registration, task, prepared);
+  let batch: { task: Task; prepared: Prepared | null }[] = [];
+  let batchBytes = 0;
+  const flush = (): void => {
+    if (batch.length === 0) return;
+    const applying = batch;
+    batch = [];
+    batchBytes = 0;
+    const outcomes = inWriteTx(db, () =>
+      applying.map(({ task, prepared }) => applyDocument(statements, registration, task, prepared)),
+    );
+    for (const outcome of outcomes) {
       if (outcome === "added" || outcome === "replaced" || outcome === "removed" || outcome === "failed") {
         counts[outcome]++;
       }
-      ctx.observers?.index?.afterDocument?.({ scope: task.scope, docId: task.docId });
     }
+    for (const { task } of applying) ctx.observers?.index?.afterDocument?.({ scope: task.scope, docId: task.docId });
+  };
+  try {
+    for (const task of planDocuments(read.desired, registered.existing)) {
+      let prepared: Prepared | null = null;
+      if (task.action === "replace") {
+        try {
+          prepared = prepareDocument(ctx.paths.blobs, task.want);
+        } catch (error) {
+          // Finished documents stay: apply what was prepared before this one, then report its error. A batch the
+          // newer sync superseded is not applied, and the error still propagates.
+          try {
+            flush();
+          } catch (flushError) {
+            if (!(flushError instanceof Superseded)) throw flushError;
+          }
+          throw error;
+        }
+      }
+      batch.push({ task, prepared });
+      batchBytes += preparedBytes(prepared);
+      if (batch.length >= batchDocuments || batchBytes >= INDEX_BATCH_PREPARED_BYTES) flush();
+    }
+    flush();
 
     // Step 4.
     ctx.observers?.index?.beforeFinish?.(registration);
@@ -339,23 +394,40 @@ export function storeSyncIndex(ctx: CallContext, options?: SyncIndexOptions): Sy
   return counts;
 }
 
-const SYNC_OPTION_FIELDS: ReadonlySet<string> = new Set(["rebuild"]);
+const SYNC_OPTION_FIELDS: ReadonlySet<string> = new Set(["rebuild", "batchDocuments"]);
 
 /**
- * Step 0: checks syncIndex's options and returns rebuild (default false).
- * undefined (omitted) is fine. Otherwise it must be a plain object whose only own key is rebuild (state.ts's
- * checkQueryObject: extra fields are errors, since a misspelled field name should not be silently ignored, the same
- * rule as search and catalog), with rebuild undefined or a boolean. rebuild undefined counts as omitted, as with the
- * repository's other optional parameters (openStore's check, catalog's limit).
- * Throws InvalidEvent for null, arrays or other types; other fields; or a non-boolean rebuild. Pure function.
+ * Step 0: checks syncIndex's options and returns rebuild (default false) and batchDocuments (default
+ * INDEX_BATCH_DOCUMENTS).
+ * undefined (omitted) is fine. Otherwise it must be a plain object whose only own keys are rebuild and batchDocuments
+ * (state.ts's checkQueryObject: extra fields are errors, since a misspelled field name should not be silently ignored,
+ * the same rule as search and catalog), with rebuild undefined or a boolean and batchDocuments undefined or a positive
+ * safe integer. undefined counts as omitted, as with the repository's other optional parameters (openStore's check,
+ * catalog's limit).
+ * Throws InvalidEvent for null, arrays or other types; other fields; a non-boolean rebuild; or a batchDocuments that
+ * is not a positive safe integer. Pure function.
  */
-function checkSyncOptions(options: unknown): boolean {
-  if (options === undefined) return false;
+function checkSyncOptions(options: unknown): { rebuild: boolean; batchDocuments: number } {
+  if (options === undefined) return { rebuild: false, batchDocuments: INDEX_BATCH_DOCUMENTS };
   const fields = checkQueryObject(options, SYNC_OPTION_FIELDS, "syncIndex");
   // Only undefined counts as omitted; ?? is not used, or rebuild: null would silently become false.
   const rebuild = fields.rebuild === undefined ? false : fields.rebuild;
   if (typeof rebuild !== "boolean") throw new StoreError("InvalidEvent", "syncIndex: rebuild must be a boolean");
-  return rebuild;
+  const batchDocuments = fields.batchDocuments === undefined ? INDEX_BATCH_DOCUMENTS : fields.batchDocuments;
+  if (typeof batchDocuments !== "number" || !Number.isSafeInteger(batchDocuments) || batchDocuments < 1) {
+    throw new StoreError("InvalidEvent", "syncIndex: batchDocuments must be a positive integer");
+  }
+  return { rebuild, batchDocuments };
+}
+
+/** The prepared text of a document, as UTF-16 code units of its chunks' four chunk_fts columns; 0 for none. Pure. */
+function preparedBytes(prepared: Prepared | null): number {
+  if (prepared === null || prepared.status === "failed") return 0;
+  let total = 0;
+  for (const chunk of prepared.chunks) {
+    total += chunk.terms.length + chunk.pairs.length + chunk.hTerms.length + chunk.hPairs.length;
+  }
+  return total;
 }
 
 // ---------------------------------------------------------------------------
@@ -769,12 +841,12 @@ function prepareDocument(blobs: string, want: DesiredDoc): Prepared {
 type Outcome = "skipped" | "added" | "replaced" | "removed" | "failed" | "kind";
 
 /**
- * A document's transaction in step 3 (BEGIN IMMEDIATE):
+ * One document of a step 3 batch, inside the batch's transaction (BEGIN IMMEDIATE, opened by the caller):
  * 1. Check that sync.build_id is still B and sync.high still C (requireRegistration); if either is not, throw
- *    Superseded (rolls back; storeSyncIndex returns { superseded: true }).
+ *    Superseded (rolls back the batch; storeSyncIndex returns { superseded: true }).
  * 2. Reread this docs row. If it is already as wanted (a row to delete is already gone; for replace or kind change,
  *    the content values and kind already equal D's, because another process with the same snapshot just finished):
- *    commit and skip (Outcome skipped, not counted).
+ *    skip it (Outcome skipped, not counted).
  * 3. Delete: remove all its chunk_fts and chunks rows and the docs row. Replace: likewise delete the chunks first,
  *    then insert the prepared chunks (chunk_id assigned by SQLite, chunk_fts using the same rowid), and write the
  *    docs row (status, note and chunks from the prepared result). Change kind: update only the docs row's doc_kind,
@@ -785,56 +857,48 @@ type Outcome = "skipped" | "added" | "replaced" | "removed" | "failed" | "kind";
  * Why step 2 compares only content values and kind: after registration, only syncs holding the same snapshot can
  * write docs under this build_id and high, and the same snapshot determines the same D, so this row is either still
  * as read in step 2 of storeSyncIndex or already as wanted.
- * Parameters: prepared is given only for a replacement (prepared outside the transaction). Throws Superseded, Busy,
- * Corrupt (via indexError).
+ * Parameters: prepared is given only for a replacement (prepared outside the transaction). Throws Superseded; the
+ * caller's transaction maps SQLite errors (Busy, Corrupt via indexError).
  */
-function applyDocument(
-  db: DatabaseSync,
-  s: Statements,
-  registration: IndexRegistration,
-  task: Task,
-  prepared: Prepared | null,
-): Outcome {
-  return inWriteTx(db, () => {
-    requireRegistration(s, registration);
-    const row = s.oneDoc.get(task.scope, task.docId);
-    const have = row === undefined ? undefined : existingOf(row);
-    if (task.action === "delete") {
-      if (have === undefined) return "skipped";
-      deleteChunks(s, task.scope, task.docId);
-      s.deleteDoc.run(task.scope, task.docId);
-      return "removed";
-    }
-    const want = task.want;
-    if (have !== undefined && sameContent(want, have) && have.docKind === want.docKind) return "skipped";
-    if (task.action === "kind") {
-      s.setKind.run(want.docKind, task.scope, task.docId);
-      return "kind";
-    }
-    if (prepared === null) throw new InternalError("a document to replace was not prepared");
+function applyDocument(s: Statements, registration: IndexRegistration, task: Task, prepared: Prepared | null): Outcome {
+  requireRegistration(s, registration);
+  const row = s.oneDoc.get(task.scope, task.docId);
+  const have = row === undefined ? undefined : existingOf(row);
+  if (task.action === "delete") {
+    if (have === undefined) return "skipped";
     deleteChunks(s, task.scope, task.docId);
-    const chunks = prepared.status === "indexed" ? prepared.chunks : [];
-    for (const chunk of chunks) {
-      const inserted = s.insertChunk.run(task.scope, task.docId, chunk.ordinal, chunk.start, chunk.end, chunk.section);
-      s.insertFts.run(Number(inserted.lastInsertRowid), chunk.terms, chunk.pairs, chunk.hTerms, chunk.hPairs);
-    }
-    s.upsertDoc.run(
-      task.scope,
-      task.docId,
-      want.tier,
-      want.docKind,
-      want.version,
-      want.textHash,
-      want.outlineHash,
-      want.title,
-      want.source,
-      prepared.status,
-      prepared.status === "failed" ? prepared.note : null,
-      chunks.length,
-    );
-    if (prepared.status === "failed") return "failed";
-    return have === undefined ? "added" : "replaced";
-  });
+    s.deleteDoc.run(task.scope, task.docId);
+    return "removed";
+  }
+  const want = task.want;
+  if (have !== undefined && sameContent(want, have) && have.docKind === want.docKind) return "skipped";
+  if (task.action === "kind") {
+    s.setKind.run(want.docKind, task.scope, task.docId);
+    return "kind";
+  }
+  if (prepared === null) throw new InternalError("a document to replace was not prepared");
+  deleteChunks(s, task.scope, task.docId);
+  const chunks = prepared.status === "indexed" ? prepared.chunks : [];
+  for (const chunk of chunks) {
+    const inserted = s.insertChunk.run(task.scope, task.docId, chunk.ordinal, chunk.start, chunk.end, chunk.section);
+    s.insertFts.run(Number(inserted.lastInsertRowid), chunk.terms, chunk.pairs, chunk.hTerms, chunk.hPairs);
+  }
+  s.upsertDoc.run(
+    task.scope,
+    task.docId,
+    want.tier,
+    want.docKind,
+    want.version,
+    want.textHash,
+    want.outlineHash,
+    want.title,
+    want.source,
+    prepared.status,
+    prepared.status === "failed" ? prepared.note : null,
+    chunks.length,
+  );
+  if (prepared.status === "failed") return "failed";
+  return have === undefined ? "added" : "replaced";
 }
 
 /**

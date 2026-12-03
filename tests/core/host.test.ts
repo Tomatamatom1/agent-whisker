@@ -200,6 +200,27 @@ test("systemHost keeps the rerank key out of the programs it runs and keeps it f
   assert.equal(received.stdout, "key=unset url=http://127.0.0.1:9/v1/rerank");
 });
 
+test("systemHost keeps the extraction key out of the programs it runs too", { skip: SHELL_STUB }, (t) => {
+  const dir = tempDir(t);
+  const stub = join(dir, "qpdf");
+  writeFileSync(stub, `#!/bin/sh\nprintf "key=%s" "\${AGENT_WHISKER_EXTRACT_KEY-unset}"\n`);
+  chmodSync(stub, 0o755);
+  const name = "AGENT_WHISKER_EXTRACT_KEY";
+  const before = process.env[name];
+  process.env[name] = "made-up-extract-key";
+  let host: Host;
+  try {
+    host = systemHost();
+  } finally {
+    if (before === undefined) delete process.env[name];
+    else process.env[name] = before;
+  }
+  assert.equal(host.env[name], "made-up-extract-key", "extraction in this process still reads it");
+  const received = host.run(stub, [], { timeoutMs: 5_000 });
+  assert.equal(received.code, 0, received.stderr);
+  assert.equal(received.stdout, "key=unset");
+});
+
 test("fakeHost answers from its table, records its calls and returns 127 for an unknown command", (t) => {
   // fakeHost keys command responses by the joined command and arguments. Entries may be fixed or computed per call.
   // Missing fields default to code 0 and empty streams; unknown commands return 127.

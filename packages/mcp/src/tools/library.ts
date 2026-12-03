@@ -185,8 +185,9 @@ export function runTool(
   };
 
   if (name === "library_search") {
-    // checkArguments let queries stand in for question, or a question with text for queries (standsIn).
-    const queries = (args.queries as string[] | undefined) ?? [args.question as string];
+    // checkArguments let queries stand in for question, or a question with text for queries (standsIn). A question
+    // longer than a query may be (up to 4096 bytes against 1024) stands in cut (standInQuery); the judge reads it whole.
+    const queries = (args.queries as string[] | undefined) ?? [standInQuery(args.question as string)];
     const questioned = typeof args.question === "string" && args.question.trim() !== "";
     // Outside a registered project the narrowest view is the user scope, what an omitted scope searches there.
     const searchScopes =
@@ -230,11 +231,14 @@ export function runTool(
       // usage holds only what concerns this call: a sentence the tool definitions already give would come back the
       // same on most answers.
       const weak = "documents" in found || found.confident === false ? [] : weakCjkQueries(queries, found.hits);
+      // Without queries the question already is the one query: the advice then only asks for the other language's words.
       const usage =
         weak.length === 0
           ? []
           : [
-              `queries [${weak.join(", ")}] matched few of their CJK words in these results; if the library is mostly in another language, add keyword queries in that language and put the original question in question, not queries.`,
+              args.queries === undefined
+                ? `queries [${weak.join(", ")}] matched few of their CJK words in these results; if the library is mostly in another language, add keyword queries in that language in queries.`
+                : `queries [${weak.join(", ")}] matched few of their CJK words in these results; if the library is mostly in another language, add keyword queries in that language and put the original question in question, not queries.`,
             ];
       const single = queries.length === 1;
       const empty = found.confident !== false && ("documents" in found ? found.documents : found.hits).length === 0;
@@ -253,9 +257,11 @@ export function runTool(
           : `${counted(found.dropped, "matching passage", "matching passages")} could not be read and ${found.dropped === 1 ? "was" : "were"} left out.`;
       const standIn =
         args.queries === undefined
-          ? QUERIES_FROM_QUESTION
+          ? queries[0] === args.question
+            ? QUERIES_FROM_QUESTION
+            : QUERIES_FROM_LONG_QUESTION
           : !questioned && found.rerank.applied
-            ? QUESTION_FROM_QUERIES
+            ? questionFromQueries(Math.max(0, queries.indexOf(pending.query)))
             : null;
       const note = joinNotes(adjusted, standIn, coverageNote, unreadable, found.stale ? STALE_INDEX_NOTE : null);
       return {
@@ -342,6 +348,9 @@ export function runTool(
         : `${path} was taken as doc ${named.docId}, the document whose source is ${quotedSource(named.source)}.`,
       offsetsNote(args, part),
       raisedNote(args.max_bytes, part.raisedMaxBytes),
+      part.outlineOmitted === undefined
+        ? null
+        : `max_bytes held only the first ${counted(part.outline?.sections.length ?? 0, "outline section", "outline sections")}; ${counted(part.outlineOmitted, "later one was", "later ones were")} left out (outline_omitted). Pass a larger max_bytes to list them.`,
       sessions !== null && "note" in sessions ? sessions.note : null,
     );
     const byPage = args.page !== undefined && !(part.ignored ?? []).includes("page");
@@ -366,6 +375,7 @@ export function runTool(
         ...noteField(note),
         text: part.text,
         ...(part.outline === undefined ? {} : { outline: part.outline }),
+        ...(part.outlineOmitted === undefined ? {} : { outline_omitted: part.outlineOmitted }),
         ...(args.outline === true && part.pages !== undefined ? { usage: [PDF_PAGE_USAGE] } : {}),
         ...(sessions !== null && "line" in sessions ? { named_in: sessions.line } : {}),
       },
@@ -605,14 +615,50 @@ function emptyNote(found: LibrarySearchResult, empty: boolean, limit: number, co
 const STALE_INDEX_NOTE =
   "The document index could not be brought up to date for this search, so documents added or changed since its last update may be missing.";
 
+/** UTF-8 bytes of one search query, as core's tokenizer allows it (MAX_QUERY_BYTES in core's tokenize.ts). */
+const QUERY_MAX_BYTES = 1024;
+
+/**
+ * The query a question stands in as when a call gives no queries: the question itself when it fits QUERY_MAX_BYTES,
+ * else its head cut to that many UTF-8 bytes at a character boundary, and back to the last whitespace when the cut fell
+ * inside a word and that whitespace lies in the head's second half (CJK text without spaces is cut where the bytes
+ * end), trimmed. The judge still reads the whole question (up to core's 4096 bytes). Pure; exported for tests.
+ */
+export function standInQuery(question: string): string {
+  if (Buffer.byteLength(question) <= QUERY_MAX_BYTES) return question;
+  let head = "";
+  let bytes = 0;
+  for (const character of question) {
+    bytes += Buffer.byteLength(character);
+    if (bytes > QUERY_MAX_BYTES) break;
+    head += character;
+  }
+  const next = question.charAt(head.length);
+  if (next !== "" && !/\s/u.test(next)) {
+    const space = head.search(/\s\S*$/u);
+    if (space > head.length / 2) return head.slice(0, space).trim();
+  }
+  return head.trim();
+}
+
 /** The sentence on a library_search that gave no queries: its question was searched as the one query (standsIn). */
 const QUERIES_FROM_QUESTION = "queries was not given, so question was searched as the one query.";
 
 /**
- * The sentence on a library_search the judge ranked without a question (absent or blank): core gave it queries[0]
- * instead (standsIn). Left out when the judge did not run, since nothing then read the question.
+ * The sentence on a library_search that gave no queries and a question longer than a query may be: its head was
+ * searched as the one query (standInQuery), and the judge read the whole question.
  */
-const QUESTION_FROM_QUERIES = "No question was given, so the judge ranked by queries[0].";
+const QUERIES_FROM_LONG_QUESTION =
+  "queries was not given and question is longer than a query may be (1024 bytes), so its head was searched as the one query; the judge read all of question.";
+
+/**
+ * The sentence on a library_search the judge ranked without a question (absent or blank): core gave it the query at
+ * index instead (fallbackQuestion: the first with text, or a later one in natural phrasing after an ASCII keyword
+ * bag; standsIn). Left out when the judge did not run, since nothing then read the question.
+ */
+function questionFromQueries(index: number): string {
+  return `No question was given, so the judge ranked by queries[${index}].`;
+}
 
 /**
  * A passage locator without document identity: `{ doc, chunk, section?, headings?, start, end, pages?, score,

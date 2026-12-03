@@ -49,7 +49,8 @@ export function crossStoreUpgrade(tool: unknown, value: unknown): StoreError | n
  * returned; otherwise openStore({ home, check: false, yieldCheck: false }) never creates a store.
  * A NotAStore that init remedies gets the fixed init hint (storeErrorResult); other StoreErrors become isError `<code>: <description>`
  * (including MaintenanceInProgress, StoreTooNew, Busy, NoSuchDocument and InvalidArgument).
- * Library tools resolve the project from cwd at personal tier; session tools ignore cwd/project.
+ * Library tools resolve the project from cwd at personal tier; session tools are not project-scoped, and use cwd only
+ * when project: true asks them to narrow the sessions to its project (tools/sessions.ts).
  * Serialize results as compact JSON. Always close the handle in finally to release shared locks.
  * library_search then calls finishLibrarySearch for reranking/filtering, falling back on gateway failure.
  * Non-StoreError exceptions propagate for the server to log and reply -32603. Side effects: openStore
@@ -117,10 +118,14 @@ function toolName(params: unknown, context: ToolContext): ToolName | typeof EXTR
     throw new UnknownToolError(`unknown tool ${shown(name)}: extraction is off or not configured`);
   }
   const found = TOOL_DEFINITIONS.find((tool) => tool.name === name);
-  // Name the tools that exist: a client holding a renamed tool (search, read, catalog) can correct itself.
-  if (found === undefined)
-    throw new UnknownToolError(
-      `unknown tool ${shown(name)}; the tools are ${TOOL_DEFINITIONS.map((tool) => tool.name).join(", ")}`,
-    );
+  // Name the tools that exist: a client holding a renamed tool (search, read, catalog) can correct itself. With
+  // extraction configured, tools/list has library_extract too, so the list names it.
+  if (found === undefined) {
+    const names = [
+      ...TOOL_DEFINITIONS.map((tool) => tool.name),
+      ...(extractConfigured(context.host.env) ? [EXTRACTION_TOOL_DEFINITION.name] : []),
+    ];
+    throw new UnknownToolError(`unknown tool ${shown(name)}; the tools are ${names.join(", ")}`);
+  }
   return found.name;
 }

@@ -6,10 +6,12 @@ import { cpSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { newDocId } from "../../packages/core/src/ids.ts";
-import { sessionRoots } from "../../packages/core/src/index.ts";
+import { EXTRACT_ENV, sessionRoots } from "../../packages/core/src/index.ts";
 import { TOOL_DEFINITIONS } from "../../packages/mcp/src/tools/definitions.ts";
+import { callTool, UnknownToolError } from "../../packages/mcp/src/tools.ts";
 import { dirAt, fileAt } from "../cli/cli-helpers.ts";
-import { fixtures } from "../core/store-helpers.ts";
+import { fixtures, tempDir } from "../core/store-helpers.ts";
+import { fakeHost } from "../helpers/fake-host.ts";
 import { asPoppler } from "../helpers/poppler.ts";
 import { type Client, type Library, library, startServer, type ToolOutcome, withStore } from "./mcp-helpers.ts";
 
@@ -1128,4 +1130,27 @@ test("an argument given as null answers as the call without it", async (t) => {
   const inArray = await client.call("library_search", { queries: [null] });
   assert.equal(inArray.isError, true, "null inside an array is a wrong value, not a missing one");
   assert.match(inArray.text, /^InvalidArgument: argument 'queries'/u);
+});
+
+test("an unknown tool's refusal names the tools that exist, library_extract only when extraction is configured", (t) => {
+  const home = join(tempDir(t), "absent");
+  const refusal = (env: Record<string, string>): string => {
+    try {
+      callTool({ name: "search" }, { home, cwd: home, host: fakeHost({ homeDir: home, env }) });
+    } catch (error) {
+      assert.ok(error instanceof UnknownToolError);
+      return error.message;
+    }
+    assert.fail("an unknown tool is refused");
+  };
+  const core = TOOL_DEFINITIONS.map((tool) => tool.name).join(", ");
+  assert.equal(refusal({}), `unknown tool "search"; the tools are ${core}`);
+  assert.equal(
+    refusal({ [EXTRACT_ENV.url]: "http://127.0.0.1:8093/v1/systemone" }),
+    `unknown tool "search"; the tools are ${core}, library_extract`,
+  );
+  assert.equal(
+    refusal({ [EXTRACT_ENV.enabled]: "off", [EXTRACT_ENV.url]: "http://127.0.0.1:8093/v1/systemone" }),
+    `unknown tool "search"; the tools are ${core}`,
+  );
 });

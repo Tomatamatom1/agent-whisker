@@ -59,11 +59,16 @@ export function extractConfigured(env: Host["env"]): boolean {
   return !off(env) && Boolean(env[EXTRACT_ENV.url]?.trim());
 }
 
+/**
+ * Whether url is an http or https address whose host is loopback as rerank.ts's isLoopback counts it: localhost,
+ * any address in 127.0.0.0/8, or [::1]. Pure; an unparseable URL is not loopback.
+ */
 export function isLoopbackExtractUrl(url: string): boolean {
   try {
     const { protocol, hostname } = new URL(url);
     return (
-      (protocol === "http:" || protocol === "https:") && ["127.0.0.1", "localhost", "[::1]", "::1"].includes(hostname)
+      (protocol === "http:" || protocol === "https:") &&
+      (hostname === "localhost" || hostname === "[::1]" || hostname === "::1" || /^127\.\d+\.\d+\.\d+$/u.test(hostname))
     );
   } catch {
     return false;

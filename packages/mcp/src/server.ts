@@ -84,6 +84,13 @@ const RPC_ERRORS = Object.freeze({
 /** serverBusy message for a full queue during a roots/list wait. */
 const SERVER_BUSY_MESSAGE = "Server busy: too many tool calls are waiting for roots/list";
 
+/**
+ * Default deadline of one call forwarded to the hot-reload worker (workerTimeoutMs): longer than the longest rerank
+ * deadline, a chat endpoint's 35 seconds with thinking (rerank.ts), so the worker never cuts off a search the judge is
+ * still answering, and than extraction's.
+ */
+export const DEFAULT_WORKER_TIMEOUT_MS = 45_000;
+
 /** Options for createMcpServer. */
 type McpServerOptions = {
   /**
@@ -109,6 +116,11 @@ type McpServerOptions = {
    * inject a short timeout and a controlled host.now().
    */
   outputStallMs?: number;
+  /**
+   * Positive safe-integer deadline in milliseconds for one tool call forwarded to the hot-reload worker (after the
+   * store was upgraded under this server), default DEFAULT_WORKER_TIMEOUT_MS (45 seconds); a call still unanswered
+   * then closes the worker and answers as the store error would. Tests inject a short one.
+   */
   workerTimeoutMs?: number;
 };
 
@@ -118,7 +130,7 @@ type McpServer = {
    * Resolves after EOF once every line read has been handled and all queued/in-flight replies written (not
    * necessarily taken by the client), or immediately on client cutoff, discarding held lines and queued calls
    * without replies. Never rejects. Both clear all server timers; cutoff does not wait for gateway calls, whose
-   * requests/timers may remain for one rerank deadline (6 seconds), with results discarded. Both cases make
+   * requests/timers may remain for the longest rerank or extraction deadline, with results discarded. Both cases make
    * `agent-whisker mcp` return 0.
    */
   done: Promise<void>;
@@ -141,8 +153,8 @@ type ResponseId = RequestId | null;
  * initialize builds the instructions once, with the owner's library description from host.env (buildInstructions).
  * The first library_search or session_search answer of the connection that found something gets the whisker line as
  * its last field, chosen from PRAISE_ENV in host.env as read at start (whisker.ts); no later answer gets it.
- * Throws TypeError for missing host/input/output or a rootsTimeoutMs or outputStallMs that is not a positive
- * safe integer. Adds input data/end/error/close listeners (starting flow) and an output error listener that logs
+ * Throws TypeError for missing host/input/output or a rootsTimeoutMs, outputStallMs or workerTimeoutMs that is not a
+ * positive safe integer. Adds input data/end/error/close listeners (starting flow) and an output error listener that logs
  * once and stops writes, preventing unhandled errors. Writes replies and roots requests as Buffers.
  * Pauses input while the output backlog is over OUTPUT_BACKLOG_BYTES and resumes it once drained. On client
  * cutoff, pause input and log; never destroy caller-owned streams such as process.stdin.
@@ -165,7 +177,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
   if (typeof outputStallMs !== "number" || !Number.isSafeInteger(outputStallMs) || outputStallMs <= 0) {
     throw new TypeError("outputStallMs must be a positive integer of milliseconds");
   }
-  const workerTimeoutMs = options.workerTimeoutMs ?? 10_000;
+  const workerTimeoutMs = options.workerTimeoutMs ?? DEFAULT_WORKER_TIMEOUT_MS;
   if (!Number.isSafeInteger(workerTimeoutMs) || workerTimeoutMs <= 0)
     throw new TypeError("workerTimeoutMs must be a positive integer of milliseconds");
 

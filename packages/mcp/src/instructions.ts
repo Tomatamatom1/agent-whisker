@@ -128,7 +128,7 @@ const SUBJECT_LINE = "Call it on subjects in this description when the user's ow
  * alone gives the map its folder rows) and host.err logs unexpected failures; agents is the agent list the map's session
  * rows follow (a wrong one gives base guidance, as sessionStatus then refuses). Any error yields
  * base guidance, including NotAStore, MaintenanceInProgress or Corrupt from
- * openStore({ home, check: false, yieldCheck: false }). Close promptly to release the shared lock while idle. No writes
+ * openStore({ home, check: false, yieldCheck: false }); every error but NotAStore is also logged on host.err. Close promptly to release the shared lock while idle. No writes
  * beyond openStore's possible derived/ and state.db creation.
  */
 export function buildInstructions(
@@ -148,11 +148,15 @@ export function buildInstructions(
       store.close();
     }
   } catch (error) {
-    if (!(error instanceof StoreError)) {
+    // A home that is not a store yet is the expected state before init and gets base guidance silently; every other
+    // failure, a StoreError (Busy, Corrupt, MaintenanceInProgress, StoreTooNew, ...) included, is logged with its code.
+    if (!(error instanceof StoreError && error.code === "NotAStore")) {
+      const reason =
+        error instanceof StoreError
+          ? `${error.code}: ${error.message}`
+          : String(error instanceof Error ? error.message : error);
       try {
-        host.err(
-          `agent-whisker mcp: the map for the instructions failed: ${String(error instanceof Error ? error.message : error).replace(/[\r\n]+/g, " ")}\n`,
-        );
+        host.err(`agent-whisker mcp: the map for the instructions failed: ${reason.replace(/[\r\n]+/g, " ")}\n`);
       } catch {
         // Logging has no fallback; still return base guidance if it fails.
       }

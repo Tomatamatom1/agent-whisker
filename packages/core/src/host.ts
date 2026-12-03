@@ -24,7 +24,8 @@ import type { BlobObserver, SessionObserver, StateOpenObserver } from "./observe
  * - run(command, args, options): runs a command without a shell and waits synchronously, in env without this
  *   project's secrets (WITHHELD_ENV); see runCommand in systemHost.
  * - fetch(url, init): sends an HTTP request, see HostFetch. The process's only way out to the network; only
- *   reranking (and doctor's rerank check) uses it.
+ *   reranking (and doctor's rerank check) and extraction (library_extract and `agent-whisker extract`, to the
+ *   AGENT_WHISKER_EXTRACT_URL endpoint, and doctor's extract check) use it.
  * - out(text), err(text): write to stdout and stderr verbatim, with no added newline.
  * - tty: the interactive terminal, optional and lazy (HostTty). Only `agent-whisker tui` uses it.
  */
@@ -38,7 +39,8 @@ export type Host = {
     onBlobRead?: (hash: string) => void;
   };
   /** Rerank deadline overrides in milliseconds: callMs per gateway request, totalMs for the whole rerank, which is the one
-   * request of a rerank server; defaults 5000 and 6000, and 10000 for a rerank server.
+   * request of a rerank server; defaults 5000 and 6000 (6000 and 12000 with a second stage), 10000 for a rerank server,
+   * and for a chat endpoint 8000 and 9000 (#none) or 30000 and 35000 (thinking).
    * Tests pair them with a fake gateway that never answers so they need not wait 6 seconds; the override applies to this Host only. */
   rerankTimeouts?: { callMs?: number; totalMs?: number };
   /** The rerank gateway key for a process whose env does not set AGENT_WHISKER_RERANK_KEY, given the URL the request is
@@ -98,11 +100,13 @@ export type Host = {
  * - onInput(fn): stdin decoded as UTF-8, a character split across chunks kept whole; resumes stdin, and the returned
  *   function removes the listener and pauses stdin again so the process can end.
  * - onResize(fn): stdout's resize event (Node emits it on SIGWINCH, and by polling on Windows).
- * - onSignal(signal, fn): a listener for SIGTERM, SIGHUP, SIGINT or SIGCONT; returns its removal.
+ * - onSignal(signal, fn): a listener for SIGTERM, SIGHUP, SIGINT or SIGCONT; returns its removal. A signal the system
+ *   does not have (SIGCONT on Windows) adds no listener and returns a no-op removal (onProcessSignal).
  * - onFatal(fn): fn runs on an uncaught exception or unhandled rejection, and on the process's exit event, so a
  *   terminal can be restored before the error is printed; after an uncaught error the listener is removed and the
  *   error thrown again on the next turn, so the process still ends as Node ends it (code 1, the error on stderr).
  * - suspend(): stops the process as Ctrl+Z does in a shell (SIGTSTP to itself); a SIGCONT listener sees the resume.
+ *   Windows has no SIGTSTP: there process.kill throws, so a caller offers suspend only off Windows.
  */
 export type HostTty = {
   isTTY(): boolean;
@@ -142,12 +146,13 @@ const AGENT_WHISKER_HOME_ENV = "AGENT_WHISKER_HOME";
 const DEFAULT_HOME_NAME = ".agent-whisker";
 
 /**
- * The variables of this project that hold a secret: the rerank key (RERANK_ENV.key in rerank.ts). Host.run leaves
+ * The variables of this project that hold a secret: the rerank key (RERANK_ENV.key in rerank.ts) and the extraction
+ * key (EXTRACT_ENV.key in clairic.ts). Host.run leaves
  * them out of every child's environment, because every program it starts is another's (the login shell, the agent
  * programs, converters, security, launchctl) and none needs them, while a model's shell in an agent program would
  * show them to the model; host.env keeps them for this process.
  */
-const WITHHELD_ENV = ["AGENT_WHISKER_RERANK_KEY"] as const;
+const WITHHELD_ENV = ["AGENT_WHISKER_RERANK_KEY", "AGENT_WHISKER_EXTRACT_KEY"] as const;
 
 /** Default Host.run deadline: 20000 milliseconds. */
 const RUN_DEFAULT_TIMEOUT_MS = 20_000;
@@ -460,7 +465,8 @@ export function windowsInvocation(
  * Parameters:
  * - env: the child's environment (systemHost's snapshot without WITHHELD_ENV).
  * - command: the program, a non-empty string without U+0000. Without a path separator it is looked up on env.PATH
- *   (by spawnSync itself, not a shell).
+ *   (by spawnSync itself, not a shell; on win32 by findProgram through windowsInvocation, which runs a .cmd or .bat
+ *   through cmd.exe).
  * - args: arguments, each a string without U+0000, passed to the child verbatim: `$HOME`, `;`, spaces and quotes
  *   are not interpreted.
  * - options.input: text (UTF-8) written to the child's stdin. When omitted an empty string is written, so stdin
@@ -477,7 +483,8 @@ export function windowsInvocation(
  *   and the like, and the child never ran).
  * - stdout, stderr: output decoded as UTF-8 (invalid bytes become U+FFFD). At most the cap combined; beyond that the
  *   child is killed with SIGKILL, code is null, and what arrived before the cap is kept. Both are empty strings
- *   when the child could not start. Memory holds the output up to the cap plus one 64 KiB read, then its decoding.
+ *   when the child could not start, except on Windows when windowsInvocation refuses the arguments: stderr then
+ *   says why. Memory holds the output up to the cap plus one 64 KiB read, then its decoding.
  * Output is capped because entry points run other people's commands such as pi, magpie and herdr, and memory must
  * not grow with them when they misbehave and keep writing.
  *

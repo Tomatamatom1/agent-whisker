@@ -119,8 +119,16 @@ export type ReadSectionResult = {
   next?: string;
   /** Total extracted-text byte count. */
   bytes: number;
-  /** Present only when outline is true: this version's parsed outline. */
+  /**
+   * Present only when outline is true: this version's parsed outline. In an outline read without a locator its
+   * sections are cut to maxBytes (outlineWithin), and outlineOmitted counts those left out.
+   */
   outline?: Outline;
+  /**
+   * Present only on an outline read without a locator whose sections, as JSON, are longer than maxBytes: how many
+   * sections at the end were left out; the leading ones kept fit maxBytes as JSON.
+   */
+  outlineOmitted?: number;
   /**
    * Physical PDF pages spanned by [start, end), one-based. Present only for PDF-converted documents, whether read by section, range, or page.
    * For an untruncated page read, both numbers equal that page.
@@ -230,6 +238,27 @@ type Lookup =
   | { missing: "document" | "no-version" | "version" | "from" | "ambiguous"; scope?: string };
 
 /**
+ * outline with as many leading sections as fit maxBytes when the sections are written as JSON (the array, brackets and
+ * commas counted, as a tool answer carries them), and how many were left out; the outline itself when they all fit.
+ * Pure.
+ */
+function outlineWithin(outline: Outline, maxBytes: number): { outline: Outline; omitted: number } {
+  if (Buffer.byteLength(JSON.stringify(outline.sections)) <= maxBytes) return { outline, omitted: 0 };
+  let used = 2;
+  let kept = 0;
+  for (const section of outline.sections) {
+    const size = Buffer.byteLength(JSON.stringify(section)) + (kept === 0 ? 0 : 1);
+    if (used + size > maxBytes) break;
+    used += size;
+    kept++;
+  }
+  return {
+    outline: { ...outline, sections: outline.sections.slice(0, kept) },
+    omitted: outline.sections.length - kept,
+  };
+}
+
+/**
  * The handle's store.readSection(query): read one pinned version by one locator. Steps:
  *
  * 1. Validate the arguments (checkReadSectionQuery) and choose the locator used; invalid input throws InvalidArgument
@@ -237,7 +266,8 @@ type Lookup =
  * 2. Pin the version in one state read (pinVersion): the requested one, the one from names, or the current one. A
  *    removed document is not found, as one that does not exist, whatever version is asked; an older version of one
  *    that is listed stays readable. SectionObserver.afterStateRead runs after this read.
- * 3. Read the outline when a chunk or section read or outline needs it; outline without a locator returns here.
+ * 3. Read the outline when a chunk or section read or outline needs it; outline without a locator returns here, its
+ *    sections cut to maxBytes (outlineWithin).
  * 4. Select the range and where what was asked ends: a chunk, page or section window filled from the unit asked for
  *    outward (chunkWindow, growWindow; by whole chunks, the window of the chunks that hold the range, heldChunks), the
  *    range from names, or a byte range whose split characters widen.
@@ -270,6 +300,7 @@ export function storeReadSection(ctx: CallContext, query: ReadSectionQuery): Rea
       ? parseOutline(decodeStrict(getBlob(ctx.paths.blobs, pinned.outlineHash)))
       : null;
   if (q.outline && outline !== null && q.locator === undefined) {
+    const within = outlineWithin(outline, q.maxBytes);
     return {
       docId: q.docId,
       scope: pinned.scope,
@@ -279,7 +310,8 @@ export function storeReadSection(ctx: CallContext, query: ReadSectionQuery): Rea
       text: "",
       more: false,
       bytes: pinned.bytes,
-      outline,
+      outline: within.outline,
+      ...(within.omitted === 0 ? {} : { outlineOmitted: within.omitted }),
       ...adjustments(q),
     };
   }

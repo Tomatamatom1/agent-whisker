@@ -771,3 +771,41 @@ test("doctor reports both stages of a rerank cascade", async (t: TestContext) =>
   const failed = await row(machine.host({ env: env("http://127.0.0.1:18190/v1/systemone", true), fetch: fetch(503) }));
   assert.deepEqual([failed?.status, failed?.detail], ["warn", "the choice stage: the gateway answered HTTP 503"]);
 });
+
+// A chat endpoint's row names the model and the format, the probe's latency and, when the endpoint's prompt cache
+// served some, the cached tokens; a model DeepSeek retired is a warning. The probe goes to a fake fetch only.
+test("doctor reports a chat endpoint with its cached tokens and warns on a retired model", async (t: TestContext) => {
+  const url = "https://chat.test/chat/completions";
+  const answer = (cached: number) => async (_url: string, init: { body: string }) => {
+    const user = (JSON.parse(init.body) as { messages: { content: string }[] }).messages[1]?.content ?? "";
+    const tag = /^\[([0-9a-f]+)\]$/mu.exec(user)?.[1] ?? "";
+    return Response.json({
+      choices: [
+        {
+          finish_reason: "stop",
+          message: { content: JSON.stringify({ best: tag, none: 0, scores: { [tag]: 95 } }) },
+        },
+      ],
+      usage: { prompt_tokens: 1300, prompt_cache_hit_tokens: cached },
+    });
+  };
+  const row = async (host: FakeHost) => {
+    const doctor = await machineCli(host, ["doctor", "--json"]);
+    const checks = JSON.parse(doctor.stdout).checks as { id: string; status: string; detail: string }[];
+    return checks.find((check) => check.id === "rerank");
+  };
+  const machine = fakeMachine(t);
+  const env = (model: string) => ({ AGENT_WHISKER_RERANK_URL: url, AGENT_WHISKER_RERANK_MODEL: model });
+  const cached = await row(machine.host({ env: env("deepseek-flash"), fetch: answer(1280) }));
+  assert.deepEqual([cached?.status, cached?.detail], ["ok", "deepseek-flash (chat): 0 ms, cached 1280 tokens"]);
+  const cold = await row(machine.host({ env: env("deepseek-flash"), fetch: answer(0) }));
+  assert.deepEqual([cold?.status, cold?.detail], ["ok", "deepseek-flash (chat): 0 ms"]);
+  const retired = await row(machine.host({ env: env("deepseek-chat"), fetch: answer(0) }));
+  assert.deepEqual(
+    [retired?.status, retired?.detail],
+    [
+      "warn",
+      "deepseek-chat (chat): 0 ms; deepseek-chat and deepseek-reasoner were retired; use deepseek-flash or deepseek-v4-pro",
+    ],
+  );
+});

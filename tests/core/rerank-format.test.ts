@@ -228,10 +228,13 @@ test("gateway choice keeps passing finalists and ranks its winner first even at 
   }
 });
 
-test("a dominant none demotes false positives; a weaker none keeps the finalists", async (t) => {
+// A none verdict, dominant or not, is the final's answer: every passing passage goes under the threshold (at most
+// 0.98 of it) and the answer is unsure. A weaker none once kept the finalists (and raised them), which made a pool the
+// final rejected look answered.
+test("a none verdict demotes every passing passage under the threshold, a weaker none included", async (t) => {
   const { dir, store } = setupSearch(t);
   ingestLamps(store, dir, 2);
-  for (const none of [0.79, 0.8, 1]) {
+  for (const none of [0.5, 0.79, 0.8, 1]) {
     const host = fakeHost({
       homeDir: dir,
       env: TEST_RERANK_ENV,
@@ -241,18 +244,13 @@ test("a dominant none demotes false positives; a weaker none keeps the finalists
       ),
     });
     const result = await passages(store, host);
-    assert.equal(result.confident, none >= 0.8 ? false : undefined);
-    if (none >= 0.8) {
-      const demoted = rounded(0.97 * (1 - none));
-      assert.deepEqual(result.hits, []);
-      assert.deepEqual(
-        result.more?.map((hit) => hit.relevance),
-        [demoted, demoted],
-      );
-    } else {
-      assert.equal(result.hits.length, 2);
-      assert.deepEqual(result.more, []);
-    }
+    assert.equal(result.confident, false);
+    const demoted = rounded(Math.min(0.5 * 0.98, 0.97 * (1 - none)));
+    assert.deepEqual(result.hits, []);
+    assert.deepEqual(
+      result.more?.map((hit) => hit.relevance),
+      [demoted, demoted],
+    );
     assert.equal(result.rerank.applied && result.rerank.inputTokens, 58);
   }
 });

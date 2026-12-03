@@ -1,6 +1,6 @@
 // `agent-whisker doctor`: a read-only report of what each entry point actually uses.
-// Twenty-one basic checks, one MCP row per client and one row per program's unit among them, plus rerank; it builds no
-// index and changes no install configuration. A program that is not installed is not a warning (nothing is
+// Twenty-two basic checks on macOS (one MCP row per client and one row per program's unit among them; six on Linux),
+// plus rerank, and extract when it is configured; it builds no index and changes no install configuration. A program that is not installed is not a warning (nothing is
 // required), missing session source directories are not failures, an unreadable retained-session store is fail, an
 // answer it cannot read is "cannot tell" (warn), and an unavailable reranker is warn since local retrieval still works,
 // as is one reached over plain http on another machine.
@@ -183,7 +183,9 @@ export const doctorCommand: Command = {
         : rerank.state === "not-configured"
           ? "not configured"
           : rerank.state === "ok"
-            ? `${rerank.model}${rerank.format === "rerank" ? " (rerank format)" : ""}: ${rerank.ms} ms${rerank.choice === undefined ? "" : ` -> ${rerank.choice.model}: ${rerank.choice.ms} ms`}`
+            ? rerank.format === "chat"
+              ? `${rerank.model} (chat): ${rerank.ms} ms${rerank.cachedTokens ? `, cached ${rerank.cachedTokens} tokens` : ""}`
+              : `${rerank.model}${rerank.format === "rerank" ? " (rerank format)" : ""}: ${rerank.ms} ms${rerank.choice === undefined ? "" : ` -> ${rerank.choice.model}: ${rerank.choice.ms} ms`}`
             : rerank.reason;
     const unread = rerank.state === "off" ? "" : switchText(ctx.host.env[RERANK_ENV.enabled]);
     checks.push({
@@ -230,9 +232,9 @@ function switchText(value: string | undefined): string {
  * What the rerank row adds for a reranker that is switched on and configured, to the URLs in force (the first stage's
  * and the choice stage's): plainHttpText for each (a warning, warn: true) and, when the environment sets no key,
  * keptKeyText for the kept one against the first stage's URL (unless it is kept for the choice stage's address, where
- * it is sent), or on Windows without a key store (it has no default) where the key comes from. The key store is read
- * again for its origin, since the probe's read answers with a key or none; a read that fails adds nothing, as the
- * probe's reason already says the key could not be read.
+ * it is sent), or on Windows without a key store (it has no default) where the key comes from; and a warning for a
+ * model DeepSeek retired (RETIRED_MODELS). The key store is read again for its origin, since the probe's read answers
+ * with a key or none; a read that fails adds nothing, as the probe's reason already says the key could not be read.
  */
 function rerankNotes(ctx: CommandContext): { warn: boolean; text: string } {
   const url = ctx.host.env[RERANK_ENV.url];
@@ -251,11 +253,18 @@ function rerankNotes(ctx: CommandContext): { warn: boolean; text: string } {
     ctx.host.platform === "win32" && ctx.keyStore === null && ctx.host.env[RERANK_ENV.key] === undefined
       ? `no key is kept on Windows; the key comes from ${RERANK_ENV.key}`
       : "";
+  const retired = RETIRED_MODELS.has(ctx.host.env[RERANK_ENV.model]?.trim() ?? "") ? RETIRED_TEXT : "";
   return {
-    warn: plain !== "",
-    text: [plain, forChoice ? "" : keptKeyText(kept, url), fromEnv].filter((part) => part !== "").join("; "),
+    warn: plain !== "" || retired !== "",
+    text: [plain, retired, forChoice ? "" : keptKeyText(kept, url), fromEnv].filter((part) => part !== "").join("; "),
   };
 }
+
+/** Model names DeepSeek retired (2026-07-24): a rerank model by one of them gets RETIRED_TEXT as a warning. */
+const RETIRED_MODELS: ReadonlySet<string> = new Set(["deepseek-chat", "deepseek-reasoner"]);
+
+/** The rerank row's warning for a model in RETIRED_MODELS. */
+const RETIRED_TEXT = "deepseek-chat and deepseek-reasoner were retired; use deepseek-flash or deepseek-v4-pro";
 
 /**
  * The twenty-two basic checks, ending with convert and sessions; the caller appends rerank; on Windows, windowsChecks.
@@ -1717,7 +1726,7 @@ function sshCheck(host: Host, wrapper: string): { status: CheckStatus; detail: s
 }
 
 /**
- * The data directory (last row of the table). Read-only.
+ * The data directory. Read-only.
  * - Absent, or present but without the layout probeStore checks, where init would create a store (core's
  *   initCreatesStore: absent or an empty directory): warn (not initialised), naming the command that initialises it.
  * - Without that layout where init would not (a directory holding other files, a file): fail, with core's NotAStore

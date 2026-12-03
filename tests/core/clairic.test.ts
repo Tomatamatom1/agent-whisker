@@ -45,12 +45,15 @@ test("configuration is opt-in and privacy follows the parsed endpoint hostname a
     assert.equal(extractConfigured({ [EXTRACT_ENV.enabled]: enabled, [EXTRACT_ENV.url]: remote }), false);
   assert.equal(extractConfigured({ [EXTRACT_ENV.url]: " " }), false);
   assert.equal(extractConfigured({ [EXTRACT_ENV.url]: ` ${local} ` }), true);
-  for (const url of [local, "https://LOCALHOST:9000/", "http://[::1]/"]) assert.equal(isLoopbackExtractUrl(url), true);
+  for (const url of [local, "https://LOCALHOST:9000/", "http://[::1]/", "http://127.0.0.2:8080/", "http://127.1.2.3/"])
+    assert.equal(isLoopbackExtractUrl(url), true);
   for (const url of [
     remote,
     "https://localhost.example",
     "https://localhost@remote.invalid",
     "file://localhost/path",
+    "http://127.0.0.1.example/",
+    "http://128.0.0.1/",
     "bad",
   ])
     assert.equal(isLoopbackExtractUrl(url), false);

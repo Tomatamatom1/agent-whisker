@@ -53,6 +53,13 @@ import {
   writeRequest,
 } from "./store-helpers.ts";
 
+/**
+ * syncIndex options giving every document a transaction of its own (batchDocuments 1), for the tests that interleave
+ * another sync at afterDocument between two documents. A variable, not a literal: Store.syncIndex's type names only
+ * rebuild, and storeSyncIndex checks batchDocuments.
+ */
+const PER_DOCUMENT = { rebuild: false, batchDocuments: 1 };
+
 /** Why the tests named with it are skipped on Windows. */
 const NO_MODES =
   process.platform === "win32" &&
@@ -277,7 +284,7 @@ test("a syncer holding an older snapshot stops and never moves the index back", 
       s.b.append(libraryInput(s.y, "doc.delete", {}));
       assert.deepEqual(s.b.syncIndex(), { added: 0, replaced: 1, removed: 1, failed: 0 });
     });
-    assert.deepEqual(s.a.syncIndex(), { superseded: true });
+    assert.deepEqual(s.a.syncIndex(PER_DOCUMENT), { superseded: true });
     assert.equal(olderDocs, 1, "the older sync committed one document and stopped before the other");
     const dump = assertIndexMatchesState(s.home, "the older sync stopped after one document");
     assert.deepEqual(matchDocs(s.home, "cranberry"), [s.x]);
@@ -352,7 +359,7 @@ test("a syncer holding an older snapshot stops and never moves the index back", 
       // After a completes the first document, b finishes the same snapshot. a finds every remaining document already correct.
       other = s.b.syncIndex() as Record<string, number>;
     });
-    const mine = s.a.syncIndex() as Record<string, number>;
+    const mine = s.a.syncIndex(PER_DOCUMENT) as Record<string, number>;
     const sum = Object.fromEntries(Object.keys(ZERO).map((k) => [k, (mine[k] ?? NaN) + (other[k] ?? NaN)]));
     assert.deepEqual(sum, { added: 0, replaced: 2, removed: 1, failed: 0 }, "each document is counted by one of them");
     const dump = assertIndexMatchesState(s.home, "two syncs on one snapshot");
@@ -404,7 +411,10 @@ test("a syncer holding an older snapshot stops and never moves the index back", 
 
 // Each document commits atomically. Kill the child after its second document commit using a test hook rather than crashPoint.
 // high should show the pending snapshot, done should stay old, and every document should still be complete. A retry must match a fresh build.
-test("a sync killed between two documents is continued by the next one", async (t) => {
+// The four changes form one batch (INDEX_BATCH_DOCUMENTS), so the child is killed after the batch's commit, between
+// the hooks of its documents and before the finish: the batch stays whole and the next sync only finishes. A crash
+// between two batches is in index-batches.test.ts.
+test("a sync killed after its batch committed is finished by the next one", async (t) => {
   const dir = tempDir(t);
   const home = newStore(dir);
   const store = open(t, home);
@@ -434,7 +444,7 @@ test("a sync killed between two documents is continued by the next one", async (
   const desired = new Set(desiredDocs(home).map((d) => key(d as unknown as Row)));
   const old = new Set(beforeKill.docs.map(key));
   const finishedByKilled = left.docs.filter((row) => desired.has(key(row)) && !old.has(key(row)));
-  assert.equal(finishedByKilled.length, 2, "the killed sync finished exactly two documents");
+  assert.equal(finishedByKilled.length, 4, "the killed sync committed its one batch of four documents");
   for (const row of left.docs) {
     assert.ok(desired.has(key(row)) || old.has(key(row)), `${row.doc_id} is either new or as before`);
   }
@@ -442,8 +452,8 @@ test("a sync killed between two documents is continued by the next one", async (
   const next = store.syncIndex() as Record<string, number>;
   assert.equal(
     (next.added ?? 0) + (next.replaced ?? 0),
-    2,
-    `the next sync does the other two: ${JSON.stringify(next)}`,
+    0,
+    `the next sync finds every document done: ${JSON.stringify(next)}`,
   );
   assert.equal(next.removed, 0);
   assert.equal(next.failed, 0);
@@ -797,7 +807,7 @@ test("a syncer that registered before the index was wiped stops, at the same cur
       flag.dying = false;
       afterWipe = readIndex(s.home);
     });
-    assert.deepEqual(s.a.syncIndex(), { superseded: true });
+    assert.deepEqual(s.a.syncIndex(PER_DOCUMENT), { superseded: true });
     assert.equal(olderDocs, 1, "the older sync finished one document, then stopped");
     const [older, wiper] = registrations;
     assert.ok(older !== undefined && wiper !== undefined && afterWipe !== undefined);
@@ -832,7 +842,7 @@ test("a syncer that registered before the index was wiped stops, at the same cur
       );
       flag.dying = false;
     });
-    assert.deepEqual(s.a.syncIndex(), { superseded: true });
+    assert.deepEqual(s.a.syncIndex(PER_DOCUMENT), { superseded: true });
     const left = readIndex(s.home);
     assert.deepEqual(left.docs, []);
     assert.deepEqual(syncSnapshot(left, "done"), { seq: -1 });
@@ -1152,7 +1162,7 @@ test("syncIndex with rebuild wipes the index even when its revisions match", (t)
     olderDocs++;
     wiped = other.syncIndex({ rebuild: true });
   });
-  assert.deepEqual(store.syncIndex(), { superseded: true });
+  assert.deepEqual(store.syncIndex(PER_DOCUMENT), { superseded: true });
   assert.equal(olderDocs, 1, "the running sync did one document before the rebuild");
   assert.deepEqual(wiped, { added: 4, replaced: 0, removed: 0, failed: 0 });
   const left = assertIndexMatchesState(home, "after the rebuild under a running sync");
