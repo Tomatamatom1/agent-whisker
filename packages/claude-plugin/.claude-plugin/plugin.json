@@ -1,6 +1,6 @@
 {
   "name": "agent-whisker",
-  "version": "0.18.2",
+  "version": "0.18.3",
   "description": "Task goal, expectations and evidence injected into the session and every subagent, written only through taskstate; a pointer line on the sessions recorded in this directory",
   "author": { "name": "agent-whisker" },
   "license": "MIT",
