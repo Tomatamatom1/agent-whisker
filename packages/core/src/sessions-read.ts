@@ -92,7 +92,7 @@ const READ_ENVELOPE_BYTES = 2 * 1024;
 
 /**
  * The UTF-8 bytes of an outline read's preview of an entry at most, its ellipsis included: a line long enough to tell
- * one request from another, short enough that a 9,600-byte answer lists nearly forty entries.
+ * one request from another, short enough that an 8,192-byte answer lists thirty entries.
  */
 const OUTLINE_BYTES = 120;
 

@@ -69,8 +69,11 @@ function checkSummary(line: string): string {
   return match[1];
 }
 
-/** Entire session_read response budget by default: 9,600 bytes (SESSION_READ_TOOL_BYTES). */
-const READ_BUDGET = 9600;
+/** Entire session_read response budget by default: 8 KB, 8,192 bytes (SESSION_READ_TOOL_BYTES). */
+const READ_BUDGET = 8 * 1024;
+
+/** The tool output size from which Antigravity stores it in a file rather than showing it inline. */
+const INLINE_LIMIT = 10_000;
 
 // Only subagents get MCP markers; link and continuation parameters must cross the protocol boundary.
 test("MCP exposes parent links, aliases and exact continuation", async (t) => {
@@ -227,7 +230,7 @@ async function instructionsOf(t: TestContext, host: ReturnType<typeof fakeHost>)
 
 // Even outside any project and unrelated to session working directories, session_search finds all providers
 // without project filtering. harness filters apply; omitted queries lists recent sessions and reports sync time.
-// session_read includes surrounding entries and optional tool results within 9,600 bytes.
+// session_read includes surrounding entries and optional tool results within 8,192 bytes.
 // Invalid arguments and missing sessions return isError with an actionable reason.
 test("session_search and session_read answer from any working directory", async (t: TestContext) => {
   const lib = library(t);
@@ -546,9 +549,9 @@ test("session_read around a hidden entry says it is not shown", async (t: TestCo
   await client.end();
 });
 
-// A long session cannot fit in one read; keep the MCP text within 9,600 bytes and report how to continue, or read it
+// A long session cannot fit in one read; keep the MCP text within 8,192 bytes and report how to continue, or read it
 // whole.
-test("session_read stays within 9,600 bytes and says where to read on", async (t: TestContext) => {
+test("session_read stays within 8,192 bytes and says where to read on", async (t: TestContext) => {
   const lib = library(t);
   const dir = dirAt(lib.homeDir, ".pi", "agent", "sessions", "--long--");
   const lines = [
@@ -562,7 +565,7 @@ test("session_read stays within 9,600 bytes and says where to read on", async (t
         timestamp: "2026-04-03T00:00:01.000Z",
         message: {
           role: i % 2 === 0 ? "user" : "assistant",
-          content: [{ type: "text", text: `${"ü".repeat(1200)} ${i}` }],
+          content: [{ type: "text", text: `${"ü".repeat(900)} ${i}` }],
         },
       }),
     );
@@ -703,7 +706,7 @@ test("session_read tail reads the end and a cut answer says how to get the rest"
         timestamp: "2026-04-03T00:00:01.000Z",
         message: {
           role: i % 2 === 0 ? "user" : "assistant",
-          content: [{ type: "text", text: `${"ü".repeat(1200)} ${i}` }],
+          content: [{ type: "text", text: `${"ü".repeat(900)} ${i}` }],
         },
       }),
     );
@@ -805,21 +808,27 @@ function writeWideOne(homeDir: string): string {
 type WideItem = { at?: number; who: string; text: string; cut?: true | "retained"; bytes?: number };
 
 // The entry at names, and the tool output after its call, take the budget, not a share of it: at the default budget a
-// 32 KB entry read by at comes as 9,600 bytes, and a 30 KB tool output read by its call too.
+// 32 KB entry read by at comes as 8,192 bytes, and a 30 KB tool output read by its call too; with the answer's other
+// fields either answer stays below Antigravity's 10,000-byte inline limit.
 test("session_read at gives the entry it names the budget, not a share", async (t: TestContext) => {
   const lib = library(t);
   writeWideOne(lib.homeDir);
   withStore(lib.home, (store) => store.syncSessions(sessionRoots({}, lib.homeDir)));
   const client = startServer(t, lib.host(lib.elsewhere));
   await client.initialize();
-  const read = async (args: object) =>
-    ((await client.call("session_read", { session: "wide-one", ...args })).value as { items: WideItem[] }).items;
+  const read = async (args: object) => {
+    const outcome = await client.call("session_read", { session: "wide-one", ...args });
+    const size = Buffer.byteLength(outcome.text);
+    assert.ok(size < INLINE_LIMIT, `${JSON.stringify(args)}: ${size} bytes stay below Antigravity's 10,000`);
+    t.diagnostic(`${JSON.stringify(args)}: ${size} bytes`);
+    return (outcome.value as { items: WideItem[] }).items;
+  };
   const named = (await read({ at: 0 })).find((item) => item.at === 0);
   assert.equal(Buffer.byteLength(named?.text ?? ""), READ_BUDGET);
   const output = (await read({ at: 2, results: true })).find((item) => item.who === "result");
   assert.equal(Buffer.byteLength(output?.text ?? ""), READ_BUDGET);
   const shared = (await read({})).find((item) => item.at === 0);
-  assert.equal(Buffer.byteLength(shared?.text ?? ""), READ_BUDGET / 3, "without at the share holds");
+  assert.equal(Buffer.byteLength(shared?.text ?? ""), Math.floor(READ_BUDGET / 3), "without at the share holds");
   await client.end();
 });
 
@@ -1016,7 +1025,7 @@ test("session_search session searches one session without the three-hit cap", as
   await client.end();
 });
 
-// max_bytes raises the whole session_read budget above 9,600 bytes and scales per-entry clipping with it, so 12 KB
+// max_bytes raises the whole session_read budget above 8,192 bytes and scales per-entry clipping with it, so 12 KB
 // entries and a 5 KB tool result arrive whole. Omitting it or passing the default keeps the old text byte for byte;
 // windows past the old 100-entry maximum and session_search limits past the old 50 are accepted.
 test("session_read max_bytes lifts the response and per-entry caps on request", async (t: TestContext) => {

@@ -137,18 +137,19 @@ test("the library tool's comment names the query the judge ranked by as fallback
   assert.match(source, /function questionFromQueries\(/);
 });
 
-test("the MCP and CLI guides state session_read's 9,600-byte default and its per-entry shares", () => {
-  assert.match(read("packages/mcp/src/tools/definitions.ts"), /export const SESSION_READ_TOOL_BYTES = 9600;/);
+test("the MCP and CLI guides state session_read's 8 KB default and its per-entry shares", () => {
+  assert.match(read("packages/mcp/src/tools/definitions.ts"), /export const SESSION_READ_TOOL_BYTES = 8 \* 1024;/);
   for (const path of [...pair("packages/mcp/README.md"), ...pair("packages/cli/README.md")]) {
     const text = read(path);
-    assert.doesNotMatch(text, /12288|12 KB/, path);
-    assert.match(text, /9,600/, path);
+    assert.doesNotMatch(text, /12288|12 KB|9,600|9600/, path);
+    assert.match(text, /8,192/, path);
   }
+  for (const path of pair("packages/cli/README.md")) assert.match(read(path), /8 KB/, path);
   for (const path of pair("packages/mcp/README.md")) {
     const text = read(path);
-    assert.doesNotMatch(text, /4 KB 和 1 KB|4 KB and 1 KB/, path);
-    assert.match(text, /3,200/, path);
-    assert.match(text, /800/, path);
+    assert.doesNotMatch(text, /4 KB 和 1 KB|4 KB and 1 KB|3,200/, path);
+    assert.match(text, /2,730/, path);
+    assert.match(text, /682/, path);
   }
   for (const path of [
     "packages/mcp/src/tools/definitions.ts",

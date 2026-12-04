@@ -19,7 +19,7 @@ Run `node packages/cli/src/main.ts` from the repository if you do not have the l
 
 `search` and `sessions search` take one query per positional argument: up to 8 queries, each at most 1024 UTF-8 bytes. Quote multiple words to make one query, e.g. `agent-whisker search "audit risk"`.
 
-`sessions search` defaults to user and assistant dialogue; use `--role all` to include tools. `sessions grep` searches retained entries, including tool calls and retained results. `sessions read --results` can also read unretained results from an unchanged source file. `sessions read` keeps core's 24 KB budget (24,576 bytes, `SESSION_READ_DEFAULT_BYTES`), about two and a half times the 9,600-byte default of the MCP server's `session_read`, and says which command reads on.
+`sessions search` defaults to user and assistant dialogue; use `--role all` to include tools. `sessions grep` searches retained entries, including tool calls and retained results. `sessions read --results` can also read unretained results from an unchanged source file. `sessions read` keeps core's 24 KB budget (24,576 bytes, `SESSION_READ_DEFAULT_BYTES`), three times the 8 KB (8,192-byte) default of the MCP server's `session_read`, and says which command reads on.
 
 ## Installation and diagnostics
 

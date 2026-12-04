@@ -1,6 +1,6 @@
 // session_read and session_search for long sessions, through the real MCP protocol on synthetic pi and Antigravity
 // sessions under a fake home: outline: true lists entries as one-line previews; a role filter that reached the end of
-// its entries says which later entries hold none; the default budget is 9,600 bytes; an Antigravity user step's
+// its entries says which later entries hold none; the default budget is 8,192 bytes; an Antigravity user step's
 // uploaded images show as [image: name] marks; and a listing gives a long session's latest user request (recent), never
 // a Claude Code task notification after it.
 import assert from "node:assert/strict";
@@ -15,10 +15,11 @@ import { rawStep, userStep, writeConversation, writeSummaries } from "../core/an
 import { library, startServer, withStore } from "./mcp-helpers.ts";
 
 /**
- * The session_read budget an answer keeps to without max_bytes: 9,600 bytes, inline in a client's tool output, below
- * the 10,000 bytes from which Antigravity stores a tool's output in a file instead.
+ * The session_read budget an answer keeps to without max_bytes: 8 KB, 8,192 bytes, inline in a client's tool output
+ * with room for the answer's own fields, below the 10,000 bytes from which Antigravity stores a tool's output in a file
+ * instead.
  */
-const DEFAULT_READ_BYTES = 9600;
+const DEFAULT_READ_BYTES = 8 * 1024;
 
 /** The bytes of an outline preview at most, its ellipsis included. */
 const PREVIEW_BYTES = 120;
@@ -87,7 +88,7 @@ test("session_read outline: true lists entries as one-line previews with their s
   writePi(lib.homeDir, "long", longSession());
   const server = await serve(t, lib);
   const outline = await server.read({ session: "long", outline: true, role: "user", from: 0 });
-  assert.ok(outline.items.length >= 35, `${outline.items.length} user requests in one answer`);
+  assert.ok(outline.items.length >= 30, `${outline.items.length} user requests in one answer`);
   // The rest of the forty come in the next read.
   const rest = await server.read({ session: "long", outline: true, role: "user", from: outline.next });
   assert.equal(rest.next, undefined);
@@ -168,16 +169,16 @@ test("session_read with a role says when the entries after the answer hold none 
   assert.ok(!/hold no/.test(tools.note ?? ""), String(tools.note));
 });
 
-// Without max_bytes an answer keeps to 9,600 bytes, which a client shows inline; max_bytes still raises it without a
+// Without max_bytes an answer keeps to 8,192 bytes, which a client shows inline; max_bytes still raises it without a
 // cap.
-test("session_read keeps to 9,600 bytes by default and max_bytes raises it", async (t) => {
+test("session_read keeps to 8,192 bytes by default and max_bytes raises it", async (t) => {
   const lib = library(t);
   writePi(lib.homeDir, "long", longSession());
   const server = await serve(t, lib);
   const read = TOOL_DEFINITIONS[4];
   assert.equal(read.name, "session_read");
   const maxBytes = (read.inputSchema.properties as Record<string, { description: string }>).max_bytes;
-  assert.match(maxBytes?.description ?? "", /default 9600,/);
+  assert.match(maxBytes?.description ?? "", /default 8192,/);
   for (const args of [{ from: 0 }, { tail: 30 }, { at: 100, before: 20, after: 20 }]) {
     const text = await server.text("session_read", { session: "long", ...args });
     const bytes = Buffer.byteLength(text);
