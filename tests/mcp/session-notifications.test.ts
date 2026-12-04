@@ -82,7 +82,13 @@ test("session_search and session_read mark a task notification and show what it 
     assert.equal(outcome.isError, false, outcome.text);
     return outcome.value as Record<string, unknown>;
   };
-  for (const role of [undefined, "user"]) {
+  // No person typed a notification: role user leaves it out, the default (dialogue) and role all find it.
+  const users = await call("session_search", { queries: ["tide", "lighthouse"], role: "user" });
+  assert.equal(
+    (users.hits as Record<string, unknown>[]).some((each) => each.at === 2),
+    false,
+  );
+  for (const role of [undefined, "all"]) {
     const found = await call("session_search", { queries: ["tide", "lighthouse"], ...(role ? { role } : {}) });
     const hit = (found.hits as Record<string, unknown>[]).find((each) => each.at === 2);
     assert.ok(hit !== undefined, JSON.stringify(found));

@@ -32,6 +32,7 @@ import {
   SESSION_SOURCES,
   type SkippedLines,
   type TaskNotification,
+  userOriginOf,
 } from "./session-files.ts";
 import { TOKENIZER_REV } from "./tokenize.ts";
 import { checkQueryObject } from "./validation.ts";
@@ -68,10 +69,12 @@ export type SyncSessionsResult = {
 /**
  * Search hit. at is its zero-based entry number for readSession; timeMs is its timestamp. title is the session's title
  * as shown (shownTitle). role and error are shownRole's: a kept tool result has role result, and error when it
- * failed. origin is "task-notification" on a user entry Claude Code wrote when a subagent or background task ended
- * (taskNotificationOf), whose excerpt then shows what it reports (notificationExcerpt); "summary" on the agent
+ * failed. origin is the entry's as shown (shownOriginSql): on a user entry no person typed, "task-notification" for a
+ * notice that a subagent or background task ended (a Claude Code task notification, whose excerpt then shows what it
+ * reports, notificationExcerpt; a Codex subagent notification; a dsh child's settled notice), "agent-message" for a
+ * message another agent sent and "interrupt" for an interrupt marker, which role user leaves out; "summary" on the agent
  * program's own summary (an assistant entry); the stored origin of another entry a newer agent-whisker kept; absent
- * otherwise. child, only beside a task notification's origin, is the id of the subagent session that notification reports, when the store resolves it
+ * otherwise. Previews show such entries without their envelope (shownUserText). child, only beside a task notification's origin, is the id of the subagent session that notification reports, when the store resolves it
  * (noticeFields); readSession takes it as it stands. harness is the session's stored source id: one of HARNESSES, or
  * the id of a source a newer agent-whisker has, whose sessions this code answers from the retained copy as they are.
  * firstMs, lastMs and entries are the session's, as a listing gives them. matched is present only on an entry that
@@ -197,7 +200,7 @@ export type SessionSearchQuery = {
   cwd?: string;
   since?: string;
   until?: string;
-  role?: "dialogue" | SessionHit["role"];
+  role?: "dialogue" | "user" | "assistant" | "tool";
   subagents?: boolean;
   group?: "session";
   projectCwd?: string;
@@ -339,13 +342,13 @@ export type SessionCount = {
  * tool call whole from its source line, clipped as dialogue is but never below the retained 2 KB.
  * The budget goes to at first, then to its neighbours nearest first, so the entry at is always in the answer; the
  * entries left out are named by leftOut, from and next (SessionReadResult). An at that names an entry hidden from
- * reads (a local command) is not refused: its text stays out, the window holds the nearest shown entries, and
+ * reads (a harness marker: a local command, Codex's internal context) is not refused: its text stays out, the window holds the nearest shown entries, and
  * hiddenAt names it. An at or from at or past the entry count reads the last entry of role instead (movedTo).
  * from takes a returned next and resumes exactly there, with no entries before it.
  * role filters entries as in search (omitted: every entry): before and after then count only entries of that role,
  * the entry at is shown whatever its role, from starts at the first such entry at or after it, next names the next
  * one, and tool results follow only tool calls that are shown.
- * tail (at least 1) reads the last tail shown entries (of role, when given; hidden local command entries never count),
+ * tail (at least 1) reads the last tail shown entries (of role, when given; hidden harness markers never count),
  * after the refresh, so a caller sees how a session ended without knowing its length. When the budget cannot hold
  * them all it keeps the last ones and leaves out the earliest: from is then the first entry kept, truncated is true
  * and next is null.
@@ -609,9 +612,55 @@ export function checkRole(role: unknown): SessionSearchQuery["role"] {
   return role;
 }
 
-/** The entry roles a role filter keeps: user and assistant for dialogue, none for no filter (every role). Pure. */
-export function rolesOf(role: SessionSearchQuery["role"]): string[] {
-  return role === "dialogue" ? ["user", "assistant"] : role === undefined ? [] : [role];
+/**
+ * SQL that is true for an entry e the role filter keeps, as every session statement filters: every entry without a
+ * filter; user and assistant entries for dialogue, notices and summaries included; for user, the user entries a person
+ * typed, whose shown origin (originSql, shownOriginSql's) is NULL, so no notice, agent message or interrupt marker;
+ * assistant and tool entries by their role. role is checked (checkRole), so it is written as a literal.
+ */
+export function rolePredicate(role: SessionSearchQuery["role"], originSql: string): string {
+  if (role === undefined) return "1";
+  if (role === "dialogue") return "e.role IN ('user', 'assistant')";
+  if (role === "user") return `(e.role = 'user' AND (${originSql}) IS NULL)`;
+  return `e.role = '${role === "assistant" ? "assistant" : "tool"}'`;
+}
+
+/** The SQL function shownOriginSql calls: userOriginOf of a harness id and a text. */
+const USER_ORIGIN_FUNCTION = "agent_whisker_user_origin";
+
+/** The connections USER_ORIGIN_FUNCTION is defined on. */
+const withOriginFunction = new WeakSet<DatabaseSync>();
+
+/**
+ * The SQL for the origin of an entry e of schema's entries joined to its session s, as shown: the stored origin
+ * (originColumn, NULL in a version-1 file) when there is one, else for a user entry the origin its source's row tells
+ * from the text (userOriginOf, defined on db as a deterministic SQL function the first time, so SQL and JavaScript
+ * tell entries apart alike), asked only of a text that starts, after the HIDDEN_LEAD characters, with one of the row's
+ * userOrigins starts; NULL for what a person typed. Read when shown, so retained copies of every revision, gone sources
+ * and version-1 files are told apart alike.
+ */
+export function shownOriginSql(db: DatabaseSync, schema: "main" | "kept"): string {
+  if (!withOriginFunction.has(db)) {
+    db.function(USER_ORIGIN_FUNCTION, { deterministic: true }, (harness, text) =>
+      typeof harness === "string" && typeof text === "string" ? userOriginOf(harness, text) : null,
+    );
+    withOriginFunction.add(db);
+  }
+  const stored = originColumn(db, schema);
+  const lead = `ltrim(e.text, char(${HIDDEN_LEAD.map((c) => c.charCodeAt(0)).join(",")}))`;
+  const cases = SESSION_SOURCES.flatMap((source) =>
+    source.userOrigins === null
+      ? []
+      : [
+          `WHEN s.harness = '${source.id}' AND (${source.userOrigins.starts.map((start) => `${lead} GLOB ${globOf(start)}`).join(" OR ")}) THEN ${USER_ORIGIN_FUNCTION}(s.harness, e.text)`,
+        ],
+  );
+  return `CASE WHEN ${stored} IS NOT NULL OR e.role <> 'user' THEN ${stored} ${cases.join(" ")} ELSE NULL END`;
+}
+
+/** A GLOB pattern, quoted, matching texts that start with prefix literally and case-sensitively. Pure. */
+function globOf(prefix: string): string {
+  return `'${prefix.replace(/[*?[]/gu, "[$&]").replace(/'/gu, "''")}*'`;
 }
 
 /**
@@ -631,14 +680,14 @@ export function usableSyncedMs(db: DatabaseSync | null): number | null {
 /**
  * SQL that is false for a user entry its row hides (hiddenUserPrefixes: its text starts with one of them after leading
  * HIDDEN_LEAD characters, as hidesUserText tests it) and true for every other entry; retained ordinals are unchanged.
- * `harness` and `role` are the SQL for the entry's harness id and role. Prefixes are quoted and their GLOB wildcards
+ * `harness`, `role` and `text` are the SQL for the entry's harness id, role and text. Prefixes are quoted and their GLOB wildcards
  * escaped, so they match literally and case-sensitively.
  */
-function shownEntry(harness: string, role: string): string {
+function shownEntry(harness: string, role: string, text: string): string {
   const cases = SESSION_SOURCES.filter((source) => source.hiddenUserPrefixes.length > 0).map((source) => {
     const starts = source.hiddenUserPrefixes.map(
       (prefix) =>
-        `ltrim(text, char(${HIDDEN_LEAD.map((lead) => lead.charCodeAt(0)).join(",")})) GLOB '${prefix.replace(/[*?[]/gu, "[$&]").replace(/'/gu, "''")}*'`,
+        `ltrim(${text}, char(${HIDDEN_LEAD.map((lead) => lead.charCodeAt(0)).join(",")})) GLOB ${globOf(prefix)}`,
     );
     return `WHEN ${harness} = '${source.id}' AND ${role} = 'user' THEN NOT (${starts.join(" OR ")})`;
   });
@@ -646,7 +695,7 @@ function shownEntry(harness: string, role: string): string {
 }
 
 /** shownEntry for statements over entries e joined to their session s. */
-export const SHOWN_ENTRY = shownEntry("s.harness", "e.role");
+export const SHOWN_ENTRY = shownEntry("s.harness", "e.role", "e.text");
 
 /** Entries e joined to their session s, the FROM clause of every read statement that filters on shownEntry. */
 export const READ_FROM = "FROM entries e JOIN sessions s ON s.session_key = e.session_key";

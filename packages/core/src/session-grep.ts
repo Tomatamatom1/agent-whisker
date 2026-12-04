@@ -78,11 +78,16 @@ export type SessionGrepQuery = {
 };
 
 /** One matching entry: an entry of a session whose text holds at least one match. */
-type SessionGrepMatch = {
+export type SessionGrepMatch = {
   /** The entry's number in its session, what readSession takes as at. */
   at: number;
   /** The entry's role as a session hit shows it: user, assistant, tool, or result for a kept tool result. */
   role: "user" | "assistant" | "tool" | "result";
+  /**
+   * The entry's origin as a session hit shows it, present only when it has one: on a user entry no person typed
+   * task-notification, agent-message or interrupt; summary on a program's own summary.
+   */
+  origin?: string;
   /** The entry's time, in milliseconds since the epoch. */
   timeMs: number;
   /**
@@ -218,7 +223,13 @@ export function storeGrepSessions(ctx: CallContext, query: SessionGrepQuery): Se
       if (found === null) continue;
       matching++;
       if (matches.length < take)
-        matches.push({ at: entry.at, role: entry.role, timeMs: entry.timeMs, text: showMatch(entry.text, found).text });
+        matches.push({
+          at: entry.at,
+          role: entry.role,
+          ...(entry.origin === undefined ? {} : { origin: entry.origin }),
+          timeMs: entry.timeMs,
+          text: showMatch(entry.text, found).text,
+        });
     }
     if (read > 0) {
       result.searched += read;

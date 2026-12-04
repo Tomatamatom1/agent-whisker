@@ -157,7 +157,8 @@ export type RecordVerdict =
  * both to tie them, absent where it gives none; error is true on a result the source marks as failed (Codex: by its
  * exit code or script status, session-files.ts's codexFailed). Neither is retained: retention keeps only what
  * keptEntry derives from them, and a read with results uses them. since is the row revision that began making this
- * kind of item, when later than 1 (ParsedEntry.since).
+ * kind of item, when later than 1 (ParsedEntry.since). origin, on a user item only, says what wrote it when no person
+ * did (session-files.ts's EntryOrigin): a notice that a subagent ended, another agent's message, or an interrupt marker.
  */
 export type LineItem = {
   kind: "user" | "assistant" | "tool" | "result" | "summary";
@@ -166,6 +167,7 @@ export type LineItem = {
   name?: string;
   error?: true;
   since?: number;
+  origin?: "task-notification" | "agent-message" | "interrupt";
 };
 
 /**

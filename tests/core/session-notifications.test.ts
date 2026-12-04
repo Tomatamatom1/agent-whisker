@@ -233,7 +233,12 @@ test("a query for a word of the template still finds the notification", (t) => {
     assert.equal(hit.origin, "task-notification");
   }
   assert.equal(hitAt(store, ["completed"], 4).origin, "task-notification", "the background command is found too");
-  assert.equal(hitAt(store, ["fires", "note"], 2, { role: "user" }).origin, "task-notification");
+  assert.equal(hitAt(store, ["fires", "note"], 2, { role: "dialogue" }).origin, "task-notification");
+  // No person typed it: role user leaves it out.
+  assert.deepEqual(
+    hitsOf(store, ["fires", "note"], { session: NATIVE, role: "user" }).map((hit) => hit.at),
+    [],
+  );
 });
 
 // Only an entry that is the envelope is one: a user entry quoting a block after its own words or inside a code fence,
@@ -489,7 +494,9 @@ test("the hits and their order are unchanged", (t) => {
   assert.deepEqual(order(["completed"]), ["main 4", "main 9", "main 7", "other 1"]);
   assert.deepEqual(order(["tide", "lighthouse"]), ["main 2", "main 0", "main 3"]);
   assert.deepEqual(order(["osprey", "buoy"]), ["main 5", "main 8", "main 7"]);
-  assert.deepEqual(order(["harbour"], { role: "user" }), ["other 0", "main 0", "other 1", "main 4", "main 2"]);
+  assert.deepEqual(order(["harbour"], { role: "dialogue" }), ["other 0", "main 0", "main 1", "main 3", "other 1"]);
+  // Role user keeps what a person typed: the notifications are left out.
+  assert.deepEqual(order(["harbour"], { role: "user" }), ["other 0", "main 0"]);
   assert.deepEqual(order(["harbour", "log"], { session: NATIVE }), ["main 0", "main 1", "main 3", "main 2", "main 4"]);
 });
 
@@ -533,7 +540,7 @@ test("a notification names no child whose parent link does not resolve to the se
       [join("-tmp-quay", FAMILY, "subagents", `agent-${KEPT_AGENT}.jsonl`), `${lines.join("\n")}\n`],
     ],
   );
-  const found = store.searchSessions({ queries: ["ladders"], role: "user" });
+  const found = store.searchSessions({ queries: ["ladders"], role: "dialogue" });
   assert.equal(found.mode, "hits");
   const notices = (found.mode === "hits" ? found.hits : []).filter((hit) => hit.origin === "task-notification");
   assert.equal(notices.length, 2);

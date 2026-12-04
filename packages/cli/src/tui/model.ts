@@ -106,8 +106,20 @@ export type SessionJson = {
   excerpt?: string;
   at?: number;
   role?: string;
+  /** The start of the session's latest request, on a listing without a query, when its title does not begin with it. */
+  recent?: string;
 };
-export type SessionItemJson = { at: number; role: string; timeMs: number | null; text: string; cut?: boolean };
+/** One hit of a session group in `sessions search <query> --group session`'s answer. */
+export type SessionHitJson = { excerpt: string; role: string; origin?: string; at: number };
+/** A session item of `sessions read`'s answer; origin on an entry no person typed (a notice, a message, a marker). */
+export type SessionItemJson = {
+  at: number;
+  role: string;
+  origin?: string;
+  timeMs: number | null;
+  text: string;
+  cut?: boolean;
+};
 
 export type CheckJson = {
   id: string;

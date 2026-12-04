@@ -19,7 +19,7 @@ Run `node packages/cli/src/main.ts` from the repository if you do not have the l
 
 `search` and `sessions search` take one query per positional argument: up to 8 queries, each at most 1024 UTF-8 bytes. Quote multiple words to make one query, e.g. `agent-whisker search "audit risk"`.
 
-`sessions search` defaults to user and assistant dialogue; use `--role all` to include tools. `sessions grep` searches retained entries, including tool calls and retained results. `sessions read --results` can also read unretained results from an unchanged source file. `sessions read` keeps core's 24 KB budget (24,576 bytes, `SESSION_READ_DEFAULT_BYTES`), three times the 8 KB (8,192-byte) default of the MCP server's `session_read`, and says which command reads on.
+`sessions search` defaults to user and assistant dialogue; use `--role all` to include tools. `--role user` keeps what a person typed: notices, other agents' messages and interrupt markers that a harness wrote as user entries are shown as `user (task-notification)`, `user (agent-message)` or `user (interrupt)` and are left out of it. A listing without queries prints a session's latest request under it as `    recent: <text>` when its title does not begin with it. `sessions grep` searches retained entries, including tool calls and retained results. `sessions read --results` can also read unretained results from an unchanged source file. `sessions read` keeps core's 24 KB budget (24,576 bytes, `SESSION_READ_DEFAULT_BYTES`), three times the 8 KB (8,192-byte) default of the MCP server's `session_read`, and says which command reads on.
 
 ## Installation and diagnostics
 
@@ -151,7 +151,7 @@ p1: Attention Is All You Need
 2 lines in 2 documents (9068 searched)
 ```
 
-`sessions grep [options] <pattern>` asks the same of the retained sessions: every entry whose text matches, with the same pattern rules and the same `-F`, `-i`, `-s`, `-w`, `-e`, `-l`, `-c`, `-m` and `--limit`, read from the retained copy rather than the session index, so it finds identifiers, paths and error messages that `sessions search` splits into words. It takes the filters of `sessions search` (`--harness`, `--cwd-prefix`, `--project`, `--since`, `--until`, `--session`, `--parent`, `--role`), but searches every role and subagent sessions unless `--role` or `--no-subagents` narrows it. Each session is a block: its id, program, the local date of its last entry, directory and title, then each matching entry as `<at>: <role>: <line>`, where `<at>` is what `sessions read --at` takes.
+`sessions grep [options] <pattern>` asks the same of the retained sessions: every entry whose text matches, with the same pattern rules and the same `-F`, `-i`, `-s`, `-w`, `-e`, `-l`, `-c`, `-m` and `--limit`, read from the retained copy rather than the session index, so it finds identifiers, paths and error messages that `sessions search` splits into words. It takes the filters of `sessions search` (`--harness`, `--cwd-prefix`, `--project`, `--since`, `--until`, `--session`, `--parent`, `--role`), but searches every role and subagent sessions unless `--role` or `--no-subagents` narrows it. Each session is a block: its id, program, the local date of its last entry, directory and title, then each matching entry as `<at>: <role>: <line>`, where `<at>` is what `sessions read --at` takes and `<role>` names an entry's origin as `sessions search` does, such as `user (task-notification)`.
 
 ## Ingest
 

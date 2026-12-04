@@ -281,7 +281,8 @@ function grep(ctx: CommandContext, args: readonly string[]): number {
 /**
  * Text for grep. A block per listed session, blocks separated by an empty line: the session's line
  * (`<session id>  <program>[ (subagent)]  <local date of its last entry>  <working directory>  "<title>"`, the
- * directory with `~` for the home directory), then each matching entry listed as `<at>: <role>: <text>`. With -l
+ * directory with `~` for the home directory), then each matching entry listed as `<at>: <who>: <text>`, who being its
+ * role and core's origin as search and read show them (who). With -l
  * (files) the session lines alone, one per line; with -c (count) each followed by two spaces and its count of matching
  * entries. Then an empty line, note lines for a --project no project matched and a --harness that is off (scopeLines),
  * and the counts: `<n> entries in <m> sessions (<k> entries of <s> sessions searched)`, going on `; <r> shown` when
@@ -305,7 +306,7 @@ function grepText(result: SessionGrepResult, mode: GrepMode, limit: number, cwd:
       `"${displayField(s.title)}"`,
     ].join("  ");
     lines.push(mode === "count" ? `${head}  ${s.entries}` : head);
-    for (const match of s.matches) lines.push(`${match.at}: ${match.role}: ${displayField(match.text)}`);
+    for (const match of s.matches) lines.push(`${match.at}: ${who(match)}: ${displayField(match.text)}`);
   }
   let last = `${counted(result.entries, "entry", "entries")} in ${counted(result.matched, "session")} (${searched} searched)`;
   const advice = ": raise --limit, or narrow with --session, --harness, --cwd-prefix, --since, --until or --role";
@@ -370,7 +371,8 @@ function sessionJson<T extends { subagent: boolean }>(value: T): Omit<T, "subage
  * hits name the hits a larger --limit adds, the entries read of a session beyond the three shown (with the --session
  * that searches it), and CJK-only queries that matched scattered characters.
  * When listing, one line per session: `<session id>  <harness>  <last entry time>  <n> entries  <cwd>  <title>`, with
- * `(subagent) ` before a subagent session's title.
+ * `(subagent) ` before a subagent session's title, then `    recent: <text>` when core gave the start of the session's
+ * latest request (recent: its title does not begin with it).
  * A listing given --role has a note line saying it ignored --role. With --project where no project is registered, a
  * note line says the sessions recorded in cwd (the working directory) or below it were searched. The last line says
  * how far the index has caught up, or how to build it if it has never been built.
@@ -416,6 +418,7 @@ function searchText(result: SessionSearchResult, cwd: string): string[] {
           ...(s.parent === undefined ? [] : [`parent: ${s.parent}`]),
         ].join("  "),
       );
+      if (s.recent !== undefined) lines.push(`    recent: ${displayField(s.recent)}`);
     }
   }
   if (result.mode !== "sessions") {
@@ -471,8 +474,8 @@ function hitLines(
 }
 
 /**
- * An entry's role as text shows it, followed in parentheses by core's origin when it has one (a task notification, a
- * program's summary), else by `error` on a failed result.
+ * An entry's role as text shows it, followed in parentheses by core's origin when it has one (a notice, an agent's
+ * message, an interrupt marker, a program's summary), else by `error` on a failed result.
  */
 function who(entry: { role: string; origin?: string; error?: true }): string {
   const mark = entry.origin ?? (entry.error ? "error" : undefined);
@@ -527,7 +530,7 @@ const READ_BUDGET = `${SESSION_READ_DEFAULT_BYTES / 1024} KB`;
  * program has since reduced (core's reduced), by a line saying so. At the budget a note line says which command
  * reads the entries left out just before from
  * (for a tail, tail being the --tail count when core read by it, exactly those: that window counts every ordinal, as
- * --before does, so a hidden local command entry among them shows one entry fewer), and the last line where to
+ * --before does, so a hidden harness marker among them shows one entry fewer), and the last line where to
  * continue after the entries shown.
  */
 function readText(result: SessionReadResult, tail: number | undefined, moved: string): string[] {
@@ -542,7 +545,7 @@ function readText(result: SessionReadResult, tail: number | undefined, moved: st
   if (result.movedTo !== undefined) lines.push(`note: ${moved} is past the last entry; ${result.movedTo} was used`);
   if (result.notRefreshed) lines.push(NOT_REFRESHED_LINE);
   if (result.hiddenAt !== undefined) {
-    lines.push(`note: entry ${result.hiddenAt} is not shown (a local command); showing the nearest shown entries`);
+    lines.push(`note: entry ${result.hiddenAt} is not shown (a harness marker); showing the nearest shown entries`);
   }
   if (result.resultsUnavailable !== undefined) lines.push(`note: ${result.resultsUnavailable}`);
   else if (result.sourceGone) lines.push("note: the source file is gone; showing kept dialogue");

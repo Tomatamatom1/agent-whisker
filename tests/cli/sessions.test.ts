@@ -158,7 +158,7 @@ test("sessions read --at a hidden entry says it is not shown", async (t: TestCon
   const session = "1f0e2d3c-0000-4000-8000-000000000001";
   const text = await run(["sessions", "read", session, "--at", "4", "--before", "1", "--after", "1"]);
   assertExit(text, 0, "read --at 4");
-  assert.match(text.stdout, /^note: entry 4 is not shown \(a local command\); showing the nearest shown entries$/m);
+  assert.match(text.stdout, /^note: entry 4 is not shown \(a harness marker\); showing the nearest shown entries$/m);
   assert.doesNotMatch(text.stdout, /hiddenmode/);
   const json = jsonOf(await run(["sessions", "read", session, "--at", "4", "--json"])) as { hiddenAt?: number };
   assert.equal(json.hiddenAt, 4);

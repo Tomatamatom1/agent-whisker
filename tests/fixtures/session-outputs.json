@@ -156,7 +156,7 @@
               [40,40,12,5,"assistant",1775117220000,7,0,0,"The otter is fine.",0,null],
               [41,41,13,0,"user",1775117400000,0,0,0,"Look at the otter notes.",0,null],
               [42,42,13,1,"assistant",1775117460000,1,0,0,"The notes are short.",0,null],
-              [43,43,14,0,"user",1775203800000,337641472,228,0,"Agent lead sent a message: look at the heron notes",0,null],
+              [43,43,14,0,"user",1775203800000,337641472,228,0,"Agent lead sent a message: look at the heron notes",0,"agent-message"],
               [44,44,14,1,"assistant",1775203801000,337641473,439,0,"The notes are short.",0,null],
               [45,45,15,0,"user",1775203202000,689963008,198,0,"The fork's own heron question",0,null],
               [46,46,16,0,"user",1775203201000,274726913,206,0,"Edgeword question about the dsh heron",0,null],
@@ -180,9 +180,9 @@
               ["codex-5da1d12a00ff12df","<root>/agents/codex/sessions/rollout-turn-child.jsonl","rollout-turn-child.jsonl","codex",357,1777507200000000,357,0,0,0,"s3",1777593600000,null,null,null],
               ["codex-94f515cf378c191d","<root>/agents/codex/sessions/rollout-edge.jsonl","rollout-edge.jsonl","codex",33555168,1777507200000000,33554997,1,0,1,"s3",1777593600000,null,null,null],
               ["codex-97796b22f6488925","<root>/agents/codex/sessions/rollout-child-two.jsonl","rollout-child-two.jsonl","codex",274,1777507200000000,274,0,0,0,"s3",1777593600000,null,null,null],
-              ["dsh-4c4fc9a48a64ceaa","<root>/agents/dsh/sessions/--synthetic-edge--/made-up-dsh-child/session.v4.jsonl.zstd","--synthetic-edge--/made-up-dsh-child/session.v4.jsonl.zstd","dsh",495,1777507200000000,1038090240,0,0,0,"s2",1777593600000,null,null,null],
-              ["dsh-561de1e0a780ba7e","<root>/agents/dsh/sessions/--synthetic-edge--/made-up-dsh-fork/session.v4.jsonl.zstd","--synthetic-edge--/made-up-dsh-fork/session.v4.jsonl.zstd","dsh",492,1777507200000000,1031798784,0,0,0,"s2",1777593600000,null,null,null],
-              ["dsh-bae569882d9c7805","<root>/agents/dsh/sessions/--synthetic-edge--/made-up-dsh-main/session.v4.jsonl.zstd","--synthetic-edge--/made-up-dsh-main/session.v4.jsonl.zstd","dsh",876,1777507200000000,1818230784,1,1,0,"s2",1777593600000,null,null,null],
+              ["dsh-4c4fc9a48a64ceaa","<root>/agents/dsh/sessions/--synthetic-edge--/made-up-dsh-child/session.v4.jsonl.zstd","--synthetic-edge--/made-up-dsh-child/session.v4.jsonl.zstd","dsh",495,1777507200000000,1038090240,0,0,0,"s3",1777593600000,null,null,null],
+              ["dsh-561de1e0a780ba7e","<root>/agents/dsh/sessions/--synthetic-edge--/made-up-dsh-fork/session.v4.jsonl.zstd","--synthetic-edge--/made-up-dsh-fork/session.v4.jsonl.zstd","dsh",492,1777507200000000,1031798784,0,0,0,"s3",1777593600000,null,null,null],
+              ["dsh-bae569882d9c7805","<root>/agents/dsh/sessions/--synthetic-edge--/made-up-dsh-main/session.v4.jsonl.zstd","--synthetic-edge--/made-up-dsh-main/session.v4.jsonl.zstd","dsh",876,1777507200000000,1818230784,1,1,0,"s3",1777593600000,null,null,null],
               ["pi-5ae1018ad76a6581","<root>/agents/pi/agent/sessions/--Users-me-garden-compost--/2026-04-02T12-00-00-000Z_3c0e2d3c-0000-4000-8000-000000000003.jsonl","--Users-me-garden-compost--/2026-04-02T12-00-00-000Z_3c0e2d3c-0000-4000-8000-000000000003.jsonl","pi",2898,1777507200000000,2898,0,0,0,"s3",1777593600000,null,null,null],
               ["pi-da69d31db85c2bcf","<root>/agents/pi/agent/sessions/--synthetic-edge--/2026-04-01T09-20-00-000Z_pe000000.jsonl","--synthetic-edge--/2026-04-01T09-20-00-000Z_pe000000.jsonl","pi",33555013,1777507200000000,33554928,1,1,1,"s3",1777593600000,null,null,null]
             ]
@@ -2003,6 +2003,7 @@
             {
               "at": 0,
               "role": "user",
+              "origin": "agent-message",
               "timeMs": 1775203800000,
               "text": "Agent lead sent a message: look at the heron notes",
               "cut": false
@@ -2842,9 +2843,9 @@
             ["codex-5da1d12a00ff12df","<root>/agents/codex/sessions/rollout-turn-child.jsonl","rollout-turn-child.jsonl","codex",357,1777507200000000,357,0,0,0,"s3",1777593600000,null,null,null],
             ["codex-94f515cf378c191d","<root>/agents/codex/sessions/rollout-edge.jsonl","rollout-edge.jsonl","codex",33555168,1777507200000000,33554997,1,0,1,"s3",1777593600000,null,null,null],
             ["codex-97796b22f6488925","<root>/agents/codex/sessions/rollout-child-two.jsonl","rollout-child-two.jsonl","codex",274,1777507200000000,274,0,0,0,"s3",1777593600000,1777593600000,null,null],
-            ["dsh-4c4fc9a48a64ceaa","<root>/agents/dsh/sessions/--synthetic-edge--/made-up-dsh-child/session.v4.jsonl.zstd","--synthetic-edge--/made-up-dsh-child/session.v4.jsonl.zstd","dsh",495,1777507200000000,1038090240,0,0,0,"s2",1777593600000,null,null,null],
-            ["dsh-561de1e0a780ba7e","<root>/agents/dsh/sessions/--synthetic-edge--/made-up-dsh-fork/session.v4.jsonl.zstd","--synthetic-edge--/made-up-dsh-fork/session.v4.jsonl.zstd","dsh",492,1777507200000000,1031798784,0,0,0,"s2",1777593600000,null,null,null],
-            ["dsh-bae569882d9c7805","<root>/agents/dsh/sessions/--synthetic-edge--/made-up-dsh-main/session.v4.jsonl.zstd","--synthetic-edge--/made-up-dsh-main/session.v4.jsonl.zstd","dsh",876,1777507200000000,1818230784,1,1,0,"s2",1777593600000,null,null,null],
+            ["dsh-4c4fc9a48a64ceaa","<root>/agents/dsh/sessions/--synthetic-edge--/made-up-dsh-child/session.v4.jsonl.zstd","--synthetic-edge--/made-up-dsh-child/session.v4.jsonl.zstd","dsh",495,1777507200000000,1038090240,0,0,0,"s3",1777593600000,null,null,null],
+            ["dsh-561de1e0a780ba7e","<root>/agents/dsh/sessions/--synthetic-edge--/made-up-dsh-fork/session.v4.jsonl.zstd","--synthetic-edge--/made-up-dsh-fork/session.v4.jsonl.zstd","dsh",492,1777507200000000,1031798784,0,0,0,"s3",1777593600000,null,null,null],
+            ["dsh-bae569882d9c7805","<root>/agents/dsh/sessions/--synthetic-edge--/made-up-dsh-main/session.v4.jsonl.zstd","--synthetic-edge--/made-up-dsh-main/session.v4.jsonl.zstd","dsh",876,1777507200000000,1818230784,1,1,0,"s3",1777593600000,null,null,null],
             ["pi-5ae1018ad76a6581","<root>/agents/pi/agent/sessions/--Users-me-garden-compost--/2026-04-02T12-00-00-000Z_3c0e2d3c-0000-4000-8000-000000000003.jsonl","--Users-me-garden-compost--/2026-04-02T12-00-00-000Z_3c0e2d3c-0000-4000-8000-000000000003.jsonl","pi",2898,1777507200000000,2898,0,0,0,"s3",1777593600000,null,null,null],
             ["pi-da69d31db85c2bcf","<root>/agents/pi/agent/sessions/--synthetic-edge--/2026-04-01T09-20-00-000Z_pe000000.jsonl","--synthetic-edge--/2026-04-01T09-20-00-000Z_pe000000.jsonl","pi",33555013,1777507200000000,33554928,1,1,1,"s3",1777593600000,null,null,null]
           ]

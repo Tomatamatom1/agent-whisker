@@ -19,7 +19,7 @@
 
 `search` 和 `sessions search` 把每个位置参数当作一条查询，最多 8 条，每条最多 1024 个 UTF-8 字节。用引号把多个词作为一条查询，例如 `agent-whisker search "audit risk"`。
 
-`sessions search` 默认只搜用户和助手的对话；用 `--role all` 可包含工具。`sessions grep` 搜索保留的条目（包括工具调用和保留的结果）。`sessions read --results` 还可以从未改变的源文件读出未保留的结果。`sessions read` 沿用 core 的 24 KB 预算（24,576 字节，`SESSION_READ_DEFAULT_BYTES`），是 MCP 服务 `session_read` 默认 8 KB（8,192 字节）的三倍，读到预算时会说明用哪条命令接着读。
+`sessions search` 默认只搜用户和助手的对话；用 `--role all` 可包含工具。`--role user` 只保留人输入的内容：harness 以用户条目写下的通知、其他代理的消息和中断标记显示为 `user (task-notification)`、`user (agent-message)` 或 `user (interrupt)`，不在其中。不带查询的列表在会话下面打印它最新的请求，写作 `    recent: <text>`，标题已经以它开头时不打印。`sessions grep` 搜索保留的条目（包括工具调用和保留的结果）。`sessions read --results` 还可以从未改变的源文件读出未保留的结果。`sessions read` 沿用 core 的 24 KB 预算（24,576 字节，`SESSION_READ_DEFAULT_BYTES`），是 MCP 服务 `session_read` 默认 8 KB（8,192 字节）的三倍，读到预算时会说明用哪条命令接着读。
 
 ## 安装与诊断
 
@@ -151,7 +151,7 @@ p1: Attention Is All You Need
 2 lines in 2 documents (9068 searched)
 ```
 
-`sessions grep [options] <pattern>` 对保留的会话做同样的事：找出文本匹配的每一个条目，模式规则相同，`-F`、`-i`、`-s`、`-w`、`-e`、`-l`、`-c`、`-m` 和 `--limit` 也相同；它读取保留的副本，而不是会话索引，所以能找到被 `sessions search` 拆成词的标识符、路径和报错信息。它接受 `sessions search` 的过滤选项（`--harness`、`--cwd-prefix`、`--project`、`--since`、`--until`、`--session`、`--parent`、`--role`），但默认搜索所有角色的条目和子代理会话，用 `--role` 或 `--no-subagents` 才缩小范围。每个会话一个块：它的 id、程序、最后一个条目的本地日期、目录和标题，然后每个匹配的条目写作 `<at>: <role>: <line>`，其中 `<at>` 就是 `sessions read --at` 接受的那个数。
+`sessions grep [options] <pattern>` 对保留的会话做同样的事：找出文本匹配的每一个条目，模式规则相同，`-F`、`-i`、`-s`、`-w`、`-e`、`-l`、`-c`、`-m` 和 `--limit` 也相同；它读取保留的副本，而不是会话索引，所以能找到被 `sessions search` 拆成词的标识符、路径和报错信息。它接受 `sessions search` 的过滤选项（`--harness`、`--cwd-prefix`、`--project`、`--since`、`--until`、`--session`、`--parent`、`--role`），但默认搜索所有角色的条目和子代理会话，用 `--role` 或 `--no-subagents` 才缩小范围。每个会话一个块：它的 id、程序、最后一个条目的本地日期、目录和标题，然后每个匹配的条目写作 `<at>: <role>: <line>`，其中 `<at>` 就是 `sessions read --at` 接受的那个数，`<role>` 像 `sessions search` 一样注明条目的来源，例如 `user (task-notification)`。
 
 ## 导入
 

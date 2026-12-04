@@ -45,7 +45,7 @@ export type {
 export { finishLibrarySearch, probeRerank, RERANK_ENV, startLibrarySearch } from "./rerank.ts";
 export type { HitContext, SearchQuery, SearchResult } from "./search.ts";
 export { SEARCH_MAX_LIMIT, SEARCH_MAX_QUERIES } from "./search.ts";
-export type { Harness, SessionRoots } from "./session-files.ts";
+export type { EntryOrigin, Harness, SessionRoots } from "./session-files.ts";
 export {
   AGENTS_ENV,
   type AgentsSetting,
@@ -59,6 +59,7 @@ export {
   unreadSessions,
 } from "./session-files.ts";
 export type {
+  SessionGrepMatch,
   SessionGrepQuery,
   SessionGrepResult,
 } from "./session-grep.ts";

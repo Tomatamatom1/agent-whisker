@@ -15,6 +15,7 @@ import {
   type Model,
   PAGES,
   type PageId,
+  type SessionHitJson,
   type SessionItemJson,
   type SessionJson,
   type ShowJson,
@@ -65,6 +66,24 @@ const SGR_CODES = /\x1b\[[0-9;?]*[ -/]*[@-~]/gu;
 /** A taskstate argv: one of TASKSTATE_VERBS and its arguments. The only way this interface builds one. */
 export function taskstateArgv(verb: (typeof TASKSTATE_VERBS)[number], ...args: string[]): string[] {
   return [verb, ...args];
+}
+
+/**
+ * The sessions of a `sessions search --group session` answer: a listing's sessions (without a query), or with a query
+ * each group, its first hit's excerpt and place as its matching text, then the sessions found by their title (titled).
+ */
+function sessionList(json: unknown): SessionJson[] {
+  const answer = json as {
+    sessions?: SessionJson[];
+    groups?: (SessionJson & { hits?: SessionHitJson[] })[];
+    titled?: SessionJson[];
+  };
+  if (answer.groups === undefined) return answer.sessions ?? [];
+  const groups = answer.groups.map(({ hits, ...session }): SessionJson => {
+    const hit = hits?.[0];
+    return hit === undefined ? session : { ...session, excerpt: hit.excerpt, at: hit.at, role: hit.role };
+  });
+  return [...groups, ...(answer.titled ?? [])];
 }
 
 export type AppOptions = {
@@ -363,7 +382,7 @@ export class App {
       return;
     }
     page.error = null;
-    page.list = (answer.json as { sessions?: SessionJson[] }).sessions ?? [];
+    page.list = sessionList(answer.json);
     page.sel = Math.max(0, Math.min(page.sel, page.list.length - 1));
     await this.resolveLinks();
   }

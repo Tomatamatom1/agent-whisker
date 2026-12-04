@@ -97,6 +97,17 @@ export type SessionSource = {
    */
   readonly hiddenUserPrefixes: readonly string[];
   /**
+   * How a user entry the program, not a person, wrote into the user channel is told by its text when the parse does not
+   * give its origin (userOriginOf): of gives the origin of a text, null for a person's words; starts lists how every
+   * text that of gives an origin begins (after HIDDEN_LEAD characters, case-sensitive), which SQL tests before calling
+   * of (shownOriginSql in sessions.ts). null: the row's parse gives every such origin itself, or the program writes
+   * none. Read when an entry is shown, never stored, so retained copies of every revision are told apart alike.
+   */
+  readonly userOrigins: {
+    readonly starts: readonly string[];
+    readonly of: (text: string) => EntryOrigin | null;
+  } | null;
+  /**
    * Which tool results become entries (keptEntry): every one the reader marks as failed (a result item's error), and
    * those of calls to the tools named in webLookups, the source's own web fetches and searches. since is the row
    * revision that began keeping them, the since of every such entry.
@@ -145,6 +156,10 @@ export const SESSION_SOURCES = [
       "<local-command-stderr>",
       "<local-command-caveat>",
     ],
+    userOrigins: {
+      starts: ["<task-notification>", "Another Claude session sent a message:", "[Request interrupted by user"],
+      of: claudeOrigin,
+    },
     keptResults: { since: 2, webLookups: ["WebFetch", "WebSearch"] },
   },
   {
@@ -156,7 +171,9 @@ export const SESSION_SOURCES = [
     mainDepth: null,
     backfill: "source",
     childAlias: { nativeId: true, agentId: [] },
-    hiddenUserPrefixes: [],
+    // The context Codex adds as a user message when its daemon recovers a thread, which no person typed.
+    hiddenUserPrefixes: ["<codex_internal_context"],
+    userOrigins: { starts: ["<subagent_notification>", "<turn_aborted>"], of: codexOrigin },
     // Codex's web search (web_search_call) keeps no output in the rollout file: it is a tool entry of its own.
     keptResults: { since: 2, webLookups: [] },
   },
@@ -176,6 +193,7 @@ export const SESSION_SOURCES = [
     backfill: "none",
     childAlias: { nativeId: false, agentId: [] },
     hiddenUserPrefixes: [],
+    userOrigins: null,
     // pi's built-in tools (read, bash, edit, write, grep, find, ls) look nothing up on the web.
     keptResults: { since: 2, webLookups: [] },
   },
@@ -192,13 +210,15 @@ export const SESSION_SOURCES = [
     backfill: "none",
     childAlias: { nativeId: true, agentId: [] },
     hiddenUserPrefixes: [],
+    userOrigins: null,
     // Its web lookups: search_web, as step type 33 and in the general tool step (132). Kept results came with rev 1.
     keptResults: { since: 1, webLookups: ["search_web"] },
   },
   {
     id: "dsh",
     name: "DeepSeek Harness",
-    rev: 2,
+    // rev 3 writes the origin of an agent's message, a teammate's and a child's settled notice (dshLine).
+    rev: 3,
     root: { variable: "DSH_HOME", reading: dshReading, home: [".dsh"], leaf: "sessions" },
     reader: { kind: "framed", files: DSH_FILES, line: dshLine, links: dshLinks },
     mainDepth: null,
@@ -207,6 +227,8 @@ export const SESSION_SOURCES = [
     childAlias: { nativeId: true, agentId: [] },
     // Injected context is told apart by its source kind (dshLine), so no text prefix is needed.
     hiddenUserPrefixes: [],
+    // The parse gives the origin of every user entry no person typed by its source kind (dshLine).
+    userOrigins: null,
     // dsh's web tools; failures carry isError. Kept results came with rev 1.
     keptResults: { since: 1, webLookups: ["web_search", "web_fetch"] },
   },
@@ -307,6 +329,55 @@ function leadEnd(text: string): number {
   let start = 0;
   while (start < text.length && HIDDEN_LEAD.includes(text.charAt(start))) start++;
   return start;
+}
+
+/** text without the HIDDEN_LEAD characters at its start and its end. Pure. */
+function leadTrimmed(text: string): string {
+  let end = text.length;
+  while (end > 0 && HIDDEN_LEAD.includes(text.charAt(end - 1))) end--;
+  return text.slice(Math.min(leadEnd(text), end), end);
+}
+
+/**
+ * The origin of a user entry of harness with this text that no person typed, as its row tells it from the text
+ * (SessionSource.userOrigins), or null: a person's words, a row that tells none, or an id no row has. The JavaScript
+ * form of shownOriginSql in sessions.ts, which calls it on the texts it tests. Pure.
+ */
+export function userOriginOf(harness: string, text: string): EntryOrigin | null {
+  const rules = BY_ID.get(harness)?.userOrigins ?? null;
+  if (rules === null) return null;
+  const start = leadEnd(text);
+  return rules.starts.some((prefix) => text.startsWith(prefix, start)) ? rules.of(text) : null;
+}
+
+/** The markers Claude Code writes as a user entry when the person stops a request, each the whole entry. */
+const CLAUDE_INTERRUPTS: ReadonlySet<string> = new Set([
+  "[Request interrupted by user]",
+  "[Request interrupted by user for tool use]",
+]);
+
+/**
+ * A Claude Code user entry's origin from its text: task-notification for a task notification (taskNotificationOf),
+ * agent-message for a message another session sent (`Another Claude session sent a message:`, then the agent-message
+ * tag on the next line), interrupt for an interrupt marker that is the whole entry (CLAUDE_INTERRUPTS, HIDDEN_LEAD
+ * characters around it aside), so words quoting one stay the person's; else null. Pure.
+ */
+function claudeOrigin(text: string): EntryOrigin | null {
+  if (taskNotificationOf("claude", "user", text) !== null) return "task-notification";
+  if (/^Another Claude session sent a message:\r?\n<agent-message[\s>]/u.test(text.slice(leadEnd(text))))
+    return "agent-message";
+  return CLAUDE_INTERRUPTS.has(leadTrimmed(text)) ? "interrupt" : null;
+}
+
+/**
+ * A Codex user entry's origin from its text: task-notification for a subagent notification (the subagent_notification
+ * tag followed by a line break or its JSON object), interrupt for a turn_aborted marker (the tag alone, or followed by
+ * a line break); else null. Pure.
+ */
+function codexOrigin(text: string): EntryOrigin | null {
+  const head = text.slice(leadEnd(text));
+  if (/^<subagent_notification>(?:\r?\n|\{)/u.test(head)) return "task-notification";
+  return /^<turn_aborted>(?:\r?\n|$)/u.test(head) || leadTrimmed(text) === "<turn_aborted>" ? "interrupt" : null;
 }
 
 /** What a Claude Code task notification reports (taskNotificationOf); each part is null when it has none. */
@@ -1391,6 +1462,16 @@ const DSH_SAID: ReadonlySet<string> = new Set([
   "subagent-settled",
 ]);
 
+/**
+ * The origin of a user entry of a DSH_SAID kind that no person typed: an agent's or a teammate's message, and a child's
+ * settled notice, which reports what it did as a Claude Code task notification does.
+ */
+const DSH_ORIGINS: ReadonlyMap<string, NonNullable<LineItem["origin"]>> = new Map([
+  ["agent-message", "agent-message"],
+  ["team-message", "agent-message"],
+  ["subagent-settled", "task-notification"],
+]);
+
 /** dsh content blocks: text, and tool-call with id, name and its arguments as the model wrote them. */
 const DSH_BLOCKS: BlockKinds = {
   text: "text",
@@ -1437,7 +1518,9 @@ function dshLine(value: Record<string, unknown>): LineVerdict {
     if (typeof kind !== "string") return BAD;
     if (!DSH_SAID.has(kind)) return ok(value, [], facts);
     const items = blocksOf(data.content, "user", DSH_BLOCKS);
-    return items === null ? BAD : ok(value, items, facts);
+    if (items === null) return BAD;
+    const origin = DSH_ORIGINS.get(kind);
+    return ok(value, origin === undefined ? items : items.map((item) => ({ ...item, origin })), facts);
   }
   if (type === "assistant/message") {
     const items = isRecord(data.message) ? blocksOf(data.message.content, "assistant", DSH_BLOCKS) : null;
@@ -1656,9 +1739,12 @@ function safeJson(value: unknown): string {
 /**
  * What an entry is when it is not what the conversation said (entries.origin; null for that): summary, the agent
  * program's own condensation of the conversation before it (role assistant); result and result-error, a kept excerpt
- * of a web lookup's or a failed tool result (role tool).
+ * of a web lookup's or a failed tool result (role tool); and on a user entry no person typed: task-notification, a
+ * program's notice that a subagent or background task ended; agent-message, a message another agent sent; interrupt,
+ * the program's marker that the person stopped a request. dsh's parse stores the user origins (dshLine); Claude Code's
+ * and Codex's are read from the text when shown (userOriginOf), never stored.
  */
-export type EntryOrigin = "summary" | "result" | "result-error";
+export type EntryOrigin = "summary" | "result" | "result-error" | "task-notification" | "agent-message" | "interrupt";
 
 /**
  * Retained entry with role, origin, timestamp in milliseconds, source line range, its position among the entries of
@@ -2251,7 +2337,7 @@ function keptEntry(
   const text = clipBytes(whole, limit);
   return {
     role: item.kind === "summary" ? "assistant" : item.kind,
-    origin: item.kind === "summary" ? "summary" : null,
+    origin: item.kind === "summary" ? "summary" : item.kind === "user" ? (item.origin ?? null) : null,
     text,
     cut: text.length < whole.length,
     since: item.since ?? 1,
@@ -2260,20 +2346,24 @@ function keptEntry(
 
 /**
  * The title of a session of harness under the full parse rules: the user's title the source gives (titles.user),
- * else the one the agent program generated (titles.generated), else the first user entry that does not start with
- * `<`, else the first user entry; an entry the source hides (hidesUserText) is never taken, so a session with no
- * other user entry and no title of the source has the empty title. To resume, supply retained and new entries
- * together, with the titles carried on from the checkpoint. Pure.
+ * else the one the agent program generated (titles.generated), else the first user entry a person typed (no origin,
+ * stored or read from its text by userOriginOf) that does not start with `<`, else the first such entry, else the first
+ * user entry of another origin that does not start with `<`, else the first of them, so that a subagent whose only
+ * user entries are another agent's messages is titled by the first; an entry the source hides (hidesUserText) is never
+ * taken, so a session with no other user entry and no title of the source has the empty title. To resume, supply
+ * retained and new entries together, with the titles carried on from the checkpoint. Pure.
  */
 export function titleOf(
   harness: Harness,
-  entries: readonly Pick<ParsedEntry, "role" | "text">[],
+  entries: readonly (Pick<ParsedEntry, "role" | "text"> & { origin?: EntryOrigin | null })[],
   titles: SourceTitles = {},
 ): string {
   const given = titles.user ?? titles.generated;
   if (given !== undefined) return given;
   const said = entries.filter((entry) => entry.role === "user" && !hidesUserText(harness, entry.text));
-  const chosen = said.find((entry) => !entry.text.trimStart().startsWith("<")) ?? said[0];
+  const typed = said.filter((entry) => (entry.origin ?? userOriginOf(harness, entry.text)) === null);
+  const plain = (list: typeof said) => list.find((entry) => !entry.text.trimStart().startsWith("<")) ?? list[0];
+  const chosen = plain(typed) ?? plain(said);
   return chosen === undefined ? "" : clipBytes(chosen.text.replace(/\s+/g, " ").trim(), TITLE_BYTES);
 }
 
@@ -2305,6 +2395,84 @@ export function shownTitle(title: string): string {
     shown = shown.slice(0, open);
   shown = shown.replace(/\s+/gu, " ").trim();
   return cut && shown !== "" ? `${shown}…` : shown;
+}
+
+/** A paste of at least this many UTF-8 bytes is marked with its size in a preview (shownUserText). */
+const LARGE_PASTE_BYTES = 1024;
+
+/**
+ * One pasted block: the PASTED_TAG opening tag, its text, and its closing tag, which may carry attributes, or the end
+ * of the text when the retention cut removed it.
+ */
+const PASTED_BLOCK = /<pasted_content(?:\s[^>]*)?>([\s\S]*?)(?:<\/pasted_content(?:\s[^>]*)?>|$)/gu;
+
+/** The system-reminder blocks a harness puts before a request, one or more, with an old transcript's `Human:` before. */
+const LEADING_REMINDERS = /^\s*(?:(?:Human:\s*)?<system-reminder>[\s\S]*?<\/system-reminder>\s*)+/u;
+
+/**
+ * The text a preview shows of a user entry of harness (session_read's outline, a listing's recent, a search excerpt),
+ * origin being the entry's as shown (null for a person's words), never the text kept or read whole:
+ * - a Codex subagent notification: `Subagent <status> · <its text>` from the JSON object inside the tag (codexNotice);
+ * - a message another Claude Code session sent: the report, without the envelope's first line, its agent-message tags
+ *   and a `[Subagent hand-back]` line before the report;
+ * - otherwise the text without the system-reminder blocks it starts with, when anything follows them, and each pasted
+ *   block's tags dropped, its words kept, after `[pasted <n> KB] ` for a paste of LARGE_PASTE_BYTES or more (n rounded
+ *   to whole KiB), so a short pasted error reads as it did.
+ * Any other role's text is returned as it is. Pure; never throws.
+ */
+export function shownUserText(harness: string, role: string, origin: string | null, text: string): string {
+  if (role !== "user") return text;
+  if (origin === "task-notification" && harness === "codex") return codexNotice(text);
+  if (origin === "agent-message" && harness === "claude") return agentReport(text);
+  const rest = text.replace(LEADING_REMINDERS, "");
+  return (rest.trim() === "" ? text : rest)
+    .replace(PASTED_BLOCK, (_whole, inner: string) => {
+      const bytes = Buffer.byteLength(inner);
+      return bytes < LARGE_PASTE_BYTES ? ` ${inner} ` : ` [pasted ${Math.round(bytes / 1024)} KB] ${inner} `;
+    })
+    .replace(PASTED_TAG, " ");
+}
+
+/**
+ * The report of a message another Claude Code session sent: the text after the agent-message opening tag, without a
+ * first line `[Subagent hand-back] … follows:` and the closing tag; the text without its first line when there is no
+ * opening tag. Pure.
+ */
+function agentReport(text: string): string {
+  const opened = /<agent-message(?:\s[^>]*)?>/u.exec(text);
+  const body = opened === null ? text.slice(text.indexOf("\n") + 1) : text.slice(opened.index + opened[0].length);
+  const report = body
+    .replace(/<\/agent-message>\s*$/u, "")
+    .replace(/^\s*\[Subagent hand-back\][^\n]*\n/u, "")
+    .trim();
+  return report === "" ? text : report;
+}
+
+/**
+ * A Codex subagent notification as `Subagent <status> · <text>`: the JSON object inside the tag, its status an object
+ * of one key (completed, failed, errored and the like) whose value is the subagent's text, or a string; the text
+ * inside the tags, without them, when the object cannot be read (torn by the retention cut, or another shape). Pure;
+ * never throws.
+ */
+function codexNotice(text: string): string {
+  const body = text
+    .replace(/^\s*<subagent_notification>/u, "")
+    .replace(/<\/subagent_notification>\s*$/u, "")
+    .trim();
+  let value: unknown;
+  try {
+    value = JSON.parse(body);
+  } catch {
+    return body === "" ? text : body;
+  }
+  const status = isRecord(value) ? value.status : undefined;
+  if (typeof status === "string") return `Subagent ${status}`;
+  if (isRecord(status)) {
+    const [key, said] = Object.entries(status)[0] ?? [];
+    if (key !== undefined)
+      return typeof said === "string" && said.trim() !== "" ? `Subagent ${key} · ${said.trim()}` : `Subagent ${key}`;
+  }
+  return body;
 }
 
 /** Parse an ISO 8601 timestamp or pi's millisecond number; return null if invalid. */

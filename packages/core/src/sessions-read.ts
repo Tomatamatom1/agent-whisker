@@ -7,14 +7,7 @@
 
 import type { DatabaseSync } from "node:sqlite";
 import type { CallContext } from "./context.ts";
-import {
-  openKeptSessionsDb,
-  peekKeptSessionsDb,
-  placeholders,
-  SQLITE_BUSY,
-  sqliteErrcode,
-  statementCache,
-} from "./db.ts";
+import { openKeptSessionsDb, peekKeptSessionsDb, SQLITE_BUSY, sqliteErrcode, statementCache } from "./db.ts";
 import { asArgumentCheck, invalidArgument, StoreError } from "./errors.ts";
 import { clipBytes } from "./extract.ts";
 import {
@@ -42,17 +35,19 @@ import {
   parentOf,
   READ_FROM,
   roleOf,
-  rolesOf,
+  rolePredicate,
   type SessionItem,
   type SessionReadQuery,
   type SessionReadResult,
   type SessionSearchQuery,
   SHOWN_ENTRY,
   sessionsError,
+  shownOriginSql,
   shownRole,
   sourceOf,
   sourcePrefix,
 } from "./sessions.ts";
+import { entryExcerpt } from "./sessions-search.ts";
 import { collectFile, eraseFromSessionIndex, hasPrefixes, markGone, refreshIndexedSession } from "./sessions-sync.ts";
 import { checkBudget, checkQueryObject, firstLocator, growWindow } from "./validation.ts";
 
@@ -99,6 +94,15 @@ const OUTLINE_BYTES = 120;
 // ---------------------------------------------------------------------------
 // store.readSession
 // ---------------------------------------------------------------------------
+
+/**
+ * The text an outline previews of an entry of harness, stored role and shown origin: what a search hit's excerpt shows
+ * of it without queries (entryExcerpt), so a task notification shows what it reports and an agent message its report,
+ * and a request is shown without its leading system reminders and pasted_content tags. Pure.
+ */
+function entryPreview(harness: string, role: "user" | "assistant" | "tool", origin: unknown, text: string): string {
+  return role === "user" ? entryExcerpt(harness, role, origin, text, []).text : text;
+}
 
 const READ_FIELDS: ReadonlySet<string> = new Set([
   "session",
@@ -184,10 +188,11 @@ export function storeReadSession(ctx: CallContext, query: SessionReadQuery): Ses
       const found = findSession(db, initial.id);
       // A retained session has at least one entry; one without any has nothing to read, at its end or elsewhere.
       if (found.entries === 0) throw invalidArgument("the session has no entries; there is nothing to read in it");
-      // An entry passes when it is shown and has one of the chosen roles (any role without a filter). The harness
-      // comes from the joined session row, not from a value written into the SQL.
-      const roles = rolesOf(q.role);
-      const chosen = roles.length === 0 ? "1" : `e.role IN (${placeholders(roles.length)})`;
+      // An entry passes when it is shown and the role filter keeps it (rolePredicate: any entry without a filter; with
+      // role user, only what a person typed). The harness comes from the joined session row, not from a value written
+      // into the SQL.
+      const originSql = shownOriginSql(db, "main");
+      const chosen = rolePredicate(q.role, originSql);
       const passes = `${SHOWN_ENTRY} AND ${chosen}`;
       /** The farthest passing entry within count of them before (<) or after (>) start, or null if there is none. */
       const reach = (side: "<" | ">", start: number, count: number): number | null => {
@@ -197,7 +202,7 @@ export function storeReadSession(ctx: CallContext, query: SessionReadQuery): Ses
               WHERE e.session_key = ? AND e.ordinal ${side} ? AND ${passes}
               ORDER BY e.ordinal ${side === "<" ? "DESC" : "ASC"} LIMIT ?)`,
           )
-          .get(found.key, start, ...roles, Math.min(count, found.entries));
+          .get(found.key, start, Math.min(count, found.entries));
         return row?.o === null || row?.o === undefined ? null : Number(row.o);
       };
       // An at or from past the last entry names no entry; the caller wants the end, so the last passing entry is
@@ -211,7 +216,7 @@ export function storeReadSession(ctx: CallContext, query: SessionReadQuery): Ses
         // Code session commonly ends in local commands (an exit), and tail: 1 must still show its last real entry.
         from = reach("<", found.entries, q.tail) ?? 0;
         to = reach("<", found.entries, 1) ?? found.entries - 1;
-      } else if (roles.length > 0) {
+      } else if (q.role !== undefined) {
         // With a role, before and after count passing entries; from starts at the first passing entry at or after it.
         const start = q.forward ? reach(">", at - 1, 1) : at;
         from = start === null ? at : (reach("<", start, q.before) ?? start);
@@ -223,7 +228,6 @@ export function storeReadSession(ctx: CallContext, query: SessionReadQuery): Ses
       // The entry an explicit at names is located: it and its tool results are clipped only at maxBytes, not to a
       // share, since the caller pointed at them; its neighbours keep their shares.
       const located = q.located ? at : null;
-      const originSql = originColumn(db, "main");
       const side = (later: boolean) =>
         db
           .prepare(
@@ -231,7 +235,7 @@ export function storeReadSession(ctx: CallContext, query: SessionReadQuery): Ses
               WHERE e.session_key = ? AND e.ordinal BETWEEN ? AND ? AND ${SHOWN_ENTRY} AND (e.ordinal = ? OR ${chosen})
               ORDER BY e.ordinal ${later ? "ASC" : "DESC"}`,
           )
-          .iterate(found.key, later ? centre : from, later ? to : centre - 1, q.forward ? -1 : at, ...roles);
+          .iterate(found.key, later ? centre : from, later ? to : centre - 1, q.forward ? -1 : at);
       // Windows have no maximum, so each side stops loading, nearest first, once its entries (the centre aside)
       // exceed the room on their own: budget() keeps fewer on that side, and tool results, and a tool call's whole
       // text from the source, only add bytes. The answer is the same as loading the whole window, but the work is
@@ -249,7 +253,13 @@ export function storeReadSession(ctx: CallContext, query: SessionReadQuery): Ses
         const origin = noticeFields(db, "main", found, taskNotificationOf(found.harness, role, text));
         const keptCutRow = !sourced && Number(row.cut) === 1;
         if (q.outline) {
-          const preview = previewOf(ordinal, role, Number(row.ts_ms), text);
+          const preview = previewOf(
+            ordinal,
+            role,
+            Number(row.ts_ms),
+            text,
+            entryPreview(found.harness, role, row.origin, text),
+          );
           const retained = keptCutRow ? { cut: "retained" as const } : {};
           return { ...preview, ...shownRole(role, row.origin), ...origin, ...retained };
         }
@@ -820,11 +830,12 @@ function shown(at: number | null, role: SessionItem["role"], timeMs: number, tex
 }
 
 /**
- * The outline item of an entry: its text on one line (whitespace runs as one space), clipped to OUTLINE_BYTES with an
- * ellipsis and cut true when longer, and bytes, the UTF-8 size of the whole text, on every item. Pure.
+ * The outline item of an entry: shown, its text as a preview shows it (entryPreview), on one line (whitespace runs as
+ * one space), clipped to OUTLINE_BYTES with an ellipsis and cut true when longer, and bytes, the UTF-8 size of the
+ * whole text, on every item. Pure.
  */
-function previewOf(at: number, role: SessionItem["role"], timeMs: number, text: string): SessionItem {
-  const line = text.replace(/\s+/gu, " ").trim();
+function previewOf(at: number, role: SessionItem["role"], timeMs: number, text: string, shown: string): SessionItem {
+  const line = shown.replace(/\s+/gu, " ").trim();
   const bytes = Buffer.byteLength(text);
   if (Buffer.byteLength(line) <= OUTLINE_BYTES) return { at, role, timeMs, text: line, cut: false, bytes };
   return { at, role, timeMs, text: `${clipBytes(line, OUTLINE_BYTES - 3).trimEnd()}…`, cut: true, bytes };

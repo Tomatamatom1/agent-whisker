@@ -48,8 +48,10 @@ const NO_SESSION_INDEX_HINT =
  * chars? }], more?, library_search? }` with excerpts, sessions stating each hit's session once with its span and the
  * entries of it the search read beyond its hits (sessionsOf), then the sessions core found by their title alone
  * (titled, with titleMatch), and the hits in core's order; group: "session" gives groups in place of both, a titled
- * session as a group without hits. origin and child are core's (a task notification, whose text is what it reports,
- * and the subagent session it reports; or origin "summary", a program's own summary); who: "result" with error is a
+ * session as a group without hits. origin and child are core's (on a user entry no person typed: task-notification, a
+ * notice whose text is what it reports, with child the subagent session it reports; agent-message, another agent's
+ * message, its text the report; interrupt, an interrupt marker; role "user" leaves all three out; or origin "summary",
+ * a program's own summary); who: "result" with error is a
  * kept tool result; matched, chars, more and the session's more say what the answer left out; library_search, what
  * that tool finds for the same queries in the library of cwd
  * (libraryLine), is left out when session or parent keeps the search to sessions the caller chose. note, after what
@@ -282,7 +284,7 @@ const NO_SESSIONS_HINT =
  * subagents: false beside parent ignored, as session_search ignores it. Returns `{ searched, searched_sessions,
  * matched, entries, returned, note?, sessions }`, core's counts and the sessions listed, each as `{ session, harness,
  * cwd, title, time, entries, subagent?, matches }` (time of its last entry, entries its count of matching entries,
- * subagent only when true, as session_search marks one) with its matches as `{ at, who, time, text }`, at being what
+ * subagent only when true, as session_search marks one) with its matches as `{ at, who, origin?, time, text }`, at being what
  * session_read takes. Core gets deadlineMs GREP_DEADLINE_MS. The names of coding agents' own search tool are read
  * as nativeGrep and takenLimit say; -C, -A and -B are ignored. note names what was ignored or moved (per_session is
  * ignored in a listing of sessions), a search that stopped at its deadline (stoppedNote), a cut listing (grepCutNote), a
@@ -369,6 +371,7 @@ export function runSessionGrep(store: Store, args: Record<string, unknown>, cwd:
       matches: s.matches.map((match) => ({
         at: match.at,
         who: match.role,
+        ...(match.origin === undefined ? {} : { origin: match.origin }),
         time: isoTime(match.timeMs),
         text: match.text,
       })),
@@ -616,7 +619,7 @@ const NOT_REFRESHED_NOTE =
   "The session was not refreshed: another process was writing the retained sessions, so this is the retained copy; a later read includes the newest entries.";
 
 /** The note on a read around an at that names a hidden entry (core's hiddenAt): after read.adjusted, before a cut note. */
-const hiddenNote = (at: number) => `Entry ${at} is not shown (a local command); the nearest shown entries follow.`;
+const hiddenNote = (at: number) => `Entry ${at} is not shown (a harness marker); the nearest shown entries follow.`;
 
 /** A session_read role other than all: the kinds of entry it keeps. */
 type RoleName = "dialogue" | "user" | "assistant" | "tool";

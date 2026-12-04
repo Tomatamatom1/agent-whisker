@@ -10,9 +10,9 @@ import { posix, win32 } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import type { CallContext } from "./context.ts";
-import { peekKeptSessionsDb, peekSessionsDb, placeholders } from "./db.ts";
+import { peekKeptSessionsDb, peekSessionsDb } from "./db.ts";
 import { asArgumentCheck, InternalError, invalidArgument, StoreError } from "./errors.ts";
-import { densestStart } from "./excerpt.ts";
+import { densestStart, densestWord } from "./excerpt.ts";
 import { clipBytes } from "./extract.ts";
 import { registeredProjectPaths } from "./project.ts";
 import { rrfScore } from "./ranking.ts";
@@ -20,8 +20,8 @@ import { CHUNK_FTS_DDL } from "./schema.ts";
 import {
   HARNESSES,
   type Harness,
-  PASTED_TAG,
   shownTitle,
+  shownUserText,
   type TaskNotification,
   taskNotificationOf,
 } from "./session-files.ts";
@@ -34,11 +34,10 @@ import {
   noticeFields,
   offSession,
   offSources,
-  originColumn,
   parentLookup,
   READ_FROM,
   roleOf,
-  rolesOf,
+  rolePredicate,
   type SessionCount,
   type SessionCountEach,
   type SessionCountQuery,
@@ -50,6 +49,7 @@ import {
   type SessionSummary,
   SHOWN_ENTRY,
   sessionsError,
+  shownOriginSql,
   shownRole,
   shownSql,
   usableSyncedMs,
@@ -598,43 +598,42 @@ function summaryOf(parent: ReturnType<typeof parentLookup>, row: Record<string, 
 /** The UTF-8 bytes of a listed session's recent at most, its ellipsis included. */
 const RECENT_BYTES = 100;
 
-/** The characters of a listed session's latest user request that recentOf reads, far more than RECENT_BYTES holds. */
+/** The characters of a listed session's latest user request, as previewed, that recentOf reads: far more than it shows. */
 const RECENT_CHARS = 1000;
 
 /**
- * The text of the latest user request of each session listSessions lists, for recent: its last shown user entry
- * (SHOWN_ENTRY, so no hidden command marker) that is what the conversation said (no origin, so no summary or kept
- * result) and no Claude Code task notification, which taskNotificationOf tells by its text as session_read does, the
- * origin column never holding it; undefined when it has none. A request starting with `<` counts, such as one opening
- * with HTML, a paste, or a single line naming the notification tag. The (session_key, ordinal) index reads a
- * session's user entries backwards from its last entry, and the read stops at the first such request, mostly the
- * first or one of the few after it.
+ * The latest user request of each session listSessions lists, for recent: its last shown user entry (SHOWN_ENTRY, so
+ * no hidden command marker) that a person typed, as role user keeps it (rolePredicate: no notice, agent message or
+ * interrupt marker), with its harness; undefined when it has none. A request starting with `<` counts, such as one
+ * opening with HTML, a paste, or a single line naming the notification tag. The (session_key, ordinal) index reads a
+ * session's user entries backwards from its last entry, and the read stops at the first such request.
  */
-function latestRequest(db: DatabaseSync): (id: string) => string | undefined {
-  const requests = db.prepare(
+function latestRequest(db: DatabaseSync): (id: string) => { harness: string; text: string } | undefined {
+  const request = db.prepare(
     `SELECT s.harness AS harness, e.text AS text FROM kept.sessions s
       JOIN kept.entries e ON e.session_key = s.session_key
-      WHERE s.id = ? AND e.role = 'user' AND ${SHOWN_ENTRY} AND ${originColumn(db, "kept")} IS NULL
-      ORDER BY e.ordinal DESC`,
+      WHERE s.id = ? AND ${rolePredicate("user", shownOriginSql(db, "kept"))} AND ${SHOWN_ENTRY}
+      ORDER BY e.ordinal DESC LIMIT 1`,
   );
   return (id) => {
-    for (const row of requests.iterate(id)) {
-      const text = String(row.text);
-      if (taskNotificationOf(String(row.harness), "user", text) === null) return text.slice(0, RECENT_CHARS);
-    }
-    return undefined;
+    const row = request.get(id);
+    return row === undefined ? undefined : { harness: String(row.harness), text: String(row.text) };
   };
 }
 
 /**
- * A listed session's recent from the start of its latest user request, text: its PASTED_TAG tags dropped and the
- * words inside kept, as shownTitle drops them, on one line (whitespace runs as one space), clipped to RECENT_BYTES
- * with an ellipsis; nothing when there is no such request or the title (as shown, its ellipsis aside) and the request
- * begin alike, one being the start of the other, as when the title was taken from it. Pure.
+ * A listed session's recent from the start of its latest user request: its text as a preview shows it (shownUserText:
+ * no leading system reminder, pasted blocks without their tags, a large one marked), on one line (whitespace runs as
+ * one space), clipped to RECENT_BYTES with an ellipsis; nothing when there is no such request or the title (as shown,
+ * its ellipsis aside) and the request begin alike, one being the start of the other, as when the title was taken from
+ * it. Pure.
  */
-function recentOf(title: string, text: unknown): { recent?: string } {
-  if (typeof text !== "string") return {};
-  const line = text.replace(PASTED_TAG, " ").replace(/\s+/gu, " ").trim();
+function recentOf(title: string, request: { harness: string; text: string } | undefined): { recent?: string } {
+  if (request === undefined) return {};
+  const line = shownUserText(request.harness, "user", null, request.text)
+    .slice(0, RECENT_CHARS)
+    .replace(/\s+/gu, " ")
+    .trim();
   const head = title.replace(/…$/u, "").replace(/\s+/gu, " ").trim();
   if (line === "" || (head !== "" && (line.startsWith(head) || head.startsWith(line)))) return {};
   return {
@@ -703,8 +702,8 @@ type Fused = { candidate: RankedEntry; ranks: number[]; complete: boolean; queri
  */
 function findEntries(db: DatabaseSync, q: CheckedSearch): { hits: SessionHit[]; titled?: SessionSummary[] } & LeftOut {
   const filter = scopeFilter(db, q, { since: "e.ts_ms", until: "e.ts_ms" });
-  const roles = rolesOf(q.role);
-  const roleFilter = roles.length === 0 ? "" : ` AND e.role IN (${placeholders(roles.length)})`;
+  const originSql = shownOriginSql(db, "kept");
+  const roleFilter = q.role === undefined ? "" : ` AND ${rolePredicate(q.role, originSql)}`;
   const one = q.session !== undefined;
   const bySession = q.group === "session" && !one;
   const statement = db.prepare(
@@ -738,7 +737,7 @@ function findEntries(db: DatabaseSync, q: CheckedSearch): { hits: SessionHit[]; 
     const taken = new Set<number>();
     const setAside = new Set<number>();
     for (let reach = one ? PER_QUERY : READ_PER_QUERY; ; reach *= 2) {
-      const rows = statement.all(match, ...filter.params, ...roles, JSON.stringify(atCap), reach);
+      const rows = statement.all(match, ...filter.params, JSON.stringify(atCap), reach);
       // When every matching entry fits, no session crowds another out: the list takes them all.
       if (one || (atCap.length === 0 && taken.size === 0 && rows.length <= PER_QUERY)) perSession = PER_QUERY;
       for (const row of rows) {
@@ -850,7 +849,7 @@ function findEntries(db: DatabaseSync, q: CheckedSearch): { hits: SessionHit[]; 
   const room = one ? 0 : q.limit - (bySession ? answered.size : kept.length);
   const titled = room > 0 ? titleMatches(db, q) : new Set<string>();
   const payload = db.prepare(
-    `SELECT e.role, ${originColumn(db, "kept")} AS origin, e.ts_ms, e.text, length(e.text) AS chars, s.harness,
+    `SELECT e.role, ${originSql} AS origin, e.ts_ms, e.text, length(e.text) AS chars, s.harness,
             s.native_id, s.cwd, s.title, s.subagent, s.first_ms, s.last_ms, s.entries, f.gone_ms
        FROM kept.entries e
        JOIN kept.sessions s ON s.session_key = e.session_key
@@ -869,7 +868,7 @@ function findEntries(db: DatabaseSync, q: CheckedSearch): { hits: SessionHit[]; 
     const text = String(row.text);
     texts.push(text);
     const notification = taskNotificationOf(harness, role, text);
-    const excerpt = notification === null ? excerptOf(text, q.queries) : notificationExcerpt(notification, q.queries);
+    const excerpt = entryExcerpt(harness, role, row.origin, text, q.queries);
     const held = complete ? null : words.filter((word) => holds.get(word.match, BigInt(entryId)) !== undefined);
     return {
       session,
@@ -919,7 +918,7 @@ function findEntries(db: DatabaseSync, q: CheckedSearch): { hits: SessionHit[]; 
     hits.length > 0 &&
     hits.every((hit) => hit.matched === undefined) &&
     (bySession ? answered.size >= q.limit : hits.length >= q.limit);
-  const outside = q.countOutside && !filled ? countOutside(db, q, roles) : null;
+  const outside = q.countOutside && !filled ? countOutside(db, q, originSql) : null;
   return {
     hits,
     ...(titledSessions.length === 0 ? {} : { titled: titledSessions }),
@@ -939,22 +938,26 @@ function unspaced(text: string): string {
 }
 
 /**
- * SQL for the start of the user entry of session s that titleOf takes a title from: its first shown user entry that
- * does not start with `<`, else its first shown user entry; NULL when it has none.
+ * SQL for the start of the user entry of session s that titleOf takes a title from, originSql being the shown origin
+ * of an entry (shownOriginSql): its first shown user entry a person typed that does not start with `<`, else its first
+ * such entry, else its first shown user entry of another origin that does not start with `<`, else the first of them;
+ * NULL when it has none.
  */
-const TITLE_ENTRY = (() => {
+function titleEntry(originSql: string): string {
   const first = (condition: string) =>
     `(SELECT substr(e.text, 1, 1000) FROM kept.entries e WHERE e.session_key = s.session_key AND e.role = 'user'
        AND ${SHOWN_ENTRY}${condition} ORDER BY e.ordinal LIMIT 1)`;
-  return `coalesce(${first(" AND ltrim(e.text, ' ' || char(9, 10, 13)) NOT GLOB '<*'")}, ${first("")})`;
-})();
+  const plain = " AND ltrim(e.text, ' ' || char(9, 10, 13)) NOT GLOB '<*'";
+  const typed = ` AND (${originSql}) IS NULL`;
+  return `coalesce(${first(typed + plain)}, ${first(typed)}, ${first(plain)}, ${first("")})`;
+}
 
 /**
  * The ids of the sessions in scope whose title, as shown (shownTitle), holds every word of one of the subqueries as
  * the session index reads an entry, and was given by the user or the agent program.
  * Scope is scopeFilter's, with since and until on the session's span as a listing takes them, and no role filter,
  * since a title is no entry. A title taken from a user entry is left out, since that entry holds its words: one that,
- * without spaces, tabs and line breaks, begins the entry titleOf takes a title from (TITLE_ENTRY), checked for the
+ * without spaces, tabs and line breaks, begins the entry titleOf takes a title from (titleEntry), checked for the
  * titles that match only. The session index holds no titles and is not changed: the titles are tokenized as entries
  * are, into an FTS5 table of the connection's temp schema that is dropped before this returns. Expects the caller's
  * read transaction; touches no file of the store.
@@ -987,32 +990,33 @@ function titleMatches(db: DatabaseSync, q: CheckedSearch): Set<string> {
   if (keys.size === 0) return new Set();
   const given = db.prepare(
     `SELECT s.id FROM kept.sessions s WHERE s.session_key IN (SELECT value FROM json_each(?))
-        AND coalesce(substr(${unspaced(TITLE_ENTRY)}, 1, length(${unspaced("s.title")})) <> ${unspaced("s.title")}, 1)`,
+        AND coalesce(substr(${unspaced(titleEntry(shownOriginSql(db, "kept")))}, 1, length(${unspaced("s.title")})) <> ${unspaced("s.title")}, 1)`,
   );
   return new Set(given.all(JSON.stringify([...keys])).map((row) => String(row.id)));
 }
 
 /**
- * The entries holding every word of one of the subqueries, with the other filters, that roles (the role filter's
- * roles, empty for every role) and subagents: false left out, in one count over the index: otherRoles, those of
- * another role in the sessions searched; subagents, those of the role filter's roles in subagent sessions; both, those
- * of another role in subagent sessions, which only lifting both filters adds. null when neither filter left anything
- * out. Roles come from rolesOf, so they are inlined as literals.
+ * The entries holding every word of one of the subqueries, with the other filters, that the role filter (rolePredicate
+ * over originSql, the shown origin) and subagents: false left out, in one count over the index: otherRoles, those the
+ * role filter leaves out in the sessions searched (with role user, notices, agent messages and interrupt markers too);
+ * subagents, those the role filter keeps in subagent sessions; both, those it leaves out in subagent sessions, which
+ * only lifting both filters adds. null when neither filter left anything out.
  */
 function countOutside(
   db: DatabaseSync,
   q: CheckedSearch,
-  roles: readonly string[],
+  originSql: string,
 ): { otherRoles: number; subagents: number; both: number } | null {
   const matches = q.matches.flatMap((match, query) => (match === null ? [] : [q.allMatches[query] ?? match]));
   const match = matches.length === 1 ? (matches[0] as string) : matches.map((one) => `(${one})`).join(" OR ");
-  if (matches.length === 0 || (roles.length === 0 && q.subagents)) return null;
-  const inRoles = roles.length === 0 ? "1" : `e.role IN (${roles.map((role) => `'${role}'`).join(",")})`;
+  const all = q.role === undefined;
+  if (matches.length === 0 || (all && q.subagents)) return null;
+  const inRoles = rolePredicate(q.role, originSql);
   const searched = q.subagents ? "1" : "s.subagent = 0";
   const count = (when: string) => `sum(CASE WHEN ${when} THEN 1 ELSE 0 END)`;
-  const otherRoles = roles.length === 0 ? "0" : count(`${searched} AND NOT (${inRoles})`);
+  const otherRoles = all ? "0" : count(`${searched} AND NOT (${inRoles})`);
   const subagents = q.subagents ? "0" : count(`s.subagent = 1 AND ${inRoles}`);
-  const both = q.subagents || roles.length === 0 ? "0" : count(`s.subagent = 1 AND NOT (${inRoles})`);
+  const both = q.subagents || all ? "0" : count(`s.subagent = 1 AND NOT (${inRoles})`);
   const wide = scopeFilter(db, { ...q, subagents: true }, { since: "e.ts_ms", until: "e.ts_ms" });
   const row = db
     .prepare(
@@ -1076,6 +1080,31 @@ function excerptOf(text: string, queries: readonly string[]): { text: string; cu
 }
 
 /**
+ * The excerpt of an entry of harness, stored role and shown origin as a hit shows it: a Claude Code task notification
+ * by what it reports (notificationExcerpt); any other entry by excerptOf of its text as a preview shows it
+ * (shownUserText: a Codex notice's status and text, an agent message's report, no leading system reminder, pasted
+ * blocks without their tags), unless no query word is left there and the whole text holds one (a word only a leading
+ * reminder holds), when excerptOf of the whole text shows it. Pure.
+ */
+export function entryExcerpt(
+  harness: string,
+  role: string,
+  origin: unknown,
+  text: string,
+  queries: readonly string[],
+): { text: string; cut: boolean } {
+  const notification = taskNotificationOf(harness, role, text);
+  if (notification !== null) return notificationExcerpt(notification, queries);
+  const shown = shownUserText(harness, role, typeof origin === "string" ? origin : null, text);
+  const hidden =
+    shown !== text &&
+    queries.length > 0 &&
+    densestWord(shown, queries, EXCERPT_CHARS) === null &&
+    densestWord(text, queries, EXCERPT_CHARS) !== null;
+  return excerptOf(hidden ? text : shown, queries);
+}
+
+/**
  * The excerpt of a task notification: its head, the summary, then
  * `status: <status>` and `error: <error>` when present, joined by ` · `; then, when it has a result, `result: ` and
  * excerptOf of the result alone, so the window falls where the query's words are densest in the result, else at its
@@ -1127,10 +1156,10 @@ type RetainedSession = Pick<
 >;
 
 /**
- * An entry as visitRetainedSessions gives it: at, the number readSession takes; its role as shown (shownRole); its time
- * and retained text.
+ * An entry as visitRetainedSessions gives it: at, the number readSession takes; its role and origin as shown
+ * (shownRole over shownOriginSql), as on a session hit; its time and retained text.
  */
-type RetainedEntry = { at: number; role: SessionItem["role"]; timeMs: number; text: string };
+type RetainedEntry = { at: number; role: SessionItem["role"]; origin?: string; timeMs: number; text: string };
 
 /**
  * Visit the retained sessions and entries a session filter leaves, for a search of every entry's text.
@@ -1159,10 +1188,10 @@ export function visitRetainedSessions(
     inReadTx(db, () => {
       const scope = scopeFilter(db, q, null, "main");
       const time = timeFilter(q, { since: "e.ts_ms", until: "e.ts_ms" });
-      const roles = rolesOf(q.role);
-      const chosen = roles.length === 0 ? "" : ` AND e.role IN (${placeholders(roles.length)})`;
+      const originSql = shownOriginSql(db, "main");
+      const chosen = q.role === undefined ? "" : ` AND ${rolePredicate(q.role, originSql)}`;
       const entries = db.prepare(
-        `SELECT e.ordinal, e.role, ${originColumn(db, "main")} AS origin, e.ts_ms, e.text ${READ_FROM}
+        `SELECT e.ordinal, e.role, ${originSql} AS origin, e.ts_ms, e.text ${READ_FROM}
           WHERE e.session_key = ?${time.sql}${chosen} AND ${SHOWN_ENTRY} ORDER BY e.ordinal`,
       );
       const sessions = db.prepare(
@@ -1179,7 +1208,7 @@ export function visitRetainedSessions(
           firstMs: Number(row.first_ms),
           lastMs: Number(row.last_ms),
         };
-        if (!visit(session, retainedEntries(entries.iterate(Number(row.session_key), ...time.params, ...roles)))) break;
+        if (!visit(session, retainedEntries(entries.iterate(Number(row.session_key), ...time.params)))) break;
       }
     });
     return notes;
@@ -1192,11 +1221,14 @@ export function visitRetainedSessions(
 
 /** The RetainedEntry of each row of visitRetainedSessions' entry statement, in the rows' order. */
 function* retainedEntries(rows: Iterable<Record<string, unknown>>): Generator<RetainedEntry> {
-  for (const row of rows)
+  for (const row of rows) {
+    const { role, origin } = shownRole(roleOf(row.role), row.origin);
     yield {
       at: Number(row.ordinal),
-      role: shownRole(roleOf(row.role), row.origin).role,
+      role,
+      ...(origin === undefined ? {} : { origin }),
       timeMs: Number(row.ts_ms),
       text: String(row.text),
     };
+  }
 }

@@ -1,6 +1,8 @@
 // The Sessions page: the five programs' sessions agent-whisker keeps, filtered by program, time range and a search,
 // each marked when its file is gone and only the kept copy remains, and linked both ways with the task whose
-// sessions name it (↔T#). The reader shows a session's entries wrapped to the width, never cutting a character.
+// sessions name it (↔T#); under each title its matching text, or without a search the start of its latest request.
+// The reader shows a session's entries wrapped to the width, never cutting a character, each head naming the origin
+// of an entry no person typed.
 import type { Model, SessionJson } from "../model.ts";
 import type { Row } from "../term/screen.ts";
 import { displayWidth, fit } from "../term/width.ts";
@@ -36,7 +38,7 @@ export function sessionItems(model: Model, width: number, nowMs: number): Item[]
         ],
         [
           {
-            text: `${" ".repeat(14)}${fit(session.excerpt ?? second, Math.max(1, width - 15), a)}`,
+            text: `${" ".repeat(14)}${fit(session.excerpt ?? session.recent ?? second, Math.max(1, width - 15), a)}`,
             style: { dim: true },
           },
         ],
@@ -87,10 +89,11 @@ export function readerRows(model: Model, width: number, focused: boolean): Row[]
   ];
   for (const item of reader.items) {
     const time = item.timeMs === null ? "" : new Date(item.timeMs).toISOString().slice(11, 16);
-    rows.push(line(` [${item.at}] ${item.role} ${time}${item.cut ? " …" : ""}`, { bold: true }));
-    rows.push(
-      ...wrapped(item.text, width, a, item.role === "tool" || item.role === "result" ? { dim: true } : undefined, 3),
-    );
+    const who = item.origin === undefined ? item.role : `${item.role} (${item.origin})`;
+    // An entry no person typed (a notice, another agent's message, an interrupt marker) is dimmed as tool output is.
+    const dim = item.role === "tool" || item.role === "result" || (item.role === "user" && item.origin !== undefined);
+    rows.push(line(` [${item.at}] ${who} ${time}${item.cut ? " …" : ""}`, { bold: true }));
+    rows.push(...wrapped(item.text, width, a, dim ? { dim: true } : undefined, 3));
   }
   return rows;
 }

@@ -80,4 +80,4 @@ AGENT_WHISKER_RERANK_CHOICE_URL= AGENT_WHISKER_RERANK_CHOICE_MODEL= agent-whiske
 4. 运行 `tests/core/session-outputs.test.ts`。只有新程序的值可以变（它的状态行、它的根目录、`harness must be one of …` 这条消息、它的测试数据带来的内容）：把它们复制到 `tests/fixtures/session-outputs.json`。其他任何差异都是回归。
 5. 更新冻结的 `tests/mcp/tool-definitions.json` 和 `tests/mcp/server.test.ts` 里它的字节预算（`harness` 的枚举变长了）、`packages/mcp/src/instructions.ts` 里关于大小的注释、列出各程序的测试（`tests/cli/doctor.test.ts`、`tests/mcp/sessions.test.ts`），以及提到它们的文字：`session_search` 的描述、服务说明的第一行和各指南。
 
-一行的解析器对文件的处理结果有任何变化时，把它的 `rev` 加一；下一次同步会重新收集按旧版本留存的文件。
+一行的解析器对文件的处理结果有任何变化时，把它的 `rev` 加一；下一次同步会重新收集按旧版本留存的文件。程序写下、却不是人输入的用户条目，只要从文本看得出来，就不需要新版本也能区分：`hiddenUserPrefixes` 让 harness 标记不出现在检索和读取里，`userOrigins` 在显示时给通知、其他代理的消息或中断标记加上 `origin`（`userOriginOf`，SQL 也调用它），所以 `role: "user"` 对任何版本的留存副本都同样排除它们。解析器自己知道来源时就把它存下来（dsh 的 `rev` 3）。

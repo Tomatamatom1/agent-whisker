@@ -538,12 +538,12 @@ test("session_read around a hidden entry says it is not shown", async (t: TestCo
   };
   const hidden = await read({ at: 4, before: 1, after: 1 });
   assert.deepEqual(identity(hidden.value.items), [3, 5]);
-  assert.equal(hidden.value.note, "Entry 4 is not shown (a local command); the nearest shown entries follow.");
+  assert.equal(hidden.value.note, "Entry 4 is not shown (a harness marker); the nearest shown entries follow.");
   assert.doesNotMatch(hidden.text, /hiddenmode/);
   const cut = await read({ at: 4, before: 100, after: 100, max_bytes: 4096 });
   assert.match(
     cut.value.note ?? "",
-    /^Entry 4 is not shown \(a local command\); the nearest shown entries follow\. The /,
+    /^Entry 4 is not shown \(a harness marker\); the nearest shown entries follow\. The /,
   );
   assert.equal((await read({ at: 5 })).value.note, undefined);
   await client.end();
