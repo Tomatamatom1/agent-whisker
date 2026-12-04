@@ -1,6 +1,7 @@
 // The Sessions page: the five programs' sessions agent-whisker keeps, filtered by program, time range and a search,
 // each marked when its file is gone and only the kept copy remains, and linked both ways with the task whose
-// sessions name it (↔T#); under each title its matching text, or without a search the start of its latest request.
+// sessions name it (↔T#); under each title its matching text (after its role and origin when no person typed it), or
+// without a search the start of its latest request.
 // The reader shows a session's entries wrapped to the width, never cutting a character, each head naming the origin
 // of an entry no person typed.
 import type { Model, SessionJson } from "../model.ts";
@@ -24,6 +25,11 @@ export function sessionItems(model: Model, width: number, nowMs: number): Item[]
     const tagWidth = tag === "" ? 0 : displayWidth(tag, a) + 1;
     const room = Math.max(4, width - 1 - 6 - 8 - tagWidth - 1);
     const second = `${tilde(model, session.cwd)} · ${model.t("sessEntries", session.entries)}`;
+    // A matching entry no person typed is named by its role and origin, as the CLI prints a hit.
+    const excerpt =
+      session.excerpt === undefined || session.origin === undefined
+        ? session.excerpt
+        : `${session.role ?? "user"} (${session.origin}): ${session.excerpt}`;
     return {
       key: session.session,
       selectable: true,
@@ -38,7 +44,7 @@ export function sessionItems(model: Model, width: number, nowMs: number): Item[]
         ],
         [
           {
-            text: `${" ".repeat(14)}${fit(session.excerpt ?? session.recent ?? second, Math.max(1, width - 15), a)}`,
+            text: `${" ".repeat(14)}${fit(excerpt ?? session.recent ?? second, Math.max(1, width - 15), a)}`,
             style: { dim: true },
           },
         ],

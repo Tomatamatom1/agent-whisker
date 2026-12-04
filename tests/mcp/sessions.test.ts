@@ -408,7 +408,7 @@ test("session_search searches the dialogue of main sessions unless asked wider",
     [chosen.hits, chosen.note],
     [
       [],
-      'No user entry of a main Claude Code, Codex, pi, Antigravity or DeepSeek Harness session holds any of these words; of tool output at most failures and web lookups are kept, and a miss does not prove absence: widen with other word forms (whole words match, without stemming), role: "all" (assistant and tool entries) or subagents: true (subagent sessions).',
+      'No user entry of a main Claude Code, Codex, pi, Antigravity or DeepSeek Harness session holds any of these words; of tool output at most failures and web lookups are kept, and a miss does not prove absence: widen with other word forms (whole words match, without stemming), role: "all" (assistant entries, tool entries and notices) or subagents: true (subagent sessions).',
     ],
   );
   const hit = await search({ queries: ["chain"] });
@@ -500,9 +500,15 @@ test("session_read role reads entries of that role around at", async (t: TestCon
   await client.initialize();
   const read = (args: object) =>
     client.call("session_read", { session: "1f0e2d3c-0000-4000-8000-000000000001", ...args });
+  // Without at, the read starts at the first entry of the role; an explicit at is shown whatever its role.
   const tools = (await read({ role: "tool" })).value as { items: { at?: number; who: string }[] };
   assert.deepEqual(
     tools.items.map((item) => [item.at, item.who]),
+    [[2, "tool"]],
+  );
+  const around = (await read({ at: 0, role: "tool" })).value as { items: { at?: number; who: string }[] };
+  assert.deepEqual(
+    around.items.map((item) => [item.at, item.who]),
     [
       [0, "user"],
       [2, "tool"],

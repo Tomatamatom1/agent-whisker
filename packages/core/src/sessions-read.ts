@@ -217,14 +217,15 @@ export function storeReadSession(ctx: CallContext, query: SessionReadQuery): Ses
         from = reach("<", found.entries, q.tail) ?? 0;
         to = reach("<", found.entries, 1) ?? found.entries - 1;
       } else if (q.role !== undefined) {
-        // With a role, before and after count passing entries; from starts at the first passing entry at or after it.
-        const start = q.forward ? reach(">", at - 1, 1) : at;
+        // With a role, before and after count passing entries around an explicit at, which is shown whatever its
+        // role; any other read starts at the first passing entry at or after its place.
+        const start = q.located ? at : reach(">", at - 1, 1);
         from = start === null ? at : (reach("<", start, q.before) ?? start);
         to = start === null ? found.entries - 1 : (reach(">", start, q.after) ?? start);
       }
-      // The budget goes first to the centre: at, which is shown whatever its role (if shown at all), the first entry
-      // of a forward read, or the last of a tail, so that a tail the budget cannot hold keeps the end.
-      const centre = q.tail !== null ? to : q.forward ? from : at;
+      // The budget goes first to the centre: an explicit at, which is shown whatever its role (if shown at all), the
+      // first entry of any other read, or the last of a tail, so that a tail the budget cannot hold keeps the end.
+      const centre = q.tail !== null ? to : q.located ? at : from;
       // The entry an explicit at names is located: it and its tool results are clipped only at maxBytes, not to a
       // share, since the caller pointed at them; its neighbours keep their shares.
       const located = q.located ? at : null;
@@ -235,7 +236,7 @@ export function storeReadSession(ctx: CallContext, query: SessionReadQuery): Ses
               WHERE e.session_key = ? AND e.ordinal BETWEEN ? AND ? AND ${SHOWN_ENTRY} AND (e.ordinal = ? OR ${chosen})
               ORDER BY e.ordinal ${later ? "ASC" : "DESC"}`,
           )
-          .iterate(found.key, later ? centre : from, later ? to : centre - 1, q.forward ? -1 : at);
+          .iterate(found.key, later ? centre : from, later ? to : centre - 1, q.located ? at : -1);
       // Windows have no maximum, so each side stops loading, nearest first, once its entries (the centre aside)
       // exceed the room on their own: budget() keeps fewer on that side, and tool results, and a tool call's whole
       // text from the source, only add bytes. The answer is the same as loading the whole window, but the work is

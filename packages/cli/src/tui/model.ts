@@ -106,6 +106,8 @@ export type SessionJson = {
   excerpt?: string;
   at?: number;
   role?: string;
+  /** The origin of the matching entry, when no person typed it (a notice, a message, a marker). */
+  origin?: string;
   /** The start of the session's latest request, on a listing without a query, when its title does not begin with it. */
   recent?: string;
 };

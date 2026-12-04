@@ -150,7 +150,7 @@ test("a miss says what was searched, what never is and what widens it, also when
   const one = await search(t, lib, { queries: ["zeppelin"], harness: "codex", role: "user" });
   assert.equal(
     one.note,
-    'No user entry of a main Codex session holds any of these words; of tool output at most failures and web lookups are kept, and a miss does not prove absence: widen with other word forms (whole words match, without stemming), role: "all" (assistant and tool entries) or subagents: true (subagent sessions).',
+    'No user entry of a main Codex session holds any of these words; of tool output at most failures and web lookups are kept, and a miss does not prove absence: widen with other word forms (whole words match, without stemming), role: "all" (assistant entries, tool entries and notices) or subagents: true (subagent sessions).',
   );
 });
 

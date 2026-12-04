@@ -145,3 +145,21 @@ test("a Sessions search with a query lists the matching sessions with the matchi
     ["Plan the falcon survey."],
   );
 });
+
+// G145: a grouped hit's origin reaches the Sessions page as the CLI prints it beside the role.
+test("a Sessions search shows the origin of a matching notice as the CLI does", async (t) => {
+  const f = await fixture(t);
+  const grouped = await cli(f.host, ["sessions", "search", "ledge", "--group", "session", "--json"]);
+  assertExit(grouped, 0, "sessions search --group session");
+  const answer = JSON.parse(grouped.stdout) as { groups: { session: string; hits: { origin?: string }[] }[] };
+  assert.equal(answer.groups[0]?.hits[0]?.origin, "task-notification", grouped.stdout);
+  const app = appOf(f);
+  app.model.sessions.query = "ledge";
+  await app.load("sessions");
+  assert.equal(app.model.sessions.error, null);
+  const falcon = app.model.sessions.list?.[0];
+  assert.equal(falcon?.title, "Plan the falcon survey.");
+  assert.equal(falcon?.origin, "task-notification");
+  const list = textOf(sessionListRows(app.model, 100, 30, T0 + 3_600_000));
+  assert.match(list, /user \(task-notification\): Agent "Count falcon chicks" finished/u, list);
+});

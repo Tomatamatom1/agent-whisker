@@ -430,3 +430,90 @@ test("a version-1 truth/sessions.db read as it is tags Claude Code and Codex ent
     "reads leave the file at version 1",
   );
 });
+
+// G142: a read that names no place starts at the first passing entry; only an explicit at is shown whatever its role.
+test("a role user read without a locator leaves out a notice at entry 0; an explicit at is always included", (t) => {
+  const env = setUp(t);
+  const ats = (session: string, extra: Record<string, unknown>) =>
+    env.store
+      .readSession({ session, ...extra })
+      .items.map((item) => item.at)
+      .filter((n) => n !== null);
+  // The dsh child's entry 0 is an agent message: role user starts at the person's entry 1.
+  assert.deepEqual(ats(DSH_CHILD.id, { role: "user" }), [1]);
+  assert.deepEqual(ats(DSH_CHILD.id, { role: "user", outline: true }), [1]);
+  assert.deepEqual(ats(DSH_CHILD.id, { role: "dialogue" }), [0, 1, 2]);
+  assert.equal(
+    env.store.readSession({ session: DSH_CHILD.id, role: "dialogue" }).items[0]?.origin,
+    "agent-message",
+    "dialogue still reads the agent message at entry 0",
+  );
+  // A subagent whose only user entry is an agent message has nothing for role user.
+  for (const outline of [false, true]) {
+    const only = env.store.readSession({ session: DSH_ONLY_NOTICE.id, role: "user", outline });
+    assert.deepEqual(only.items, [], `outline ${outline}`);
+    assert.equal(only.next, null, `outline ${outline}`);
+  }
+  assert.deepEqual(ats(DSH_ONLY_NOTICE.id, { role: "dialogue" }), [0, 1]);
+  // Claude Code: a read without a locator and its outline leave the notices out.
+  assert.deepEqual(ats(CLAUDE, { role: "user" }), CLAUDE_HUMAN);
+  assert.deepEqual(ats(CLAUDE, { role: "user", outline: true }), CLAUDE_HUMAN);
+  // An explicit at is shown whatever its role; its neighbours are the person's entries only.
+  const around = env.store.readSession({ session: CLAUDE, role: "user", at: 7 });
+  assert.deepEqual(
+    around.items.map((item) => [item.at, item.origin ?? null]),
+    [
+      [4, null],
+      [5, null],
+      [7, "task-notification"],
+    ],
+  );
+});
+
+// G143: a revision-2 dsh copy whose source is gone keeps no origin; its settled notices are told by their text.
+test("a revision-2 dsh copy with a gone source still tags a subagent's settled notice", (t) => {
+  const env = setUp(t);
+  // A session whose latest user entry is a settled notice.
+  const l = events(T0 + 180_000);
+  writeSession(env.roots.dsh, { id: "made-up-plum-late", createdAt: T0 + 180_000, cwd: CWD }, [
+    [
+      l.user("Thin the plum rows."),
+      l.user("Thin them by half."),
+      l.user("Background subagent thinner finished. Half the plum rows are thinned.", "subagent-settled"),
+      l.assistant("Thinned."),
+    ],
+  ]);
+  env.store.syncSessions(env.roots);
+  onTruth(env, (db) => {
+    db.exec("UPDATE files SET parser_rev = 's2' WHERE harness = 'dsh'");
+    db.exec(
+      "UPDATE entries SET origin = NULL WHERE session_key IN (SELECT session_key FROM sessions WHERE harness = 'dsh')",
+    );
+  });
+  rmSync(env.roots.dsh, { recursive: true, force: true });
+  mkdirSync(env.roots.dsh, { recursive: true });
+  env.store.close();
+  env.store = open(env.home);
+  env.store.syncSessions(env.roots);
+  const listed = env.store.searchSessions({ harness: "dsh", limit: 50 });
+  assert.equal(listed.mode, "sessions");
+  const main = listed.mode === "sessions" ? listed.sessions.find((s) => s.title === "Prune the plum rows.") : undefined;
+  assert.equal(main?.sourceGone, true);
+  assert.deepEqual(
+    onTruth(env, (db) => db.prepare("SELECT DISTINCT parser_rev FROM files WHERE harness = 'dsh'").all()).map(
+      (row) => row.parser_rev,
+    ),
+    ["s2"],
+    "the gone source is never collected again",
+  );
+  const items = env.store.readSession({ session: DSH_MAIN.id, whole: true }).items;
+  assert.equal(items.find((item) => item.at === 3)?.origin, "task-notification");
+  // The settled notice is left out of role user everywhere; an agent's message has no fixed prefix to tell it by.
+  assert.ok(!searchAts(env.store, DSH_MAIN.id, "plum", "user").includes(3));
+  assert.ok(searchAts(env.store, DSH_MAIN.id, "plum", "dialogue").includes(3));
+  assert.ok(!readAts(env.store, DSH_MAIN.id, { role: "user" }).includes(3));
+  assert.ok(!grepAts(env.store, DSH_MAIN.id, "plum", "user").includes(3));
+  assert.ok(grepAts(env.store, DSH_MAIN.id, "plum").includes(3));
+  // recent names the person's latest request, not the settled notice that came after it.
+  assert.equal(recentOf(env.store, "dsh", "Thin the plum rows."), "Thin them by half.");
+});

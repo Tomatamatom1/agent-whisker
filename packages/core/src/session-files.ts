@@ -227,8 +227,10 @@ export const SESSION_SOURCES = [
     childAlias: { nativeId: true, agentId: [] },
     // Injected context is told apart by its source kind (dshLine), so no text prefix is needed.
     hiddenUserPrefixes: [],
-    // The parse gives the origin of every user entry no person typed by its source kind (dshLine).
-    userOrigins: null,
+    // The parse gives the origin of every user entry no person typed by its source kind (dshLine) from rev 3. A copy
+    // kept at rev 2 whose source is gone has none stored, so a child's settled notice is told by its fixed wording
+    // (dshOrigin); an agent's or a teammate's message has no fixed wording and stays untold there.
+    userOrigins: { starts: ["Background subagent "], of: dshOrigin },
     // dsh's web tools; failures carry isError. Kept results came with rev 1.
     keptResults: { since: 1, webLookups: ["web_search", "web_fetch"] },
   },
@@ -378,6 +380,17 @@ function codexOrigin(text: string): EntryOrigin | null {
   const head = text.slice(leadEnd(text));
   if (/^<subagent_notification>(?:\r?\n|\{)/u.test(head)) return "task-notification";
   return /^<turn_aborted>(?:\r?\n|$)/u.test(head) || leadTrimmed(text) === "<turn_aborted>" ? "interrupt" : null;
+}
+
+/**
+ * A dsh user entry's origin from its text, for a copy kept without the origin its parse writes (rev 2 and a gone
+ * source): task-notification for a child's settled notice (`Background subagent <name> finished`, failed, stopped,
+ * cancelled or canceled); else null, since an agent's or a teammate's message has no fixed wording. Pure.
+ */
+function dshOrigin(text: string): EntryOrigin | null {
+  return /^Background subagent \S+ (?:finished|failed|stopped|cancelled|canceled)\b/u.test(text.slice(leadEnd(text)))
+    ? "task-notification"
+    : null;
 }
 
 /** What a Claude Code task notification reports (taskNotificationOf); each part is null when it has none. */
@@ -2425,7 +2438,24 @@ export function shownUserText(harness: string, role: string, origin: string | nu
   if (origin === "task-notification" && harness === "codex") return codexNotice(text);
   if (origin === "agent-message" && harness === "claude") return agentReport(text);
   const rest = text.replace(LEADING_REMINDERS, "");
-  return (rest.trim() === "" ? text : rest)
+  return pastesShown(rest.trim() === "" ? text : rest);
+}
+
+/**
+ * The system-reminder blocks text starts with (LEADING_REMINDERS), which a preview of a person's request leaves out
+ * (shownUserText); "" when it starts with none. Pure.
+ */
+export function leadingReminders(text: string): string {
+  return LEADING_REMINDERS.exec(text)?.[0] ?? "";
+}
+
+/**
+ * text with each pasted block's tags dropped and its words kept, after `[pasted <n> KB] ` for a paste of
+ * LARGE_PASTE_BYTES or more, and any other pasted_content tag dropped: how a preview shows pastes (shownUserText).
+ * Pure.
+ */
+export function pastesShown(text: string): string {
+  return text
     .replace(PASTED_BLOCK, (_whole, inner: string) => {
       const bytes = Buffer.byteLength(inner);
       return bytes < LARGE_PASTE_BYTES ? ` ${inner} ` : ` [pasted ${Math.round(bytes / 1024)} KB] ${inner} `;

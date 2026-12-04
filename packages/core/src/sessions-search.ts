@@ -20,6 +20,8 @@ import { CHUNK_FTS_DDL } from "./schema.ts";
 import {
   HARNESSES,
   type Harness,
+  leadingReminders,
+  pastesShown,
   shownTitle,
   shownUserText,
   type TaskNotification,
@@ -1083,8 +1085,10 @@ function excerptOf(text: string, queries: readonly string[]): { text: string; cu
  * The excerpt of an entry of harness, stored role and shown origin as a hit shows it: a Claude Code task notification
  * by what it reports (notificationExcerpt); any other entry by excerptOf of its text as a preview shows it
  * (shownUserText: a Codex notice's status and text, an agent message's report, no leading system reminder, pasted
- * blocks without their tags), unless no query word is left there and the whole text holds one (a word only a leading
- * reminder holds), when excerptOf of the whole text shows it. Pure.
+ * blocks without their tags). Only a person's request (no origin) whose query words are all left out with the
+ * system-reminder blocks it starts with shows them: excerptOf of the text with those blocks, its pastes still shown
+ * without their tags (pastesShown). A word only an envelope or a tag's attribute holds (an agent message's sender, a
+ * paste's id, a Codex notification's JSON key) never brings the envelope or the tag back. Pure.
  */
 export function entryExcerpt(
   harness: string,
@@ -1095,13 +1099,20 @@ export function entryExcerpt(
 ): { text: string; cut: boolean } {
   const notification = taskNotificationOf(harness, role, text);
   if (notification !== null) return notificationExcerpt(notification, queries);
-  const shown = shownUserText(harness, role, typeof origin === "string" ? origin : null, text);
-  const hidden =
+  const shownOrigin = typeof origin === "string" ? origin : null;
+  const shown = shownUserText(harness, role, shownOrigin, text);
+  if (
+    role === "user" &&
+    shownOrigin === null &&
     shown !== text &&
     queries.length > 0 &&
-    densestWord(shown, queries, EXCERPT_CHARS) === null &&
-    densestWord(text, queries, EXCERPT_CHARS) !== null;
-  return excerptOf(hidden ? text : shown, queries);
+    densestWord(shown, queries, EXCERPT_CHARS) === null
+  ) {
+    const reminders = leadingReminders(text);
+    if (reminders !== "" && densestWord(reminders, queries, EXCERPT_CHARS) !== null)
+      return excerptOf(pastesShown(text), queries);
+  }
+  return excerptOf(shown, queries);
 }
 
 /**

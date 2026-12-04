@@ -506,7 +506,7 @@ function missNote(
       : role === "tool"
         ? "user and assistant entries"
         : role === "user"
-          ? "assistant and tool entries"
+          ? "assistant entries, tool entries and notices"
           : "user and tool entries";
   const ways = [
     "other word forms (whole words match, without stemming)",

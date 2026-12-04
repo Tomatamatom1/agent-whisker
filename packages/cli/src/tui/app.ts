@@ -70,7 +70,8 @@ export function taskstateArgv(verb: (typeof TASKSTATE_VERBS)[number], ...args: s
 
 /**
  * The sessions of a `sessions search --group session` answer: a listing's sessions (without a query), or with a query
- * each group, its first hit's excerpt and place as its matching text, then the sessions found by their title (titled).
+ * each group, its first hit's excerpt, place, role and origin as its matching text, then the sessions found by their
+ * title (titled).
  */
 function sessionList(json: unknown): SessionJson[] {
   const answer = json as {
@@ -81,7 +82,15 @@ function sessionList(json: unknown): SessionJson[] {
   if (answer.groups === undefined) return answer.sessions ?? [];
   const groups = answer.groups.map(({ hits, ...session }): SessionJson => {
     const hit = hits?.[0];
-    return hit === undefined ? session : { ...session, excerpt: hit.excerpt, at: hit.at, role: hit.role };
+    return hit === undefined
+      ? session
+      : {
+          ...session,
+          excerpt: hit.excerpt,
+          at: hit.at,
+          role: hit.role,
+          ...(hit.origin === undefined ? {} : { origin: hit.origin }),
+        };
   });
   return [...groups, ...(answer.titled ?? [])];
 }

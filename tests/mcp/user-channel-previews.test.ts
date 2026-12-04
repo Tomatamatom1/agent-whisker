@@ -236,3 +236,25 @@ test("session_grep matches carry origin in core, MCP and the CLI", async (t) => 
   assert.match(text.stdout, /^3: user \(agent-message\): /mu);
   assert.match(text.stdout, /^0: user: /mu);
 });
+
+// G144: a query only an envelope's or a paste tag's attribute holds keeps the preview, never the raw text.
+test("a query found only in a stripped tag's attribute keeps the clean preview", async (t) => {
+  const { call } = await serve(t);
+  const hits = async (query: string) =>
+    (await call("session_search", { queries: [query], session: KESTREL, role: "all" })).hits as Hit[];
+  const sender = (await hits("cliff")).find((hit) => hit.at === 3);
+  assert.ok(sender !== undefined, "the agent message is found by its sender");
+  assert.equal(sender.origin, "agent-message");
+  assert.equal(sender.text, "The kestrel report: two boxes empty.");
+  for (const envelope of ["Another Claude session sent a message:", "<agent-message", "[Subagent hand-back]"])
+    assert.ok(!sender.text.includes(envelope), sender.text);
+  const paste = (await hits("86d3")).find((hit) => hit.at === 4);
+  assert.ok(paste !== undefined, "the paste is found by its tag's id");
+  assert.ok(paste.text.startsWith("[pasted 6 KB] kestrel log line"), paste.text);
+  assert.ok(!paste.text.includes("<pasted_content") && !paste.text.includes("</pasted_content"), paste.text);
+  // A Codex subagent notification found by a key of its JSON keeps its status and text.
+  const codex = (await call("session_search", { queries: ["agent_path"], session: HERON, role: "all" })).hits as Hit[];
+  const notice = codex.find((hit) => hit.at === 2);
+  assert.ok(notice !== undefined, "the notification is found by its JSON key");
+  assert.equal(notice.text, "Subagent completed · Twelve heron nests found.");
+});
