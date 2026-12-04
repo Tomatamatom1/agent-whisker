@@ -136,3 +136,24 @@ test("the library tool's comment names the query the judge ranked by as fallback
   assert.match(comment, /fallbackQuestion/);
   assert.match(source, /function questionFromQueries\(/);
 });
+
+test("the MCP and CLI guides state session_read's 9,600-byte default and its per-entry shares", () => {
+  assert.match(read("packages/mcp/src/tools/definitions.ts"), /export const SESSION_READ_TOOL_BYTES = 9600;/);
+  for (const path of [...pair("packages/mcp/README.md"), ...pair("packages/cli/README.md")]) {
+    const text = read(path);
+    assert.doesNotMatch(text, /12288|12 KB/, path);
+    assert.match(text, /9,600/, path);
+  }
+  for (const path of pair("packages/mcp/README.md")) {
+    const text = read(path);
+    assert.doesNotMatch(text, /4 KB 和 1 KB|4 KB and 1 KB/, path);
+    assert.match(text, /3,200/, path);
+    assert.match(text, /800/, path);
+  }
+  for (const path of [
+    "packages/mcp/src/tools/definitions.ts",
+    "packages/mcp/src/tools/sessions.ts",
+    "packages/core/src/sessions-read.ts",
+  ])
+    assert.doesNotMatch(read(path), /12 KB|12 \* 1024/, path);
+});

@@ -598,15 +598,32 @@ function summaryOf(parent: ReturnType<typeof parentLookup>, row: Record<string, 
 /** The UTF-8 bytes of a listed session's recent at most, its ellipsis included. */
 const RECENT_BYTES = 100;
 
+/** The characters of a listed session's latest user request that recentOf reads, far more than RECENT_BYTES holds. */
+const RECENT_CHARS = 1000;
+
 /**
- * SQL for the start of the latest user request of session s, for recent: its last shown user entry (SHOWN_ENTRY, so no
- * hidden command marker) that is what the conversation said (no origin, so no task notification or summary); NULL
- * when it has none. A request starting with `<` counts, such as one opening with HTML or a paste. The
- * (session_key, ordinal) index reads it backwards from the session's last entry.
+ * The text of the latest user request of each session listSessions lists, for recent: its last shown user entry
+ * (SHOWN_ENTRY, so no hidden command marker) that is what the conversation said (no origin, so no summary or kept
+ * result) and no Claude Code task notification, which taskNotificationOf tells by its text as session_read does, the
+ * origin column never holding it; undefined when it has none. A request starting with `<` counts, such as one opening
+ * with HTML, a paste, or a single line naming the notification tag. The (session_key, ordinal) index reads a
+ * session's user entries backwards from its last entry, and the read stops at the first such request, mostly the
+ * first or one of the few after it.
  */
-function recentEntry(db: DatabaseSync): string {
-  return `(SELECT substr(e.text, 1, 1000) FROM kept.entries e WHERE e.session_key = s.session_key AND e.role = 'user'
-    AND ${SHOWN_ENTRY} AND ${originColumn(db, "kept")} IS NULL ORDER BY e.ordinal DESC LIMIT 1)`;
+function latestRequest(db: DatabaseSync): (id: string) => string | undefined {
+  const requests = db.prepare(
+    `SELECT s.harness AS harness, e.text AS text FROM kept.sessions s
+      JOIN kept.entries e ON e.session_key = s.session_key
+      WHERE s.id = ? AND e.role = 'user' AND ${SHOWN_ENTRY} AND ${originColumn(db, "kept")} IS NULL
+      ORDER BY e.ordinal DESC`,
+  );
+  return (id) => {
+    for (const row of requests.iterate(id)) {
+      const text = String(row.text);
+      if (taskNotificationOf(String(row.harness), "user", text) === null) return text.slice(0, RECENT_CHARS);
+    }
+    return undefined;
+  };
 }
 
 /**
@@ -644,10 +661,10 @@ function listSessions(db: DatabaseSync, q: CheckedSearch): { sessions: SessionSu
     .all(...filter.params, q.limit + 1);
   const parent = parentLookup(db, "kept");
   // Asked for the listed sessions only, after the page is chosen: a backward index scan to each one's latest request.
-  const latest = db.prepare(`SELECT ${recentEntry(db)} AS recent FROM kept.sessions s WHERE s.id = ?`);
+  const latest = latestRequest(db);
   const sessions = rows.slice(0, q.limit).map((row) => {
     const summary = summaryOf(parent, row);
-    return { ...summary, ...recentOf(summary.title, latest.get(summary.session)?.recent) };
+    return { ...summary, ...recentOf(summary.title, latest(summary.session)) };
   });
   const last = sessions.at(-1);
   return {

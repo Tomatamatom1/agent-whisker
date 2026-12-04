@@ -349,7 +349,7 @@
         },
         "max_bytes": {
           "type": "integer",
-          "description": "UTF-8 budget; default 12288, no max."
+          "description": "UTF-8 budget; default 9600, no max."
         }
       },
       "required": [

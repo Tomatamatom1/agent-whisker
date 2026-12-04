@@ -13,11 +13,11 @@ import {
 } from "@agent-whisker/core";
 
 /**
- * session_read's default byte budget, smaller than core's (SESSION_READ_DEFAULT_BYTES, which the CLI keeps): 12 KB,
- * below the size from which a client such as Antigravity stores a tool's output in a file rather than showing it, so
- * a read is not followed by a second call to read that file. max_bytes still has no maximum.
+ * session_read's default byte budget, smaller than core's (SESSION_READ_DEFAULT_BYTES, which the CLI keeps): 9,600
+ * bytes, below the 10,000 from which a client such as Antigravity stores a tool's output in a file rather than showing
+ * it, so a read is not followed by a second call to read that file. max_bytes still has no maximum.
  */
-export const SESSION_READ_TOOL_BYTES = 12 * 1024;
+export const SESSION_READ_TOOL_BYTES = 9600;
 
 /**
  * MCP tool annotations of every tool: none changes the user's documents, sessions or registrations (a call may

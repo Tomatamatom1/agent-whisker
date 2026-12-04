@@ -329,7 +329,7 @@ test("the tool definitions match the frozen copy and stay within the size budget
   const bytes = Buffer.byteLength(JSON.stringify(result));
   assert.ok(bytes <= TOOLS_LIST_BUDGET, `tools/list is ${bytes} bytes, over the budget of ${TOOLS_LIST_BUDGET}`);
   t.diagnostic(`tools/list result: ${bytes} bytes (budget ${TOOLS_LIST_BUDGET})`);
-  assert.equal(bytes, 9493, `tools/list result is ${bytes} bytes; update TOOLS_LIST_BUDGET when it changes`);
+  assert.equal(bytes, 9492, `tools/list result is ${bytes} bytes; update TOOLS_LIST_BUDGET when it changes`);
   assert.equal(TOOLS_LIST_BUDGET, Math.ceil(bytes / 256) * 256, "budget is the smallest covering 256-byte multiple");
   for (const tool of result.tools as { name: string; inputSchema: unknown }[]) {
     const schema = Buffer.byteLength(JSON.stringify(tool.inputSchema));

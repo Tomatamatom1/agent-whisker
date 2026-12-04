@@ -1,7 +1,8 @@
 // session_read and session_search for long sessions, through the real MCP protocol on synthetic pi and Antigravity
 // sessions under a fake home: outline: true lists entries as one-line previews; a role filter that reached the end of
-// its entries says which later entries hold none; the default budget is 12 KB; an Antigravity user step's uploaded
-// images show as [image: name] marks; and a listing gives a long session's latest user request (recent).
+// its entries says which later entries hold none; the default budget is 9,600 bytes; an Antigravity user step's
+// uploaded images show as [image: name] marks; and a listing gives a long session's latest user request (recent), never
+// a Claude Code task notification after it.
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -9,12 +10,15 @@ import { type TestContext, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { sessionRoots } from "../../packages/core/src/index.ts";
 import { TOOL_DEFINITIONS } from "../../packages/mcp/src/tools/definitions.ts";
-import { dirAt } from "../cli/cli-helpers.ts";
+import { dirAt, fileAt } from "../cli/cli-helpers.ts";
 import { rawStep, userStep, writeConversation, writeSummaries } from "../core/antigravity-fixtures.ts";
 import { library, startServer, withStore } from "./mcp-helpers.ts";
 
-/** The session_read budget an answer keeps to without max_bytes: 12 KB, inline in a client's tool output. */
-const DEFAULT_READ_BYTES = 12 * 1024;
+/**
+ * The session_read budget an answer keeps to without max_bytes: 9,600 bytes, inline in a client's tool output, below
+ * the 10,000 bytes from which Antigravity stores a tool's output in a file instead.
+ */
+const DEFAULT_READ_BYTES = 9600;
 
 /** The bytes of an outline preview at most, its ellipsis included. */
 const PREVIEW_BYTES = 120;
@@ -83,9 +87,12 @@ test("session_read outline: true lists entries as one-line previews with their s
   writePi(lib.homeDir, "long", longSession());
   const server = await serve(t, lib);
   const outline = await server.read({ session: "long", outline: true, role: "user", from: 0 });
-  assert.equal(outline.items.length, 40, "every user request in one answer");
-  assert.equal(outline.next, undefined);
-  for (const [turn, item] of outline.items.entries()) {
+  assert.ok(outline.items.length >= 35, `${outline.items.length} user requests in one answer`);
+  // The rest of the forty come in the next read.
+  const rest = await server.read({ session: "long", outline: true, role: "user", from: outline.next });
+  assert.equal(rest.next, undefined);
+  assert.equal(outline.items.length + rest.items.length, 40, "every user request in two answers");
+  for (const [turn, item] of [...outline.items, ...rest.items].entries()) {
     assert.equal(item.who, "user");
     assert.ok(Buffer.byteLength(item.text) <= PREVIEW_BYTES, item.text);
     assert.ok(!/\s{2}|[\n\t]/.test(item.text), "whitespace is collapsed");
@@ -161,19 +168,21 @@ test("session_read with a role says when the entries after the answer hold none 
   assert.ok(!/hold no/.test(tools.note ?? ""), String(tools.note));
 });
 
-// Without max_bytes an answer keeps to 12 KB, which a client shows inline; max_bytes still raises it without a cap.
-test("session_read keeps to 12 KB by default and max_bytes raises it", async (t) => {
+// Without max_bytes an answer keeps to 9,600 bytes, which a client shows inline; max_bytes still raises it without a
+// cap.
+test("session_read keeps to 9,600 bytes by default and max_bytes raises it", async (t) => {
   const lib = library(t);
   writePi(lib.homeDir, "long", longSession());
   const server = await serve(t, lib);
   const read = TOOL_DEFINITIONS[4];
   assert.equal(read.name, "session_read");
   const maxBytes = (read.inputSchema.properties as Record<string, { description: string }>).max_bytes;
-  assert.match(maxBytes?.description ?? "", /default 12288/);
+  assert.match(maxBytes?.description ?? "", /default 9600,/);
   for (const args of [{ from: 0 }, { tail: 30 }, { at: 100, before: 20, after: 20 }]) {
     const text = await server.text("session_read", { session: "long", ...args });
     const bytes = Buffer.byteLength(text);
     assert.ok(bytes <= DEFAULT_READ_BYTES, `${JSON.stringify(args)}: ${bytes} bytes`);
+    assert.ok(bytes < 10_000, `${JSON.stringify(args)}: ${bytes} bytes stay below Antigravity's 10,000`);
     assert.ok(bytes > DEFAULT_READ_BYTES / 2, `${JSON.stringify(args)}: ${bytes} bytes fill the budget`);
   }
   const large = await server.text("session_read", { session: "long", from: 0, max_bytes: 64 * 1024 });
@@ -326,4 +335,70 @@ test("a session listing's recent is the latest request even when it starts with 
     listed.sessions.some((s) => s.title === "only a paste" && s.recent === undefined),
     JSON.stringify(listed.sessions),
   );
+});
+
+/** Writes a Claude Code session native under lib's home in /work/notified, one user or assistant message per row. */
+function writeClaudeRows(homeDir: string, native: string, rows: readonly (readonly ["user" | "assistant", string])[]) {
+  const lines = rows.map(([role, text], i) =>
+    JSON.stringify({
+      type: role,
+      sessionId: native,
+      cwd: "/work/notified",
+      timestamp: new Date(Date.UTC(2026, 10, 2, 9, i)).toISOString(),
+      message: { role, content: role === "user" ? text : [{ type: "text", text }] },
+    }),
+  );
+  fileAt(join(homeDir, ".claude", "projects", "-work-notified", `${native}.jsonl`), `${lines.join("\n")}\n`);
+}
+
+// recent skips the Claude Code task notifications after a session's latest request, whether one names a single task or
+// a stopped batch of twelve, as session_read marks them: the request before them is recent. A visible request that
+// only starts with markup, even a single line opening with the notification tag, is still recent.
+test("a session listing's recent skips Claude Code task notifications", async (t) => {
+  const lib = library(t);
+  const single = [
+    "<task-notification>",
+    "<task-id>a1b2c3d4e5f60718</task-id>",
+    "<status>completed</status>",
+    '<summary>Agent "Check the logs" finished</summary>',
+    "<result>All clear.</result>",
+    "</task-notification>",
+  ].join("\n");
+  const batch = [
+    "<task-notification>",
+    ...Array.from({ length: 12 }, (_, i) => `<task-id>b${String(i).padStart(15, "0")}</task-id>`),
+    "<status>stopped</status>",
+    "<summary>12 background tasks were stopped</summary>",
+    "</task-notification>",
+  ].join("\n");
+  writeClaudeRows(lib.homeDir, "6d1f0b2c-0000-4000-8000-0000000000a1", [
+    ["user", "老标题提问"],
+    ["assistant", "好的。"],
+    ["user", "帮我执行吧"],
+    ["assistant", "开始执行。"],
+    ["user", single],
+    ["assistant", "日志没有问题。"],
+    ["user", batch],
+  ]);
+  writeClaudeRows(lib.homeDir, "6d1f0b2c-0000-4000-8000-0000000000a2", [
+    ["user", "Lay out the sidebar."],
+    ["assistant", "Laid out."],
+    ["user", "<div> why does this flex child overflow its container?"],
+  ]);
+  writeClaudeRows(lib.homeDir, "6d1f0b2c-0000-4000-8000-0000000000a3", [
+    ["user", "Read the hook docs."],
+    ["assistant", "Read."],
+    ["user", "<task-notification> what is this tag?"],
+  ]);
+  const server = await serve(t, lib);
+  const read = await server.read({ session: "6d1f0b2c-0000-4000-8000-0000000000a1", tail: 3 });
+  const origins = read.items.map((item) => (item as { origin?: string }).origin);
+  assert.deepEqual(origins.slice(-1), ["task-notification"], JSON.stringify(read.items));
+  const listed = (await server.call("session_search", { harness: "claude" })).value as {
+    sessions: { title: string; recent?: string }[];
+  };
+  const recent = (title: string) => listed.sessions.find((s) => s.title === title)?.recent;
+  assert.equal(recent("老标题提问"), "帮我执行吧", JSON.stringify(listed.sessions));
+  assert.equal(recent("Lay out the sidebar."), "<div> why does this flex child overflow its container?");
+  assert.equal(recent("Read the hook docs."), "<task-notification> what is this tag?");
 });
