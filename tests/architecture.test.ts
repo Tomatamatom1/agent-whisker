@@ -74,6 +74,16 @@ const CORE_PLATFORM_READS = {
   "packages/core/src/session-files.ts": 2,
   "packages/core/src/sources.ts": 1,
 };
+// The store's own files and directories (store.lock, truth/, derived/ and their databases) are core's: outside core a
+// string names one only as a message or as a value core's API takes, each listed here, so no other package builds a
+// path into the store.
+const STORE_NAMES_ALLOWED = {
+  "packages/cli/src/commands/doctor.ts": ["truth/sessions.db cannot be read: "],
+  "packages/cli/src/commands/index-command.ts": ["derived/ was removed and rebuilt from truth/"],
+  "packages/cli/src/commands/sessions.ts": ["truth/sessions.db: "],
+  "packages/service/src/runtime.ts": ["index.db", "sessions.db"],
+};
+const STORE_NAME = /(?:^|[/\\])(?:store\.lock|truth|derived|(?:journal|state|index|sessions)\.db)(?:[/\\]|$)/u;
 const HOME_VARIABLES = new Set<string>(
   SESSION_SOURCES.flatMap(({ root }) =>
     [root.variable, "directory" in root ? root.directory : null].filter((name) => name != null),
@@ -118,6 +128,7 @@ function inspect(source: string, path?: string) {
   }
   let platform = 0;
   const homeVars = new Set<string>();
+  const storeNames = new Set<string>();
   for (const node of nodesOf(
     ast,
     "MemberExpression",
@@ -164,9 +175,18 @@ function inspect(source: string, path?: string) {
               ? node.value.raw
               : "";
       for (const word of text.match(/\b[A-Z][A-Z_]+\b/g) ?? []) if (HOME_VARIABLES.has(word)) homeVars.add(word);
+      if ((node.type === "StringLiteral" || node.type === "TemplateElement") && STORE_NAME.test(text))
+        storeNames.add(text);
     }
   }
-  return { specs, environment: [...environment].sort(), io: [...io].sort(), platform, homeVars: [...homeVars].sort() };
+  return {
+    specs,
+    environment: [...environment].sort(),
+    io: [...io].sort(),
+    platform,
+    homeVars: [...homeVars].sort(),
+    storeNames: [...storeNames].sort(),
+  };
 }
 
 const sources = files(["packages/**/*.{ts,js,mjs,cjs}", taskstate]).map((path) => ({
@@ -300,6 +320,33 @@ test("only core and the service's run/service.lock single-instance lock import S
     ["packages/service/src/files.ts"],
   );
   assert.ok(sqlite(inspect("import('node:sqlite')").specs) && !sqlite(inspect("'node:sqlite'").specs));
+});
+test("outside core, strings name the store's files only as the listed messages and API values", () => {
+  assert.deepEqual(
+    Object.fromEntries(
+      sources
+        .filter((source) => source.pkg !== "core" && source.storeNames.length)
+        .map((source) => [source.path, source.storeNames]),
+    ),
+    STORE_NAMES_ALLOWED,
+  );
+  assert.deepEqual(
+    inspect("join(home, 'truth', 'journal.db'); `/derived/x` + home; 'store.lock'; 'untruthful'; // derived/")
+      .storeNames,
+    ["/derived/x", "journal.db", "store.lock", "truth"],
+  );
+});
+test("tests reach the developer's own home only through fake-machine's existence guard", () => {
+  // A test works in a temporary home; guardRealEnvironment only checks that the real one's install paths still exist
+  // or not, as before the test.
+  const tests = files(["tests/**/*.ts"]).filter((path) => !path.startsWith("tests/fixtures/"));
+  assert.ok(tests.length > 100, "the tests are found");
+  assert.deepEqual(
+    tests.filter(
+      (path) => path !== "tests/architecture.test.ts" && inspect(read(path), path).environment.includes("homedir"),
+    ),
+    ["tests/cli/fake-machine.ts"],
+  );
 });
 test("session root variable names come from core's rows, even in messages", () => {
   assert.deepEqual(

@@ -49,15 +49,12 @@ test("the architecture guide says truth/blobs/ holds extracted text and outline,
   }
 });
 
-test("AGENTS.md describes the service's SQLite import as the run/service.lock single-instance lock", () => {
-  const agents = read("AGENTS.md");
-  assert.doesNotMatch(agents, /read-only identity probe/);
-  assert.match(agents, /`run\/service\.lock`/);
-  assert.match(agents, /git worktree/);
+test("the architecture test calls the service's SQLite import its single-instance lock", () => {
   assert.doesNotMatch(read("tests/architecture.test.ts"), /read-only identity probe/);
+  assert.match(read("tests/architecture.test.ts"), /run\/service\.lock single-instance lock/);
 });
 
-test("SECURITY.md states the same backport rule as AGENTS.md", () => {
+test("SECURITY.md states the backport rule: a backport does not take GitHub Latest", () => {
   assert.match(read("SECURITY.md"), /does not take GitHub Latest/);
   assert.doesNotMatch(read("SECURITY.md"), /Only the newest release gets fixes\.\n/);
 });

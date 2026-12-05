@@ -29,7 +29,7 @@ pages are written in English, each with a Chinese version beside it (`*.zh-CN.md
 | Add a kind of file | [core](../packages/core/README.md#adding-a-kind-of-file) | one row in `packages/core/src/extractors.ts`, with fixtures |
 | Add an agent program's sessions | [core](../packages/core/README.md#adding-an-agent-program) | one row of `SESSION_SOURCES` in `packages/core/src/session-files.ts`, with made-up fixtures |
 | Measure tool-call flow | [flow](../evals/flow/README.md) | `node evals/flow/run.ts` |
-| Check a change before handing it off | [AGENTS.md](../AGENTS.md#commands) | `run typecheck`, `run lint`, `node --test <files>`; CI runs `run check` |
+| Check a change before handing it off | [package.json](../package.json) | `run typecheck`, `run lint`, `node --test <files>`; CI runs `run check` |
 
 `search` and `sessions search` take one query per positional argument: up to 8 queries, each at most 1024 UTF-8 bytes. Quote multiple words to make one query, e.g. `agent-whisker search "audit risk"`.
 

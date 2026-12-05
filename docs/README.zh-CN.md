@@ -27,7 +27,7 @@ README、各包指南、本页、架构页、路线图，以及内容评测和�
 | 支持一种新的文件类型 | [core](../packages/core/README.zh-CN.md#添加一种文件类型) | 在 `packages/core/src/extractors.ts` 里加一行，并附上测试数据 |
 | 接入一个 agent 程序的会话 | [core](../packages/core/README.zh-CN.md#接入一个-agent-程序) | 在 `packages/core/src/session-files.ts` 的 `SESSION_SOURCES` 里加一行，并附上虚构的测试数据 |
 | 评测工具调用流程 | [调用流程](../evals/flow/README.zh-CN.md) | `node evals/flow/run.ts` |
-| 交付之前检查一项改动 | [AGENTS.md](../AGENTS.md#commands) | `run typecheck`、`run lint`、`node --test <files>`；CI 运行 `run check` |
+| 交付之前检查一项改动 | [package.json](../package.json) | `run typecheck`、`run lint`、`node --test <files>`；CI 运行 `run check` |
 
 `search` 和 `sessions search` 把每个位置参数当作一条查询，最多 8 条，每条最多 1024 个 UTF-8 字节。用引号把多个词作为一条查询，例如 `agent-whisker search "audit risk"`。
 
