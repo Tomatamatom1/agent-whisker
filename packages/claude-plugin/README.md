@@ -42,11 +42,14 @@ background to be woken when another session has new entries or has stopped chang
   with the matcher `^Explore$`: there the line counts the main session too and names
   `mcp__agent-whisker__session_search`. UserPromptSubmit runs `agent-whisker hook claude` beside the task-state
   handler too, unless `AGENT_WHISKER_PROMPT_POINTER` is `off` (in any case, spaces around it ignored), which its shell
-  line tests before `node` starts, so that off costs a shell and nothing more. When two of the rare words of the
-  prompt's first 400 bytes (in Chinese or Japanese, pairs of adjacent characters, as the index holds such text) are
-  held together in an entry of an earlier main session, it gives one line: the two words as typed, how many main
-  sessions hold them, the date of the latest such entry, and the call `mcp__agent-whisker__session_search` with them;
-  never text of a record. A pair is said once in a session and a
+  line tests before `node` starts, so that off costs a shell and nothing more. It skips recognized program-generated turns, compaction continuations, prompts over
+  800 UTF-8 bytes and requests that specify supplied material as the source. It looks for topic words in the first
+  400 bytes of visible text (the byte limit applies before stripping markup and envelope IDs). It uses Jieba parts of
+  speech and dictionary compounds for Chinese, and filters English grammatical words and common request verbs.
+  One entry of an earlier main session must contain both a rare topic word (at most 5% of main sessions, with a
+  minimum threshold of one) and a second specific word (at most 20%, minimum two). The line gives the two words,
+  the session count, the latest matching date and a `mcp__agent-whisker__session_search` call that can include other
+  rare topic words from the prompt. A pair is said once in a session and a
   session gets at most three such lines; the pairs said are kept in a small file of the session's under
   `<home>/run/hook/`, removed after a week. A prompt that begins with `/`, a hook that has not decided within its budget
   (300 ms from its process's start, or the whole number of milliseconds from 50 to 5000 that

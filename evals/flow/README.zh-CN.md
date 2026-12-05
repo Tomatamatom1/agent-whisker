@@ -129,7 +129,7 @@ node evals/flow/delegate.ts --report <dir2>                              # 汇�
 
 ## 提示组
 
-这次运行拿到钩子组的开头那一行；以前的会话在同一个条目里含有提示词中两个罕见的词时，还拿到插件的 `UserPromptSubmit` 钩子在提示词处本该给出的那一行；其他钩子都不运行。它的设置文件就是钩子组的设置文件，多一个 `UserPromptSubmit` 上的钩子，运行同一条命令 `'<world>/bin/agent-whisker' hook claude 2>/dev/null; exit 0`（超时 10 秒），就像插件在那里运行 `agent-whisker hook claude`；`claude` 的环境里没有 `AGENT_WHISKER_PROMPT_POINTER`，所以这一行是开着的。这个钩子在沙箱外运行，输入是提示词、会话 id 和它的目录，转接脚本只读世界的存储；这个钩子唯一写下的，是它自己记录说过的词对的文件，在世界的 `store/run/hook/` 下。
+这次运行拿到钩子组的开头那一行；如果某个以前的主会话在同一条目中含有用户短提示（最多 800 个 UTF-8 字节）前 400 字节中的一个罕见主题词和另一个具体词，匹配时排除标记，还拿到插件的 `UserPromptSubmit` 钩子在提示词处本该给出的那一行；其他钩子都不运行。它的设置文件就是钩子组的设置文件，多一个 `UserPromptSubmit` 上的钩子，运行同一条命令 `'<world>/bin/agent-whisker' hook claude 2>/dev/null; exit 0`（超时 10 秒），就像插件在那里运行 `agent-whisker hook claude`；`claude` 的环境里没有 `AGENT_WHISKER_PROMPT_POINTER`，所以这一行是开着的。这个钩子在沙箱外运行，输入是提示词、会话 id 和它的目录，转接脚本只读世界的存储；这个钩子唯一写下的，是它自己记录说过的词对的文件，在世界的 `store/run/hook/` 下。
 
 转接脚本也记下这次调用，连同它打印的字节数和事件 `UserPromptSubmit`，每次运行的摘要把字节数记为 `promptHook`：大于 0 表示给出了这一行。它说的是哪一对词，在这次运行的记录里 `UserPromptSubmit` 的钩子事件中。在 `hooks,prompt` 上跑一批用途场景，可以按场景比较做了存储调用的运行、回答含有那些事实的运行，以及这一行给出了几次；`evidence` 场景的答案就在提示词里，它们显示在那里给出的一行会不会改变模型所做的调用。
 
