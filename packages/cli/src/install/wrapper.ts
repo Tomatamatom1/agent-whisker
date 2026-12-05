@@ -6,6 +6,7 @@ import { lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { basename, dirname, join, posix, win32 } from "node:path";
 import {
   AGENTS_ENV,
+  EXTRACT_ENV,
   HARNESSES,
   type Host,
   RERANK_ENV,
@@ -40,9 +41,9 @@ const PROGRAM_HOMES = new Map(
 
 /**
  * The settings the launcher carries besides the agent list, in the order it writes them: the rerank switch, URL, model
- * and threshold, the second stage's URL and model and the loopback tier switch, the library description, folder switch
- * and whisker line, the key-store selection, and any custom session roots. The launcher carries key-store selection,
- * not the keys themselves.
+ * and threshold, the second stage's URL and model and the loopback tier switch, the extraction switch, URL and model,
+ * the library description, folder switch and whisker line, the key-store selection, and any custom session roots. The
+ * launcher carries key-store selection, not the keys themselves: neither RERANK_ENV.key nor EXTRACT_ENV.key.
  */
 export const CARRIED = [
   RERANK_ENV.enabled,
@@ -52,6 +53,9 @@ export const CARRIED = [
   RERANK_ENV.choiceUrl,
   RERANK_ENV.choiceModel,
   RERANK_ENV.local,
+  EXTRACT_ENV.enabled,
+  EXTRACT_ENV.url,
+  EXTRACT_ENV.model,
   LIBRARY_DESCRIPTION_ENV,
   LIBRARY_FOLDERS_ENV,
   PRAISE_ENV,
@@ -67,10 +71,10 @@ type Kept = Readonly<Record<string, string>>;
  * launcher's own lines (readWrapper's values), each written when the installing environment does not set it; agents:
  * the agent list to carry (a list of ids; null or left out, no line: every program).
  * host supplies the Node (launcherNode), the home directory and the install-time environment; home is the data directory. The rerank
- * switch, URL, model and threshold, the owner's library description, the folder switch and the whisker line's
- * PRAISE_ENV (all three read by the MCP server) that are set are carried over, so every client that starts the launcher gets them, with the runtime
- * environment taking precedence (empty values included). The rerank key is not: it is a secret, and the launcher is
- * readable by other local users (0755).
+ * switch, URL, model and threshold, the extraction switch, URL and model, the owner's library description, the folder
+ * switch and the whisker line's PRAISE_ENV (all three read by the MCP server) that are set are carried over, so every
+ * client that starts the launcher gets them, with the runtime environment taking precedence (empty values included).
+ * The rerank and extraction keys are not: they are secrets, and the launcher is readable by other local users (0755).
  * The description and PRAISE_ENV are written as the server would read them (cleanLibraryDescription: one line of at most
  * 200 bytes), so neither can add a line the readers below would take for the launcher's own. A description with nothing
  * left after cleaning gets no line; such a PRAISE_ENV is written empty, which gives no whisker line, where leaving it out

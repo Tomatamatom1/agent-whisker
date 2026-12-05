@@ -60,6 +60,7 @@ import {
   statuses,
   treeState,
   UID,
+  windowsHost,
 } from "./fake-machine.ts";
 
 // install and doctor accept the range the root package.json's engines states and reject every other version,
@@ -310,6 +311,57 @@ test("wrapper carries the rerank cascade settings after the single-stage ones", 
     { env: { AGENT_WHISKER_RERANK_CHOICE_MODEL: "runtime" }, timeout: 5000 },
   );
   assert.equal(run.status, 0, run.stderr.toString());
+});
+
+// install --apply wrapper carries the extraction switch, URL and model (EXTRACT_ENV, read by the MCP server's extract
+// tool and by doctor) in both launcher shapes, the POSIX script and the Windows settings file, right after the rerank
+// loopback switch. A later install without them keeps the earlier launcher's values; one that sets them, empty
+// included, writes those. The extraction key is a secret and the launcher is world-readable, so it is never carried.
+test("install --apply wrapper carries the extraction settings but never its key", async (t) => {
+  assert.deepEqual(CARRIED.slice(6, 10), [
+    "AGENT_WHISKER_RERANK_LOCAL",
+    "AGENT_WHISKER_EXTRACT",
+    "AGENT_WHISKER_EXTRACT_URL",
+    "AGENT_WHISKER_EXTRACT_MODEL",
+  ]);
+  const secret = "made-up-extract-secret";
+  const first = {
+    AGENT_WHISKER_EXTRACT: "on",
+    AGENT_WHISKER_EXTRACT_URL: "http://127.0.0.1:18191/v1/chat/completions",
+    AGENT_WHISKER_EXTRACT_MODEL: "made-up-vision",
+  };
+  const shapes = [
+    ["POSIX", (machine: FakeMachine, env: Record<string, string>) => machine.host({ env }), "agent-whisker"],
+    [
+      "Windows",
+      (machine: FakeMachine, env: Record<string, string>) => windowsHost(machine, { env }),
+      "agent-whisker.mjs",
+    ],
+  ] as const;
+  for (const [shape, hostOf, file] of shapes) {
+    if (shape === "POSIX" && MADE_UP_MACOS) continue;
+    const machine = fakeMachine(t);
+    const launcher = join(machine.homeDir, ".local", "bin", file);
+    const install = async (env: Record<string, string>, status = "applied") => {
+      const done = await installJson(hostOf(machine, { ...env, AGENT_WHISKER_EXTRACT_KEY: secret }), [
+        "--apply",
+        "wrapper",
+      ]);
+      assert.equal(done.byId.wrapper?.status, status, `${shape}: ${done.byId.wrapper?.detail}`);
+      const text = readFileSync(launcher, "utf8");
+      assert.ok(!text.includes("AGENT_WHISKER_EXTRACT_KEY") && !text.includes(secret), `${shape}: ${text}`);
+      const values = readWrapper(launcher)?.values ?? {};
+      return Object.fromEntries(Object.entries(values).filter(([name]) => name.startsWith("AGENT_WHISKER_EXTRACT")));
+    };
+    assert.deepEqual(await install(first), first, shape);
+    assert.deepEqual(await install({}, "ok"), first, `${shape}: a later install without them keeps them`);
+    const second = {
+      AGENT_WHISKER_EXTRACT: "",
+      AGENT_WHISKER_EXTRACT_URL: "https://extract.test/v1/chat/completions",
+      AGENT_WHISKER_EXTRACT_MODEL: "other-vision",
+    };
+    assert.deepEqual(await install(second), second, `${shape}: set values replace the kept ones`);
+  }
 });
 
 // The second stage's URL is held to the first's rules: a user name or password, or a credential in its query, would
