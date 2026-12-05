@@ -211,7 +211,7 @@ function promptBody(text: string): string {
 }
 
 const SUPPLIED_SOURCE =
-  /^(?:(?:please )?(?:answer|respond|summari[sz]e|extract|work) (?:only |solely )?(?:from|using|based on) (?:[\w-]+ ){0,5}(?:files?|attachments?|instructions?|excerpts?|passages?|context)\b|(?:请)?(?:仅|只)(?:根据|依据|使用|用)(?:下文|上文|附件|给出的|提供的|当前上下文))/iu;
+  /^(?:(?:please )?(?:answer|respond|summari[sz]e|extract|work) (?:only |solely )?(?:from|using|based on) (?:(?:only|solely|the) )*(?:(?:supplied|provided|attached|following|above|current|project|these|this) )(?:[\w-]+ ){0,2}(?:files?|attachments?|instructions?|excerpts?|passages?|context)\b|(?:请)?(?:仅|只)(?:根据|依据|使用|用)(?:下文|上文|附件|给出的|提供的|当前上下文))/iu;
 
 // Jieba gives English words a single "eng" tag. Handle closed classes, ordinary adverbs,
 // forms of address and inflections of common request verbs before consulting session frequencies.
@@ -248,6 +248,8 @@ function topicWord(word: string, pos: string | undefined): boolean {
   // The HMM can fuse a pronoun with a particle; reduplications often address someone or soften a request.
   if (/^[我你您他她它咱这那哪几]/u.test(word) || /^(.)[不没]?\1$/u.test(word)) return false;
   if (/^(?:n(?!r)|j$|x$)/u.test(pos)) return true;
+  // A degree modifier can start a dictionary noun phrase while still contributing no subject of its own.
+  if ((pos === "a" || pos === "d") && /^[最更较太]/u.test(word)) return false;
   return /^(?:v|a$|d$)/u.test(pos) && hasNounCompound(word);
 }
 
