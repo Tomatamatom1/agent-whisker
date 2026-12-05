@@ -1,5 +1,5 @@
 // Index and query tokenization share normalization and script boundaries, but use different Jieba modes.
-import { cut, cut_for_search } from "jieba-wasm";
+import { cut, cut_for_search, tag } from "jieba-wasm";
 import { invalidArgument } from "./errors.ts";
 
 export const TOKENIZER_REV = "t3";
@@ -65,14 +65,25 @@ export function tokenizeForIndex(text: string): { terms: string; pairs: string }
   return { terms, pairs: runs.join(" 0 ") };
 }
 
-type Run = { cjk: boolean; text: string };
+type Run = { cjk: boolean; text: string; pos?: string };
 
 /** Segment mixed text into Jieba query words and non-CJK blocks, preserving technical identifiers as typed. */
-export function queryRuns(text: string): Run[] {
-  return splitQuery(text);
+export function queryRuns(text: string, { tagCjk = false } = {}): Run[] {
+  return splitQuery(text, undefined, tagCjk);
 }
 
-function splitQuery(text: string, attached?: Set<Run>): Run[] {
+/** Does the dictionary use this stem in a nominal compound? Disable HMM guessing so a new
+ * concatenation cannot count as evidence. Suffixes cover tools, measures, periods, roles and records. */
+export function hasNounCompound(stem: string): boolean {
+  for (const suffix of "器机表率量额期员业款法案") {
+    const compound = stem + suffix;
+    const first = tag(compound, false)[0];
+    if (first?.word === compound && /^(?:n|t$)/u.test(first.tag)) return true;
+  }
+  return false;
+}
+
+function splitQuery(text: string, attached?: Set<Run>, tagCjk = false): Run[] {
   const runs: Run[] = [];
   const other = (block: string, leftCjk: boolean, rightCjk: boolean): void => {
     for (const match of block.matchAll(/\S+/gu)) {
@@ -89,7 +100,11 @@ function splitQuery(text: string, attached?: Set<Run>): Run[] {
   for (const match of value.matchAll(CJK_RUN)) {
     other(value.slice(end, match.index), end > 0, true);
     const run = match[0];
-    for (const word of SINGLE.test(run) ? [run] : cut(run, true)) runs.push({ cjk: true, text: word });
+    if (tagCjk) {
+      for (const token of tag(run, true)) runs.push({ cjk: true, text: token.word, pos: token.tag });
+    } else {
+      for (const word of SINGLE.test(run) ? [run] : cut(run, true)) runs.push({ cjk: true, text: word });
+    }
     end = match.index + run.length;
   }
   other(value.slice(end), end > 0, false);

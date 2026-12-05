@@ -10,11 +10,14 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, wri
 import { dirname, join } from "node:path";
 import {
   type Harness,
+  hasNounCompound,
+  hidesUserText,
   isPlainObject,
   queryRuns,
   queryWords,
   SESSION_MAX_QUERIES,
   type Store,
+  userOriginOf,
 } from "@agent-whisker/core";
 import { counted, displayField } from "./command.ts";
 
@@ -68,10 +71,13 @@ export function pointer(store: Store, ask: PointerAsk): string[] {
 /** Two of the prompt's candidates, as the user typed them, rarer first: the line names them in this order. */
 type Pair = readonly [string, string];
 
-type Candidate = { word: string; cjk: boolean; priority: number };
+type Candidate = { word: string; cjk: boolean; priority: number; topic: boolean };
 
 /** Only this much of a prompt counts, in UTF-8 bytes, cut between characters. */
 const PROMPT_BYTES = 400;
+
+/** Ignore document-length turns: the inspected prefix must cover at least half the prompt. */
+const MAX_PROMPT_BYTES = 2 * PROMPT_BYTES;
 
 /** A prompt with fewer distinct candidates gets no line. */
 const PROMPT_MIN_CANDIDATES = 3;
@@ -89,8 +95,12 @@ export const PROMPT_LINES = 3;
 
 const STOPWORDS = new Set(
   (
-    "我们 你们 他们 她们 自己 这个 那个 这些 那些 今天 明天 昨天 现在 刚才 晚上 早上 天气 什么 怎么 怎么样 好呢 看看 试试 帮我 帮忙 请问 觉得 可以 需要 应该 多少 一下 能不能 还是 然后 现在是 " +
-    "the and for with what how this that these those who when where why which any some you your yours they them their our ours she her him his its are was were been being have has had can could will would should may might must shall does did not but from into about please help tell want need think today tomorrow tonight now weather morning evening yesterday"
+    "我们 你们 他们 她们 自己 这个 那个 这些 那些 今天 明天 昨天 现在 刚才 晚上 早上 天气 什么 怎么 怎么样 好呢 看看 试试 帮我 帮忙 请问 觉得 可以 需要 应该 多少 一下 能不能 还是 然后 现在是 请教 检查 修改 查看 处理 亲爱 亲爱的 各位 老师 朋友 同学 兄弟 伙计 " +
+    "the and for with what how this that these those who when where why which any some you your yours they them their our ours she her him his its are was were been being have has had can could will would should may might must shall does did not but from into about please help tell want need think today tomorrow tonight now weather morning evening yesterday " +
+    "again already also always never often just still soon then there here ever once else much many more most " +
+    "very too only even well each every either both other another such since than though while whether " +
+    "until after before between because through without under over upon yet yes nor off out all " +
+    "sir madam dear darling honey buddy mate baby folks friend"
   ).split(" "),
 );
 
@@ -113,13 +123,17 @@ export function promptPointer(
   ask: PointerAsk,
   memory: PromptMemory,
 ): { line: string; pair: Pair } | null {
-  // No more UTF-16 code units than bytes can lie in the first PROMPT_BYTES bytes; candidatesOf cuts at the byte.
-  const text = (ask.prompt ?? "").slice(0, PROMPT_BYTES).toWellFormed();
-  if (text.trimStart().startsWith("/")) return null;
+  const text = ask.prompt ?? "";
+  if (memory.overdue() || text.length > MAX_PROMPT_BYTES || Buffer.byteLength(text) > MAX_PROMPT_BYTES) return null;
+  const head = text.trimStart();
+  if (head.startsWith("/") || hidesUserText(ask.harness, text) || userOriginOf(ask.harness, text)) return null;
+  // Stored Claude summaries have isCompactSummary; the prompt hook only receives their rendered text.
+  if (ask.harness === "claude" && head.startsWith("This session is being continued from a previous conversation"))
+    return null;
   const all = candidatesOf(text);
   if (all.length < PROMPT_MIN_CANDIDATES) return null;
   const candidates = all
-    .filter(({ word }) => !STOPWORDS.has(word.toLowerCase()))
+    .filter(({ topic }) => topic)
     .sort((a, b) => b.priority - a.priority || [...b.word].length - [...a.word].length || tieBreak(a, b))
     .slice(0, PROMPT_CANDIDATES);
   if (candidates.length < 2 || memory.overdue()) return null;
@@ -176,6 +190,67 @@ export function promptPointer(
   return null;
 }
 
+// Consume whole markup, including quoted '>' and a tag/comment left open at the byte boundary.
+const MARKUP =
+  /<!--[\s\S]*?(?:-->|$)|<(\/?)[!?]?([\p{L}_:][\p{L}\p{N}_.:-]*)(?:[^>"']|"[^"]*(?:"|$)|'[^']*(?:'|$))*(?:>|$)/gu;
+
+/** Keep text nodes, excluding the value of envelope ID fields as well as the tags themselves. */
+function promptBody(text: string): string {
+  let body = "";
+  let end = 0;
+  let idField: string | undefined;
+  for (const match of text.matchAll(MARKUP)) {
+    if (!idField) body += `${text.slice(end, match.index)} `;
+    const [, closing, name] = match;
+    if (closing && name === idField) idField = undefined;
+    else if (!closing && !idField && name && /(?:^|[-_:.])(?:id|uuid)$|Id$|ID$/u.test(name) && !match[0].endsWith("/>"))
+      idField = name;
+    end = match.index + match[0].length;
+  }
+  return (idField ? body : body + text.slice(end)).trimStart();
+}
+
+const SUPPLIED_SOURCE =
+  /^(?:(?:please )?(?:answer|respond|summari[sz]e|extract|work) (?:only |solely )?(?:from|using|based on) (?:[\w-]+ ){0,5}(?:files?|attachments?|instructions?|excerpts?|passages?|context)\b|(?:请)?(?:仅|只)(?:根据|依据|使用|用)(?:下文|上文|附件|给出的|提供的|当前上下文))/iu;
+
+// Jieba gives English words a single "eng" tag. Handle closed classes, ordinary adverbs,
+// forms of address and inflections of common request verbs before consulting session frequencies.
+const GENERIC_VERBS = new Set(
+  (
+    "ask answer check change choose continue decide explain figure find fix get give go help investigate keep know " +
+    "let look make mean mention need please put read remove review run say see seem set show start stop " +
+    "take tell think try understand use want wonder work write"
+  ).split(" "),
+);
+
+function englishFiller(word: string): boolean {
+  if (GENERIC_VERBS.has(word)) return true;
+  if (
+    /(?:ly|self|selves)$|^(?:any|every|some|no)(?:one|body|thing|where)$|^(?:who|whom|what|which|when|where|how)ever$/u.test(
+      word,
+    )
+  )
+    return true;
+  const stem = word.replace(/(?:ing|ed|es|s)$/u, "");
+  return (
+    stem !== word &&
+    [stem, `${stem}e`, stem.replace(/(.)\1$/u, "$1"), stem.replace(/i$/u, "y"), word.slice(0, -1)].some((form) =>
+      GENERIC_VERBS.has(form),
+    )
+  );
+}
+
+/** Prefer substantive readings. For ambiguous parts of speech require independent dictionary evidence
+ * of a nominal use, so a bare action or adverb cannot qualify just because it is rare in this store. */
+function topicWord(word: string, pos: string | undefined): boolean {
+  if (STOPWORDS.has(word.toLowerCase())) return false;
+  if (pos === undefined) return !englishFiller(word.toLowerCase());
+  // The HMM can fuse a pronoun with a particle; reduplications often address someone or soften a request.
+  if (/^[我你您他她它咱这那哪几]/u.test(word) || /^(.)[不没]?\1$/u.test(word)) return false;
+  if (/^(?:n(?!r)|j$|x$)/u.test(pos)) return true;
+  return /^(?:v|a$|d$)/u.test(pos) && hasNounCompound(word);
+}
+
 /** Distinct words in the byte-limited prompt: Jieba words and intact identifiers, never single CJK characters. */
 function candidatesOf(text: string): Candidate[] {
   const bytes = Buffer.from(text, "utf8");
@@ -184,7 +259,10 @@ function candidatesOf(text: string): Candidate[] {
   while (end < bytes.length && end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end--;
   const seen = new Set<string>();
   const candidates: Candidate[] = [];
-  for (const { cjk, text: run } of queryRuns(bytes.subarray(0, end).toString("utf8"))) {
+  const visible = promptBody(bytes.subarray(0, end).toString("utf8"));
+  // A request that names the supplied material as its answer source has no use for a history lookup.
+  if (SUPPLIED_SOURCE.test(visible)) return [];
+  for (const { cjk, text: run, pos } of queryRuns(visible, { tagCjk: true })) {
     const words = cjk
       ? [run]
       : run.split(HYPHENATED).flatMap((part, index) => (index % 2 ? [part] : (part.match(OTHER_WORDS) ?? [])));
@@ -194,7 +272,7 @@ function candidatesOf(text: string): Candidate[] {
       if (length < (cjk ? 2 : WORD_MIN_CHARS) || seen.has(key)) continue;
       seen.add(key);
       const identifier = !cjk && /[-_.:]|^[A-Z]{2,}$|[A-Za-z]\d|\d[A-Za-z]/u.test(word);
-      candidates.push({ word, cjk, priority: identifier ? 2 : cjk && length > 2 ? 1 : 0 });
+      candidates.push({ word, cjk, topic: topicWord(word, pos), priority: identifier ? 2 : cjk && length > 2 ? 1 : 0 });
     }
   }
   return candidates;

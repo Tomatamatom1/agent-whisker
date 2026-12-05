@@ -54,9 +54,11 @@ export {
   HARNESS_NAMES,
   HARNESSES,
   harnessHome,
+  hidesUserText,
   sessionRoots,
   sessionSource,
   unreadSessions,
+  userOriginOf,
 } from "./session-files.ts";
 export type {
   SessionGrepMatch,
@@ -85,6 +87,6 @@ export type {
 export { markSource, onDiskPath, sourceMarks } from "./sources.ts";
 export type { OpenStoreOptions, Store, StoreIdentity } from "./store.ts";
 export { initCreatesStore, initStore, openStore } from "./store.ts";
-export { CJK_WEAK_COVERAGE, cjkCoverage, queryRuns, queryWords } from "./tokenize.ts";
+export { CJK_WEAK_COVERAGE, cjkCoverage, hasNounCompound, queryRuns, queryWords } from "./tokenize.ts";
 
 export { isPlainObject } from "./validation.ts";

@@ -49,11 +49,15 @@ test("program-generated user turns stay silent even when their body names a know
 });
 
 test("markup contributes neither candidates nor a third word, including quoted and truncated attributes", (t) => {
-  const { pair } = history(t, ["parcel-id aquamarine lighthouse", "cobalt lantern"]);
-  assert.equal(pair('<parcel-id label="x > aquamarine lighthouse">please</parcel-id>'), null);
-  assert.equal(pair("<parcel-id>cobalt lantern</parcel-id>"), null);
-  assert.equal(pair(`please ${" ".repeat(350)}<parcel-id label="aquamarine lighthouse ${"x".repeat(80)}">`), null);
-  assert.deepEqual(pair('<parcel-id label="aquamarine lighthouse">please find cobalt lantern</parcel-id>'), [
+  const { pair } = history(t, ["parcel-note aquamarine lighthouse", "cobalt lantern"]);
+  assert.equal(pair('<parcel-note parcel-id="x > aquamarine lighthouse">please</parcel-note>'), null);
+  assert.equal(pair("<wrapper>cobalt lantern</wrapper>"), null);
+  assert.equal(pair("please find <request-id>aquamarine lighthouse</request-id>"), null);
+  assert.equal(
+    pair(`please ${" ".repeat(350)}<parcel-note parcel-id="aquamarine lighthouse ${"x".repeat(80)}">`),
+    null,
+  );
+  assert.deepEqual(pair('<parcel-note parcel-id="aquamarine lighthouse">please find cobalt lantern</parcel-note>'), [
     "cobalt",
     "lantern",
   ]);
@@ -66,6 +70,8 @@ test("a document or worker brief with a strong opening pair stays silent at the 
   const edge = full.padEnd(full.length + 800 - Buffer.byteLength(full), ".");
   assert.equal(Buffer.byteLength(edge), 800);
   assert.ok(pair(edge));
+  assert.equal(pair("Summarize using only the attached passage. Please check the cobalt lantern."), null);
+  assert.ok(pair("Using our earlier sessions, please check the cobalt lantern."));
   assert.equal(pair(`${edge}!`), null);
   assert.equal(
     pair(`${opening}\n# Worker instructions\n${"Inspect this fixture before proceeding.\n".repeat(80)}`),
