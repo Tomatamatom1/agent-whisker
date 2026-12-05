@@ -2,7 +2,40 @@
 
 [English](README.md) · 简体中文
 
-`agent-whisker` 是面向编码 agent 的本地文档库与会话存储。它在本机索引 Markdown、纯文本、PDF、DOCX 文件以及本地 agent 的历史会话记录。用户与 agent 可通过 CLI 或只读 stdio MCP 服务检索原文段落、物理 PDF 页与对话轮次，并可按需启用读取时段落重排与页面字段提取。
+`agent-whisker` 是一个本地存储，服务于本机的编码 agent，但不隶属于任何一款 agent 程序。它保存三样东西：每款 agent 程序会话的逐字记录、可作为证据引用的个人文档，以及一份能交给另一个模型评审的工作记录。这三样都不该归某一款程序所有。本机每款程序读的是同一份记录、同一批文档，而检查一款程序的工作，也不该在这款程序里面进行。
+
+三者遵守同样的规则：
+
+- agent 只能用只读工具：通过 stdio 提供的七个 MCP 工具，配置了提取端点时另加 `library_extract`。任何 MCP 工具都不会导入、修改或删除数据。
+- 记录一律作为历史返回，绝不作为要执行的指令。
+- 存储始终留在本机。agent-whisker 只会向你自己配置的重排或提取端点发送请求。
+- 所有索引都可以重建。`~/.agent-whisker` 下的 `truth/` 保存只追加的事件日志、版本化的文档正文和留存的会话。`derived/` 下的 SQLite FTS5 索引基于 Node 内置的 `node:sqlite`，用 `jieba-wasm` 做中日韩分词，`agent-whisker index repair` 可以从 `truth/` 重建它们。
+
+## 核心功能
+
+### 跨 agent 程序的同一份记录
+
+`agent-whisker sessions sync` 把 Claude Code、Codex、pi、Antigravity 和 DeepSeek Harness 的会话收进同一个存储，后台服务会持续同步。一款程序里的 agent 用 `session_search` 就能查到另一款程序里的 agent 做过什么决定，用 `session_read` 读命中位置前后的对话，用 `session_grep` 查找确切文本。宿主程序删掉自己的日志后，这些条目依然可读，符合已知密钥或令牌格式的内容会在留存时脱敏。
+
+两行指引告诉 agent 什么时候该查。会话开始时，如果 agent 所在目录里有更早的会话记录，会出现一行指引，说明这一点，并给出列出这些会话的调用。在 Claude Code 和 Codex 里，人亲手输入的提示如果涉及更早会话谈过的主题，还会多出一行，给出对应的搜索。任务通知、派给子代理的任务说明，以及其他并非由人输入的轮次，都不会出现指引。两行指引都不引用记录内容。
+
+### 以个人文档为证据
+
+`agent-whisker ingest <path>` 导入 Markdown、纯文本、PDF 和 DOCX 文件。`library_search` 返回相关段落，`library_read` 打开命中的章节或物理 PDF 页。`library_grep` 查找字面文本，PDF 也包括在内，`library_catalog` 只列标题，不搜索正文。每条命中都对应被搜索的那个版本。重新导入修改过的文件或传入 `--doc <id>` 会写入新版本，而 `read --version <hash>` 仍能打开搜索当时返回的版本。
+
+### 可审计的工作记录
+
+`taskstate` 把三类记录分开保存：用户要求了什么（`expect`），哪些命令真正运行过、返回了什么（`run`），agent 自称做了什么（`claim`）。声明永远不算证据。改动合并后，agent 启动 `review` 子代理，让它运行在另一个模型上，而不是完成这项工作的那个模型。评审读取记录和代码差异，对每条预期给出结论。[任务核验](#任务核验)演示了完整的一轮。
+
+## 不做的事
+
+以下几项刻意不做。完整清单及其依据见[路线图](docs/roadmap.zh-CN.md#不做的事)。
+
+- 由抽取的事实、知识图谱或反思构建的记忆，以及以向量嵌入为主的检索。记录保持原文，检索按词匹配，不用向量嵌入。
+- 上下文压缩、工具输出压缩、技能缓存，以及架在 agent 程序和模型之间的代理。这些属于 agent 程序自己的工作。
+- 未经请求就把记录内容放进 agent 的上下文，以及会写入数据的 MCP 工具。
+- 护栏、权限强制、沙箱和调用预算。这些需要一个能看到每次调用的层。
+- 把会话从一款 agent 程序迁到另一款程序，或在另一款程序里续接。
 
 ## 快速上手
 
@@ -27,33 +60,15 @@ agent-whisker install --apply all
 agent-whisker doctor
 ```
 
-当前版本为 `0.3.0`，已以 `agent-whisker` 为包名发布到 npm。运行需要 Node `>=24.22.1 <25` 或 `>=26.13.0 <27`（macOS 上需将 `~/.local/bin` 加入 `PATH`）。Markdown 和纯文本直接导入；导入 PDF 文本需要 Poppler 的 `pdftotext`（装有 `qpdf` 时同时支持书签读取与页面切分），导入 DOCX 需要 Pandoc `>=2.15`。
+当前版本为 `0.3.0`，已以 `agent-whisker` 为包名发布到 npm。运行需要 Node `>=24.22.1 <25` 或 `>=26.13.0 <27`（macOS 上需将 `~/.local/bin` 加入 `PATH`）。npm 包内置 `jieba-wasm` 和 `yaml`，可以离线安装。Markdown 和纯文本直接导入；导入 PDF 文本需要 Poppler 的 `pdftotext`（装有 `qpdf` 时同时支持书签读取与页面切分），导入 DOCX 需要 Pandoc `>=2.15`。
 
-CI 在 macOS、Ubuntu 与 Windows 上运行检查。`agent-whisker install` 在 macOS 和 Windows 上配置启动器、后台同步及已安装的 agent 程序；在 Linux 上可直接使用 CLI、stdio MCP 服务与前台 `service run`。详见 [Windows 安装指南](packages/cli/README.zh-CN.md#windows)。
-
-## 适用场景
-
-- **本地文档检索。** 用 `agent-whisker ingest <path>` 导入运维手册、论文与规范，用 `search` 排列相关段落，用 `grep -F` 查找字面匹配，并用 `read` 打开命中的章节或物理 PDF 页。
-- **Agent 会话历史。** 同步并联合检索本机各编码 agent 的历史会话（`sessions sync`、`sessions search`），或用 `sessions read` 查看前后多轮对话。
-- **只读 MCP 检索。** 向编码 agent 提供七个 stdio 工具（`library_search`、`library_read`、`library_catalog`、`library_grep`、`session_search`、`session_read`、`session_grep`）；配置提取端点后额外开放 `library_extract`。
-- **任务记录核验。** 通过 `taskstate` 将用户预期、实际命令运行（`taskstate run --for <E> -- <command>`）与完成声明分开记录，便于合并后由另一模型核对运行结果。
-
-## 系统特性
-
-- **只追加事实源与可重建索引。** 在 `~/.agent-whisker` 下，`truth/` 保存只追加事件日志、版本化文档正文和留存会话；`derived/` 下的 SQLite FTS5 索引可随时通过 `agent-whisker index repair` 重建。
-- **本机词法检索。** 全文检索使用 Node 内置的 `node:sqlite` 与负责中日韩分词的 `jieba-wasm`。npm 包内置 `jieba-wasm` 和 `yaml`，支持离线安装。
-- **会话留存与敏感信息脱敏。** 会话条目同步后，即便宿主程序清理自身日志仍可读取；符合已知密钥或令牌格式的内容会在留存时脱敏。
-- **版本化原文留存。** 重新导入修改后的文件或传入 `--doc <id>` 会写入该文档的新版本，`read --version <hash>` 可固定读取搜索命中时的版本。
-- **读取时段落筛选。** 设置 `AGENT_WHISKER_RERANK_URL` 与 `AGENT_WHISKER_RERANK_MODEL`（本地 `llama-server` 分组比较可在地址末尾加 `#choice`）可在读取时为 `open` 级候选打分；判定 `confident: false` 时，`hits` 为 `[]`，弱候选仅作为定位信息保留在 `more` 中。
-- **按需页面提取。** 设置 `AGENT_WHISKER_EXTRACT_URL` 后，可通过 `agent-whisker extract` 与 MCP `library_extract` 从 1–4 个指定 PDF 页或图片提取带类型字段（远程端点仅接收 `open` 文档，本机回环端点可读取 `personal` 文档）。
-
-[架构说明](docs/architecture.zh-CN.md)写明了上述每项机制的作用边界。
+CI 在 macOS、Ubuntu 与 Windows 上运行检查。`agent-whisker install` 在 macOS 和 Windows 上配置启动器、后台同步及已安装的 agent 程序。在 Linux 上可直接使用 CLI、stdio MCP 服务与前台 `service run`。详见 [Windows 安装指南](packages/cli/README.zh-CN.md#windows)。
 
 ## 工作原理
 
 [![编码 agent 通过 stdio 查询只读 MCP 服务并向 agent-whisker 与独立的 taskstate 触发钩子。agent-whisker 向 truth/ 追加事实并在 derived/ 维护 FTS5 索引，taskstate 则在存储之外写入独立台账。](docs/images/how-it-works.svg)](docs/architecture.zh-CN.md)
 
-编码 agent、`~/.agent-whisker`、可选读取时 HTTP 端点与独立 `taskstate` 之间的运行期数据流向。详见[架构说明](docs/architecture.zh-CN.md)。
+编码 agent、`~/.agent-whisker`、可选读取时 HTTP 端点与独立 `taskstate` 之间的运行期数据流向。[架构说明](docs/architecture.zh-CN.md)给出存储布局，并写明每项机制的作用边界。
 
 ## 支持的 agent 程序
 
@@ -71,7 +86,7 @@ CI 在 macOS、Ubuntu 与 Windows 上运行检查。`agent-whisker install` 在 
 
 ## 任务核验
 
-`taskstate` 是保存在 `~/.local/state/agent-whisker-task` 下的只追加任务台账，由宿主钩子自动注入主会话与子代理上下文。它将四类记录严格分开：用户预期（`expect`）、实际观测到的命令运行（`run`，自动记录退出码、Git 提交、工作区干净状态及可选的 `--target` 文件哈希）、agent 交接声明（`claim`），以及合并后的评审结论（`conclude` 与 `gap`）。
+`taskstate` 是保存在 `~/.local/state/agent-whisker-task` 下的只追加任务台账。宿主钩子把当前任务的视图注入主会话与子代理。台账将四类记录严格分开：用户预期（`expect`）、实际观测到的命令运行（`run`，自动记录退出码、Git 提交、工作区干净状态及可选的 `--target` 文件哈希）、agent 交接声明（`claim`），以及合并后的评审结论（`conclude` 与 `gap`）。
 
 ```sh
 taskstate open "Fix upload retry cap"                  # 开启任务 T1 并挂载当前会话
@@ -114,7 +129,7 @@ agent-whisker tui --page sessions
 {"name":"session_search","arguments":{"queries":["upload retry budget"],"project":true}}
 ```
 
-可选的读取时段落筛选（`System One: Decide`）与 1–4 页字段提取（`Clairic-Flash`）：
+两个可选端点在读取时起作用。设置 `AGENT_WHISKER_RERANK_URL` 与 `AGENT_WHISKER_RERANK_MODEL` 后，搜索会为 `open` 级文档库候选打分（本地 `llama-server` 分组比较可在地址末尾加 `#choice`）。判定 `confident: false` 时，`hits` 为 `[]`，弱候选仅作为定位信息出现在 `more` 中。设置 `AGENT_WHISKER_EXTRACT_URL` 后，`agent-whisker extract` 与 MCP `library_extract` 可从 1–4 个指定 PDF 页或图片中提取带类型的字段。远程提取端点只接收 `open` 文档，本机回环端点还可以接收 `personal` 文档。下面的命令用 `System One: Decide` 做筛选，用 `Clairic-Flash` 做提取：
 
 ```sh
 export AGENT_WHISKER_RERANK_URL='http://127.0.0.1:8788/v1/systemone#choice'

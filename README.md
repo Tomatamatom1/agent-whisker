@@ -2,7 +2,40 @@
 
 English · [简体中文](README.zh-CN.md)
 
-`agent-whisker` is a local document library and session store for coding agents. It indexes Markdown, plain text, PDFs, DOCX files, and local agent session transcripts on your machine. Agents and operators query passages, physical PDF pages, and conversation turns through the CLI or a read-only stdio MCP server, with optional read-time passage reranking and page-level field extraction.
+`agent-whisker` is a local store for coding agents that sits outside any one agent program. It keeps three things: one verbatim record of every agent program's sessions, your own documents as evidence, and a record of the work that a reviewer on another model can audit. None of the three belongs inside a single agent program. Every program on the machine reads the same record and the same documents, and the check on a program's work should not run inside that program.
+
+The same rules hold for all three:
+
+- Agents get seven read-only MCP tools over stdio, plus `library_extract` when an extraction endpoint is configured. No MCP tool imports, changes or deletes anything.
+- A record comes back as history, never as an instruction to follow.
+- The store stays on your machine. agent-whisker sends a request only to a rerank or extraction endpoint that you configure.
+- Every index can be rebuilt. `truth/` under `~/.agent-whisker` holds the append-only journal, versioned document text and retained sessions. The SQLite FTS5 indexes in `derived/` use Node's built-in `node:sqlite` and `jieba-wasm` for CJK word segmentation, and `agent-whisker index repair` rebuilds them from `truth/`.
+
+## What it does
+
+### One record across agent programs
+
+`agent-whisker sessions sync` collects the sessions of Claude Code, Codex, pi, Antigravity and DeepSeek Harness into one store, and the background service keeps it current. An agent in one program finds what an agent in another decided with `session_search`, reads the turns around a hit with `session_read`, and finds exact text with `session_grep`. Each entry stays readable after its program deletes its own log, and known secret-token patterns are redacted when the entry is kept.
+
+Two pointer lines tell an agent when to look. At session start, one line says that earlier sessions were recorded in the agent's directory and names the call that lists them. In Claude Code and Codex, a prompt that a person typed gets one more line when an earlier session covers the same topic, and that line names the search. Task notifications, worker briefs and other turns that no person typed get no line. Neither line quotes a record.
+
+### Your documents as evidence
+
+`agent-whisker ingest <path>` imports Markdown, plain text, PDF and DOCX files. `library_search` returns passages, and `library_read` opens the matched section or physical PDF page. `library_grep` finds literal text, PDFs included, and `library_catalog` lists titles without searching their text. Each hit is pinned to the version that was searched. Re-ingesting an edited file, or passing `--doc <id>`, writes a new version, and `read --version <hash>` still opens the version that the search returned.
+
+### Work you can audit
+
+`taskstate` keeps three records apart: what the user asked for (`expect`), the commands that really ran and what they returned (`run`), and what the agent says it did (`claim`). A claim is never evidence. After the change merges, the agent starts the `review` subagent on another model than the one that did the work. The review reads the record and the diff and gives a conclusion for each expectation. [Task verification](#task-verification) shows one round.
+
+## What it does not do
+
+These are out of scope on purpose. The [roadmap](docs/roadmap.md#not-doing) gives the full list and the evidence behind it.
+
+- Memory built from extracted facts, knowledge graphs or reflections, and embedding-first search. Records stay verbatim, and search matches words, not embeddings.
+- Context compaction, tool-output compression, skill caching, and proxies between an agent program and its model. These belong inside the agent program.
+- Record content pushed into an agent's context unasked, and MCP tools that write.
+- Guardrails, permission enforcement, sandboxes and call budgets. These need a layer that sees every call.
+- Moving or resuming a session from one agent program in another.
 
 ## Quick start
 
@@ -27,33 +60,15 @@ agent-whisker install --apply all
 agent-whisker doctor
 ```
 
-The current release is `0.3.0`, published to npm as `agent-whisker`. Runtime requires Node `>=24.22.1 <25` or `>=26.13.0 <27` (with `~/.local/bin` on `PATH` on macOS). Markdown and plain text import directly. PDF text import requires Poppler's `pdftotext` (`qpdf` adds PDF bookmarks and page slicing), and DOCX import requires Pandoc `>=2.15`.
+The current release is `0.3.0`, published to npm as `agent-whisker`. Runtime requires Node `>=24.22.1 <25` or `>=26.13.0 <27` (with `~/.local/bin` on `PATH` on macOS). The npm package bundles `jieba-wasm` and `yaml`, so it installs offline. Markdown and plain text import directly. PDF text import requires Poppler's `pdftotext` (`qpdf` adds PDF bookmarks and page slicing), and DOCX import requires Pandoc `>=2.15`.
 
-CI runs checks on macOS, Ubuntu, and Windows. `agent-whisker install` configures launchers, background sync, and agent programs on macOS and Windows; on Linux, the CLI, stdio MCP server, and foreground `service run` work directly. See [Windows setup](packages/cli/README.md#windows).
-
-## Use cases
-
-- **Document retrieval.** Import runbooks, papers, and standards with `agent-whisker ingest <path>`, rank passages with `search`, scan literal strings with `grep -F`, and open matched sections or PDF pages with `read`.
-- **Agent session history.** Sync and search transcripts across local coding agents (`sessions sync`, `sessions search`), or inspect surrounding turns with `sessions read`.
-- **Read-only MCP retrieval.** Expose seven stdio tools (`library_search`, `library_read`, `library_catalog`, `library_grep`, `session_search`, `session_read`, `session_grep`) to coding agents, plus `library_extract` when an extraction endpoint is configured.
-- **Task verification.** Record user expectations, observed command runs (`taskstate run --for <E> -- <command>`), and completion claims separately with `taskstate` so a reviewer on another model can verify the runs after merge.
-
-## Properties
-
-- **Append-only truth, rebuildable indexes.** Under `~/.agent-whisker`, `truth/` holds the append-only journal, versioned document text, and retained sessions. The SQLite FTS5 indexes in `derived/` can be rebuilt with `agent-whisker index repair`.
-- **Local lexical search.** Retrieval uses Node's built-in `node:sqlite` and `jieba-wasm` for CJK word segmentation. The npm tarball bundles `jieba-wasm` and `yaml` for offline installation.
-- **Session retention and redaction.** Synced session entries remain readable after a host program deletes its own log, and known secret-token patterns are redacted on retention.
-- **Versioned sources.** Re-ingesting an edited file or passing `--doc <id>` writes a new version of that document, and `read --version <hash>` pins the exact version returned by a search.
-- **Read-time passage filtering.** Setting `AGENT_WHISKER_RERANK_URL` and `AGENT_WHISKER_RERANK_MODEL` (append `#choice` for local `llama-server` group comparison) scores `open`-tier library candidates at read time; on `confident: false`, `hits` is `[]` and weak candidates appear only as locators in `more`.
-- **On-demand field extraction.** Setting `AGENT_WHISKER_EXTRACT_URL` enables `agent-whisker extract` and MCP `library_extract` over 1–4 selected PDF pages or images (`open` documents for remote endpoints; `personal` allowed on loopback).
-
-The [architecture guide](docs/architecture.md) states where each of these mechanisms stops.
+CI runs checks on macOS, Ubuntu, and Windows. `agent-whisker install` configures launchers, background sync, and agent programs on macOS and Windows. On Linux, the CLI, stdio MCP server, and foreground `service run` work directly. See [Windows setup](packages/cli/README.md#windows).
 
 ## How it works
 
 [![A coding agent queries the read-only MCP server over stdio and runs hooks against agent-whisker and standalone taskstate. agent-whisker appends to truth/ and maintains FTS5 indexes in derived/, while taskstate writes its own ledger outside the store.](docs/images/how-it-works.svg)](docs/architecture.md)
 
-Runtime data flow across a coding agent, `~/.agent-whisker`, optional read-time HTTP endpoints, and standalone `taskstate`. See the [architecture guide](docs/architecture.md).
+Runtime data flow across a coding agent, `~/.agent-whisker`, optional read-time HTTP endpoints, and standalone `taskstate`. The [architecture guide](docs/architecture.md) gives the storage layout and states where each mechanism stops.
 
 ## Supported agents
 
@@ -71,7 +86,7 @@ Optional host integrations route MCP entries through Magpie (`install --apply mc
 
 ## Task verification
 
-`taskstate` is an append-only task ledger under `~/.local/state/agent-whisker-task` injected into main sessions and subagents by the host hooks. It keeps four record types separate: user outcomes (`expect`), observed command runs (`run`, capturing exit code, git commit, dirty-tree status, and optional `--target` file hashes), agent handoffs (`claim`), and post-merge audit verdicts (`conclude` and `gap`).
+`taskstate` is an append-only task ledger under `~/.local/state/agent-whisker-task`. The host hooks inject the attached task's view into main sessions and subagents. The ledger keeps four record types separate: user outcomes (`expect`), observed command runs (`run`, capturing exit code, git commit, dirty-tree status, and optional `--target` file hashes), agent handoffs (`claim`), and post-merge audit verdicts (`conclude` and `gap`).
 
 ```sh
 taskstate open "Fix upload retry cap"                  # opens T1 and attaches this session
@@ -114,7 +129,7 @@ Query the read-only MCP server (`tools/call` payloads):
 {"name":"session_search","arguments":{"queries":["upload retry budget"],"project":true}}
 ```
 
-Optional read-time filtering (`System One: Decide`) and 1–4 page extraction (`Clairic-Flash`):
+Two optional endpoints act at read time. With `AGENT_WHISKER_RERANK_URL` and `AGENT_WHISKER_RERANK_MODEL` set, search scores the `open`-tier library candidates (append `#choice` to the URL for local `llama-server` group comparison). When the judge returns `confident: false`, `hits` is `[]` and weak candidates appear only as locators in `more`. With `AGENT_WHISKER_EXTRACT_URL` set, `agent-whisker extract` and MCP `library_extract` return typed fields from 1–4 selected PDF pages or images. A remote extraction endpoint receives only `open` documents, and a loopback one may also receive `personal` documents. The commands below use `System One: Decide` for filtering and `Clairic-Flash` for extraction:
 
 ```sh
 export AGENT_WHISKER_RERANK_URL='http://127.0.0.1:8788/v1/systemone#choice'
