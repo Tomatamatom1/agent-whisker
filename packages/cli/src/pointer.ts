@@ -10,14 +10,12 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, wri
 import { dirname, join } from "node:path";
 import {
   type Harness,
-  hasNounCompound,
-  hidesUserText,
   isPlainObject,
   queryRuns,
   queryWords,
   SESSION_MAX_QUERIES,
   type Store,
-  userOriginOf,
+  sessionSource,
 } from "@agent-whisker/core";
 import { counted, displayField } from "./command.ts";
 
@@ -126,7 +124,14 @@ export function promptPointer(
   const text = ask.prompt ?? "";
   if (memory.overdue() || text.length > MAX_PROMPT_BYTES || Buffer.byteLength(text) > MAX_PROMPT_BYTES) return null;
   const head = text.trimStart();
-  if (head.startsWith("/") || hidesUserText(ask.harness, text) || userOriginOf(ask.harness, text)) return null;
+  const source = sessionSource(ask.harness);
+  // userOrigins.of is the classifier used by userOriginOf for stored entries of this host.
+  if (
+    head.startsWith("/") ||
+    source.hiddenUserPrefixes.some((prefix) => head.startsWith(prefix)) ||
+    source.userOrigins?.of(text)
+  )
+    return null;
   // Stored Claude summaries have isCompactSummary; the prompt hook only receives their rendered text.
   if (ask.harness === "claude" && head.startsWith("This session is being continued from a previous conversation"))
     return null;
@@ -240,17 +245,11 @@ function englishFiller(word: string): boolean {
   );
 }
 
-/** Prefer substantive readings. For ambiguous parts of speech require independent dictionary evidence
- * of a nominal use, so a bare action or adverb cannot qualify just because it is rare in this store. */
-function topicWord(word: string, pos: string | undefined): boolean {
+/** A substantive reading can still be a form of address, or a pronoun fused by the HMM. */
+function topicWord(word: string, substantive: boolean | undefined): boolean {
   if (STOPWORDS.has(word.toLowerCase())) return false;
-  if (pos === undefined) return !englishFiller(word.toLowerCase());
-  // The HMM can fuse a pronoun with a particle; reduplications often address someone or soften a request.
-  if (/^[我你您他她它咱这那哪几]/u.test(word) || /^(.)[不没]?\1$/u.test(word)) return false;
-  if (/^(?:n(?!r)|j$|x$)/u.test(pos)) return true;
-  // A degree modifier can start a dictionary noun phrase while still contributing no subject of its own.
-  if ((pos === "a" || pos === "d") && /^[最更较太]/u.test(word)) return false;
-  return /^(?:v|a$|d$)/u.test(pos) && hasNounCompound(word);
+  if (substantive === undefined) return !englishFiller(word.toLowerCase());
+  return substantive && !/^[我你您他她它咱这那哪几]/u.test(word) && !/^(.)[不没]?\1$/u.test(word);
 }
 
 /** Distinct words in the byte-limited prompt: Jieba words and intact identifiers, never single CJK characters. */
@@ -264,7 +263,7 @@ function candidatesOf(text: string): Candidate[] {
   const visible = promptBody(bytes.subarray(0, end).toString("utf8"));
   // A request that names the supplied material as its answer source has no use for a history lookup.
   if (SUPPLIED_SOURCE.test(visible)) return [];
-  for (const { cjk, text: run, pos } of queryRuns(visible, { tagCjk: true })) {
+  for (const { cjk, text: run, substantive } of queryRuns(visible, { tagCjk: true })) {
     const words = cjk
       ? [run]
       : run.split(HYPHENATED).flatMap((part, index) => (index % 2 ? [part] : (part.match(OTHER_WORDS) ?? [])));
@@ -274,7 +273,12 @@ function candidatesOf(text: string): Candidate[] {
       if (length < (cjk ? 2 : WORD_MIN_CHARS) || seen.has(key)) continue;
       seen.add(key);
       const identifier = !cjk && /[-_.:]|^[A-Z]{2,}$|[A-Za-z]\d|\d[A-Za-z]/u.test(word);
-      candidates.push({ word, cjk, topic: topicWord(word, pos), priority: identifier ? 2 : cjk && length > 2 ? 1 : 0 });
+      candidates.push({
+        word,
+        cjk,
+        topic: topicWord(word, substantive),
+        priority: identifier ? 2 : cjk && length > 2 ? 1 : 0,
+      });
     }
   }
   return candidates;

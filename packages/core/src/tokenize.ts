@@ -65,16 +65,22 @@ export function tokenizeForIndex(text: string): { terms: string; pairs: string }
   return { terms, pairs: runs.join(" 0 ") };
 }
 
-type Run = { cjk: boolean; text: string; pos?: string };
+type Run = { cjk: boolean; text: string; substantive?: boolean };
 
-/** Segment mixed text into Jieba query words and non-CJK blocks, preserving technical identifiers as typed. */
+/** Segment mixed text into Jieba query words and non-CJK blocks, preserving technical identifiers as typed.
+ * With tagCjk, mark multi-character CJK terms with a plausible substantive reading (including unknown compounds). */
 export function queryRuns(text: string, { tagCjk = false } = {}): Run[] {
   return splitQuery(text, undefined, tagCjk);
 }
 
 /** Does the dictionary use this stem in a nominal compound? Disable HMM guessing so a new
  * concatenation cannot count as evidence. Suffixes cover tools, measures, periods, roles and records. */
-export function hasNounCompound(stem: string): boolean {
+function substantiveReading(stem: string, pos: string): boolean {
+  if (SINGLE.test(stem)) return false;
+  if (/^(?:n(?!r)|j$|x$)/u.test(pos)) return true;
+  if (!/^(?:v|a$|d$)/u.test(pos)) return false;
+  // A degree modifier can start a dictionary noun phrase while still contributing no subject of its own.
+  if ((pos === "a" || pos === "d") && /^[最更较太]/u.test(stem)) return false;
   for (const suffix of "器机表率量额期员业款法案") {
     const compound = stem + suffix;
     const first = tag(compound, false)[0];
@@ -101,7 +107,8 @@ function splitQuery(text: string, attached?: Set<Run>, tagCjk = false): Run[] {
     other(value.slice(end, match.index), end > 0, true);
     const run = match[0];
     if (tagCjk) {
-      for (const token of tag(run, true)) runs.push({ cjk: true, text: token.word, pos: token.tag });
+      for (const token of tag(run, true))
+        runs.push({ cjk: true, text: token.word, substantive: substantiveReading(token.word, token.tag) });
     } else {
       for (const word of SINGLE.test(run) ? [run] : cut(run, true)) runs.push({ cjk: true, text: word });
     }
