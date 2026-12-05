@@ -93,12 +93,8 @@ export const PROMPT_LINES = 3;
 
 const STOPWORDS = new Set(
   (
-    "我们 你们 他们 她们 自己 这个 那个 这些 那些 今天 明天 昨天 现在 刚才 晚上 早上 天气 什么 怎么 怎么样 好呢 看看 试试 帮我 帮忙 请问 觉得 可以 需要 应该 多少 一下 能不能 还是 然后 现在是 请教 检查 修改 查看 处理 亲爱 亲爱的 各位 老师 朋友 同学 兄弟 伙计 " +
-    "the and for with what how this that these those who when where why which any some you your yours they them their our ours she her him his its are was were been being have has had can could will would should may might must shall does did not but from into about please help tell want need think today tomorrow tonight now weather morning evening yesterday " +
-    "again already also always never often just still soon then there here ever once else much many more most " +
-    "very too only even well each every either both other another such since than though while whether " +
-    "until after before between because through without under over upon yet yes nor off out all " +
-    "sir madam dear darling honey buddy mate baby folks friend"
+    "我们 你们 他们 她们 自己 这个 那个 这些 那些 今天 明天 昨天 现在 刚才 晚上 早上 天气 什么 怎么 怎么样 好呢 看看 试试 帮我 帮忙 请问 觉得 可以 需要 应该 多少 一下 能不能 还是 然后 现在是 " +
+    "the and for with what how this that these those who when where why which any some you your yours they them their our ours she her him his its are was were been being have has had can could will would should may might must shall does did not but from into about please help tell want need think today tomorrow tonight now weather morning evening yesterday"
   ).split(" "),
 );
 
@@ -215,40 +211,15 @@ function promptBody(text: string): string {
   return (idField ? body : body + text.slice(end)).trimStart();
 }
 
-const SUPPLIED_SOURCE =
-  /^(?:(?:please )?(?:answer|respond|summari[sz]e|extract|work) (?:only |solely )?(?:from|using|based on) (?:(?:only|solely|the) )*(?:(?:supplied|provided|attached|following|above|current|project|these|this) )(?:[\w-]+ ){0,2}(?:files?|attachments?|instructions?|excerpts?|passages?|context)\b|(?:请)?(?:仅|只)(?:根据|依据|使用|用)(?:下文|上文|附件|给出的|提供的|当前上下文))/iu;
-
-// Jieba gives English words a single "eng" tag. Handle closed classes, ordinary adverbs,
-// forms of address and inflections of common request verbs before consulting session frequencies.
-const GENERIC_VERBS = new Set(
-  (
-    "ask answer check change choose continue decide explain figure find fix get give go help investigate keep know " +
-    "let look make mean mention need please put read remove review run say see seem set show start stop " +
-    "take tell think try understand use want wonder work write"
-  ).split(" "),
-);
-
-function englishFiller(word: string): boolean {
-  if (GENERIC_VERBS.has(word)) return true;
-  if (
-    /(?:ly|self|selves)$|^(?:any|every|some|no)(?:one|body|thing|where)$|^(?:who|whom|what|which|when|where|how)ever$/u.test(
-      word,
-    )
-  )
-    return true;
-  const stem = word.replace(/(?:ing|ed|es|s)$/u, "");
-  return (
-    stem !== word &&
-    [stem, `${stem}e`, stem.replace(/(.)\1$/u, "$1"), stem.replace(/i$/u, "y"), word.slice(0, -1)].some((form) =>
-      GENERIC_VERBS.has(form),
-    )
-  );
-}
-
-/** A substantive reading can still be a form of address, or a pronoun fused by the HMM. */
+/**
+ * A topic word: not a stopword and, for a CJK word, one with a substantive reading that neither starts with a pronoun
+ * or a demonstrative (the HMM fuses those with what follows: 我要, 这版, 你查) nor is a reduplication (问问, 是不是, and
+ * forms of address such as 宝宝). Other scripts carry no part of speech here; their generic words are left to the
+ * stopwords and to the session counts.
+ */
 function topicWord(word: string, substantive: boolean | undefined): boolean {
   if (STOPWORDS.has(word.toLowerCase())) return false;
-  if (substantive === undefined) return !englishFiller(word.toLowerCase());
+  if (substantive === undefined) return true;
   return substantive && !/^[我你您他她它咱这那哪几]/u.test(word) && !/^(.)[不没]?\1$/u.test(word);
 }
 
@@ -261,8 +232,6 @@ function candidatesOf(text: string): Candidate[] {
   const seen = new Set<string>();
   const candidates: Candidate[] = [];
   const visible = promptBody(bytes.subarray(0, end).toString("utf8"));
-  // A request that names the supplied material as its answer source has no use for a history lookup.
-  if (SUPPLIED_SOURCE.test(visible)) return [];
   for (const { cjk, text: run, substantive } of queryRuns(visible, { tagCjk: true })) {
     const words = cjk
       ? [run]

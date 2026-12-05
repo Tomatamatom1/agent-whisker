@@ -79,8 +79,6 @@ function substantiveReading(stem: string, pos: string): boolean {
   if (SINGLE.test(stem)) return false;
   if (/^(?:n(?!r)|j$|x$)/u.test(pos)) return true;
   if (!/^(?:v|a$|d$)/u.test(pos)) return false;
-  // A degree modifier can start a dictionary noun phrase while still contributing no subject of its own.
-  if ((pos === "a" || pos === "d") && /^[最更较太]/u.test(stem)) return false;
   for (const suffix of "器机表率量额期员业款法案") {
     const compound = stem + suffix;
     const first = tag(compound, false)[0];

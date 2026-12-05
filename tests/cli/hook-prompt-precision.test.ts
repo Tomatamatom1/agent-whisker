@@ -70,8 +70,6 @@ test("a document or worker brief with a strong opening pair stays silent at the 
   const edge = full.padEnd(full.length + 800 - Buffer.byteLength(full), ".");
   assert.equal(Buffer.byteLength(edge), 800);
   assert.ok(pair(edge));
-  assert.equal(pair("Summarize using only the attached passage. Please check the cobalt lantern."), null);
-  assert.ok(pair("Answer from our earlier context. Please check the cobalt lantern."));
   assert.equal(pair(`${edge}!`), null);
   assert.equal(
     pair(`${opening}\n# Worker instructions\n${"Inspect this fixture before proceeding.\n".repeat(80)}`),
@@ -79,28 +77,8 @@ test("a document or worker brief with a strong opening pair stays silent at the 
   );
 });
 
-test("a rare topic word and conversational filler still do not make a topic pair", (t) => {
-  const fillers = [
-    "究竟",
-    "最新",
-    "那些",
-    "已经",
-    "几次",
-    "我把",
-    "妹妹",
-    "问问",
-    "改好",
-    "是否",
-    "是不是",
-    "somebody",
-    "ourselves",
-    "whenever",
-    "quickly",
-    "already",
-    "buddy",
-    "check",
-    "changing",
-  ];
+test("a rare topic word and a Chinese function word still do not make a topic pair", (t) => {
+  const fillers = ["究竟", "那些", "已经", "几次", "我把", "妹妹", "问问", "改好", "是否", "是不是"];
   const { pair } = history(t, [`cobalt ${fillers.join(" ")}`]);
   for (const word of fillers) assert.equal(pair(`please cobalt ${word}`), null, word);
 });
