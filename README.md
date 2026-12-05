@@ -125,20 +125,9 @@ export AGENT_WHISKER_EXTRACT_URL='http://127.0.0.1:18093/v1/systemone'
 agent-whisker extract "$DOC_ID" --pages 1,2 --fields '{"invoice_total":{"type":"number"}}' --source-only
 ```
 
-## Evaluation and boundaries
+## Boundaries
 
-Retrieval benchmarks ran on Apple Silicon with Node `26.13.1` and SQLite FTS5 (tokenizer revision `t3`), scoring retrieved evidence directly. On LongMemEval-S (500 questions, ~50 sessions per isolated store, 470 questions with ground-truth evidence), `strict@5` requires *all* evidence sessions in the top five results and `hit@5` requires at least one.
-
-| Benchmark | Read path | Result |
-| --- | --- | --- |
-| LongMemEval-S | Lexical session search (`store.searchSessions`) | 82.3% `strict@5` (387/470); 95.3% `hit@5`; p50 ≈6–11 ms |
-| ADEBENCH `sets/quick` | Lexical only (`rerank=off`) | 38.7 / 55 Core |
-| ADEBENCH `sets/quick` | Lexical + System One: Decide on read | 42.1 / 55 Core |
-| ADEBENCH `sets/public2` (36 questions) | Lexical + System One: Decide on read | 43.5 / 55 Core |
-
-On ADEBENCH `v0.2.17`, the external adapter imported fixtures via the CLI and queried `agent-whisker mcp` over stdio (9,234 bytes for the seven default tools in `tools/list`; median lookup 5 ms on sessions and 16 ms on documents).
-
-Scope boundaries: MCP is read-only (imports and maintenance run through the CLI or background sync service); importing a separate file with a newer value keeps both documents searchable as written (ADEBENCH `updates`: 3.3/10); PDF import reads existing text layers up to 256 MiB per PDF (64 MiB for non-PDF sources and extracted text) without automatic OCR.
+MCP is read-only (imports and maintenance run through the CLI or background sync service); importing a separate file with a newer value keeps both documents searchable as written; PDF import reads existing text layers up to 256 MiB per PDF (64 MiB for non-PDF sources and extracted text) without automatic OCR.
 
 ## Packages
 

@@ -125,20 +125,9 @@ export AGENT_WHISKER_EXTRACT_URL='http://127.0.0.1:18093/v1/systemone'
 agent-whisker extract "$DOC_ID" --pages 1,2 --fields '{"invoice_total":{"type":"number"}}' --source-only
 ```
 
-## 基准评测与项目边界
+## 项目边界
 
-检索基准在 Apple Silicon、Node `26.13.1` 与 SQLite FTS5（分词器版本 `t3`）上运行，直接评测检出的原始证据。在 LongMemEval-S（共 500 题，每题约 50 个会话的独立存储，其中 470 题含标准证据会话）中，`strict@5` 要求前五条结果包含该题的**全部**证据会话，`hit@5` 要求至少命中一条。
-
-| 基准 | 读取方式 | 结果 |
-| --- | --- | --- |
-| LongMemEval-S | 词法会话检索（`store.searchSessions`） | `strict@5` 为 82.3%（387/470）；`hit@5` 为 95.3%；p50 约 6–11 ms |
-| ADEBENCH `sets/quick` | 仅词法检索（`rerank=off`） | 核心分 38.7 / 55 |
-| ADEBENCH `sets/quick` | 词法检索 + 读取时 System One: Decide | 核心分 42.1 / 55 |
-| ADEBENCH `sets/public2`（36 题） | 词法检索 + 读取时 System One: Decide | 核心分 43.5 / 55 |
-
-在 ADEBENCH `v0.2.17` 中，外部适配器经 CLI 导入数据，通过 stdio 查询 `agent-whisker mcp`（`tools/list` 默认七个工具定义共 9,234 字节；会话检索中位耗时 5 ms，文档为 16 ms）。
-
-范围边界：MCP 仅提供只读检索（导入与维护通过 CLI 或后台同步服务执行）；导入另一份写有新数值的独立文件时，两份文档均按原貌保留在检索结果中（ADEBENCH `updates`：3.3/10）；PDF 导入读取已有文本层，单份原始 PDF 上限 256 MiB（非 PDF 源文件与提取文本上限 64 MiB），不内置自动 OCR。
+MCP 仅提供只读检索（导入与维护通过 CLI 或后台同步服务执行）；导入另一份写有新数值的独立文件时，两份文档均按原貌保留在检索结果中；PDF 导入读取已有文本层，单份原始 PDF 上限 256 MiB（非 PDF 源文件与提取文本上限 64 MiB），不内置自动 OCR。
 
 ## 包结构与拓扑
 
