@@ -14,8 +14,8 @@ The generated table below locates passages in the installed pi package that this
 | Location | What is there, and how it is used here |
 | --- | --- |
 | `@pi/docs/session-format.md:64` | The header and version of a pi session file. |
-| `@pi/dist/core/session-manager.js:768` | Loading an old format rewrites the whole file, so a session file is not strictly append-only. |
-| `@pi/dist/core/session-manager.js:1230` | A branch copies entries into a new file, so the same entry appears in two files. |
+| `@pi/dist/core/session-manager.js:776` | Loading an old format rewrites the whole file, so a session file is not strictly append-only. |
+| `@pi/dist/core/session-manager.js:1246` | A branch copies entries into a new file, so the same entry appears in two files. |
 
 ### pi
 
@@ -24,6 +24,6 @@ The generated table below locates passages in the installed pi package that this
 | `@pi/docs/extensions.md:311` | The order of a pi extension's events. |
 | `@pi/docs/packages.md:1` | The pi package format, its install sources, and version pinning. |
 | `@pi/docs/mcp.md:38` | pi's MCP configuration format. |
-| `@pi/dist/extensions/mcp/runtime.js:285` | pi reports the session's working directory to an MCP server as its only root. |
+| `@pi/dist/extensions/mcp/runtime.js:317` | pi reports the session's working directory to an MCP server as its only root. |
 
 <!-- anchors:end -->
