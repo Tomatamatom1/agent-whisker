@@ -2,27 +2,54 @@
 
 [Documentation index](README.md) · [Project README](../README.md) · English · [简体中文](roadmap.zh-CN.md)
 
-Where agent-whisker is going, in three horizons. Work that is paused is not listed.
+agent-whisker keeps three things outside any one agent program: one verbatim record of every program's sessions, your own documents as evidence, and a record of the work that a reviewer can audit. This page lists what comes next for them and what the project will not do. The last section gives the evidence for both. Paused work is not listed.
 
 ## Now
 
-- Retrieval from the library and from every agent's sessions inside the MCP: one call says whether the history holds
-  what the agent needs, the detail comes without raw files, and an answer says what it did not search.
-- The task state in every agent program agent-whisker sets up, each as far as its own mechanism allows: the
-  expectations stated before the work, the checks that really ran, and a review on another model.
-- A smaller MCP tool surface with fewer rules for the calling model to remember.
-- The whole tool as one npm package, `agent-whisker`, published since `0.1.0`: each release built from the tree and
-  checked against it.
+- **A prompt line only for prompts a person typed.** The pointer adds its line at a prompt only when a person typed the prompt and an earlier session covers its topic. Task notifications, worker briefs and other turns that no person typed get no line.
+- **A warning when a later session replaced a project file.** An agent that reads the file learns at the read that a later session changed what the file says. Today an agent that opens the file with its own tools gets no sign of it (0 of 9 runs). The design is not written yet.
+- **The `taskstate` review measured as a checker.** Seed known-bad changes, count how many of them the review flags, and record infrastructure failures apart from failed checks.
 
 ## Next
 
-- A standard install: Node 22, from 22.18, beside the 24 and 26 supported now; the background service on Linux.
-- A reviewing or orchestrating session that can wake, stop and notify the sessions it follows.
-- One versioned JSON shape for every CLI result, so that other programs can build on the CLI.
+- **Proof that retrieval changes outcomes.** Run real tasks with and without the store, and report cost beside success. A tool that does not raise the outcome leaves the MCP tool list.
+- **Proposed edits to your rules and skills.** A correction that recurs across sessions becomes a candidate lint or test. An instruction that no session opened becomes a candidate deletion. agent-whisker reports, and you decide.
+- **Reversed decisions marked.** When a later session reverses a decision, a hit on the old decision points to the new one.
+- **A standard install.** Node 22, from 22.18, beside the 24 and 26 supported now, and the background service on Linux.
+- **One versioned JSON shape for every CLI result**, so that other programs can build on the CLI.
 
 ## Horizon
 
-- Which session touched which file, kept when the file moves.
+- Which session touched which file, kept when the file moves. The warning about replaced project files builds on it.
 - More kinds of file, starting with images.
-- Sharing between devices, which would need its own design.
-- Optional and off by default: incremental scans of registered folders, and a local semantic retrieval plug-in.
+- Read-only sharing between devices, which needs its own design.
+- Optional and off by default: incremental scans of registered folders.
+
+## Not doing
+
+What agent-whisker leaves out defines what it is when it is finished.
+
+- **Fact extraction, knowledge graphs, reflection memory, or an embedding-first rebuild.** Verbatim records and lexical search already do the work.
+- **Context compaction, tool-output compression, skill caching, or a proxy between an agent program and its model.** The vendor of the agent program builds these into the program.
+- **Record content pushed into an agent's context unasked, or MCP tools that write.** A pointer names a call and never quotes a record.
+- **Guardrails, permission enforcement, sandboxes or call budgets.** These need a layer that sees every call, and agent-whisker sees none.
+- **Moving or resuming a session from one agent program in another.**
+- **Model serving, or work on a model's cache.**
+- **Sync between several writers.**
+- **More behavior inside each agent program.** New work goes into the MCP server, the session collector, the task state and the pointer, not into features of one program.
+- **A sufficiency or coverage field on search answers.** Models already judge from the answer how deep to search, as the measurements below show.
+
+## What this rests on
+
+Three threads run through the maintainer's notes on NeurIPS 2026 papers about agent programs and memory:
+
+- **The agent program, not the model, is where capability and cost are engineered, and its vendor takes in what sits inside it.** Cached skills cut tokens by 74 to 81% at comparable reward inside Claude Code. A layer outside the program cut tokens by up to 35%, a saving that the vendor can take inside.
+- **Autonomy depends on how strong the checker is and whether a bad change can be undone, both measured outside the agent.** An LLM judge gave constant scores in 9 of 37 settings. A declared limit of 5 let 155 calls through two levels of delegation. Crashed sandboxes were scored as wrong answers.
+- **Simple memory is enough when each entry says where it came from and what replaced it, and an evaluation should score actions and report cost.** Minimal retrieval matched the published state of the art on LongMemEval-S and BEAM. No single kind of memory won across 26 metrics. Memory pushed into context unasked is a way in for attacks.
+
+Measured on the maintainer's machine on 2026-12-05 and 2026-12-06:
+
+- **Retrieval fails when agents do not call it, not when a search is too shallow.** Since 2026-11-28, 2 of 47 everyday Claude Code sessions outside this project called the store. In the [flow evaluation](../evals/flow/README.md#purpose-scenarios), Sonnet and Haiku found every planted fact in 2 to 8 calls whenever they searched. `personal-over-general` failed 4 of 4 runs because no search was made.
+- **Empty answers are rare and recoverable.** In real use, 4 of 110 searches came back empty. After each one, the agent reworded the search and recovered within 8 calls.
+- **The prompt pointer was mostly noise.** Of 16 lines shown in four days, 13 paired words with no topic or answered a turn that no person typed, and agents followed 1. Replayed over 148 real turns, it added a line to 41 of 48 task notifications and 23 of 25 worker briefs.
+- **A precise pointer changes outcomes.** On `personal-over-general`, Sonnet answered correctly 0 of 3 times without a hint, 1 of 3 times with the start line and 2 of 3 times with the prompt pointer. On `stale-file-in-project`, all three setups scored 0 of 3. The agent read the project's file and never checked whether a later session had replaced it.
