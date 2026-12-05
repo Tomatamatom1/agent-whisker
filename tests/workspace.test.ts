@@ -166,6 +166,16 @@ test("the repository root holds nothing but the project's own files", () => {
   );
 });
 
+test("no CLAUDE file stops Claude Code from loading AGENTS.md", () => {
+  // Claude Code loads AGENTS.md only when the project has no CLAUDE file, and each of these replaces it, ignored or
+  // not. Include per-user instructions, such as pstack's model sheet, from ~/.claude/CLAUDE.md instead.
+  assert.deepEqual(
+    ["CLAUDE.md", "CLAUDE.local.md", join(".claude", "CLAUDE.md")].filter((path) => existsSync(join(root, path))),
+    [],
+    "delete these: Claude Code stops loading AGENTS.md while any of them exists",
+  );
+});
+
 test("a stray in the root is reported unless .gitignore ignores it", () => {
   const ignore = "# made up\nnode_modules/\ndist/\n*.db\n!keep.db\n.env*\n/build\n**/.cache\npackages/x/made.ts\n";
   const entries = [
