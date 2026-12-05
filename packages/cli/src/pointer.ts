@@ -118,7 +118,7 @@ export function promptPointer(
   memory: PromptMemory,
 ): { line: string; pair: Pair } | null {
   const text = ask.prompt ?? "";
-  if (memory.overdue() || text.length > MAX_PROMPT_BYTES || Buffer.byteLength(text) > MAX_PROMPT_BYTES) return null;
+  if (memory.overdue() || Buffer.byteLength(text) > MAX_PROMPT_BYTES) return null;
   const head = text.trimStart();
   const source = sessionSource(ask.harness);
   // userOrigins.of is the classifier used by userOriginOf for stored entries of this host.
@@ -191,36 +191,46 @@ export function promptPointer(
   return null;
 }
 
-// Consume whole markup, including quoted '>' and a tag/comment left open at the byte boundary.
+// A tag or a comment, with a quoted '>' inside it, or one left open at the end of the text.
 const MARKUP =
   /<!--[\s\S]*?(?:-->|$)|<(\/?)[!?]?([\p{L}_:][\p{L}\p{N}_.:-]*)(?:[^>"']|"[^"]*(?:"|$)|'[^']*(?:'|$))*(?:>|$)/gu;
 
-/** Keep text nodes, excluding the value of envelope ID fields as well as the tags themselves. */
-function promptBody(text: string): string {
+/**
+ * The text of a prompt without its markup: tags and comments are left out, and so is what an envelope's id field
+ * holds (from an open tag named like an id to its closing tag). Markup left open at the end counts only when the
+ * text was cut there (cut); otherwise a `<` is ordinary text, as in `i < n` or `session_read <id>`.
+ */
+function promptBody(text: string, cut: boolean): string {
   let body = "";
   let end = 0;
   let idField: string | undefined;
   for (const match of text.matchAll(MARKUP)) {
+    if (!cut && !match[0].endsWith(">")) continue;
     if (!idField) body += `${text.slice(end, match.index)} `;
+    end = match.index + match[0].length;
     const [, closing, name] = match;
     if (closing && name === idField) idField = undefined;
-    else if (!closing && !idField && name && /(?:^|[-_:.])(?:id|uuid)$|Id$|ID$/u.test(name) && !match[0].endsWith("/>"))
+    else if (
+      !closing &&
+      !idField &&
+      name &&
+      /(?:^|[-_:.])(?:id|uuid)$|Id$|ID$/u.test(name) &&
+      !match[0].endsWith("/>") &&
+      (cut || text.includes(`</${name}`, end))
+    )
       idField = name;
-    end = match.index + match[0].length;
   }
   return (idField ? body : body + text.slice(end)).trimStart();
 }
 
 /**
- * A topic word: not a stopword and, for a CJK word, one with a substantive reading that neither starts with a pronoun
- * or a demonstrative (the HMM fuses those with what follows: 我要, 这版, 你查) nor is a reduplication (问问, 是不是, and
- * forms of address such as 宝宝). Other scripts carry no part of speech here; their generic words are left to the
- * stopwords and to the session counts.
+ * A topic word: not a stopword and, for a CJK word, one whose part of speech can name a topic (core's queryRuns) and
+ * that is no reduplication (问问, 是不是, and forms of address such as 宝宝). Other scripts carry no part of speech
+ * here; their generic words are left to the stopwords and to the session counts.
  */
 function topicWord(word: string, substantive: boolean | undefined): boolean {
   if (STOPWORDS.has(word.toLowerCase())) return false;
-  if (substantive === undefined) return true;
-  return substantive && !/^[我你您他她它咱这那哪几]/u.test(word) && !/^(.)[不没]?\1$/u.test(word);
+  return substantive === undefined || (substantive && !/^(.)[不没]?\1$/u.test(word));
 }
 
 /** Distinct words in the byte-limited prompt: Jieba words and intact identifiers, never single CJK characters. */
@@ -231,7 +241,7 @@ function candidatesOf(text: string): Candidate[] {
   while (end < bytes.length && end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end--;
   const seen = new Set<string>();
   const candidates: Candidate[] = [];
-  const visible = promptBody(bytes.subarray(0, end).toString("utf8"));
+  const visible = promptBody(bytes.subarray(0, end).toString("utf8"), end < bytes.length);
   for (const { cjk, text: run, substantive } of queryRuns(visible, { tagCjk: true })) {
     const words = cjk
       ? [run]

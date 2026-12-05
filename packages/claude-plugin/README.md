@@ -44,8 +44,9 @@ background to be woken when another session has new entries or has stopped chang
   handler too, unless `AGENT_WHISKER_PROMPT_POINTER` is `off` (in any case, spaces around it ignored), which its shell
   line tests before `node` starts, so that off costs a shell and nothing more. It skips recognized program-generated turns, compaction continuations and prompts over
   800 UTF-8 bytes. It looks for topic words in the first
-  400 bytes of visible text (the byte limit applies before stripping markup and envelope IDs). It uses Jieba parts of
-  speech and dictionary compounds for Chinese; in other scripts, stopwords and the session counts exclude common words.
+  400 bytes of visible text (the byte limit applies before stripping markup and envelope IDs). In Chinese it leaves out function words by Jieba's part of speech
+  (pronouns, adverbs, conjunctions, particles, prepositions, numerals, set phrases, time and position words), so a word the
+  dictionary tags an adverb, such as 同步, is no pair word; in other scripts, stopwords and the session counts exclude common words.
   One entry of an earlier main session must contain both a rare topic word (at most 5% of main sessions, with a
   minimum threshold of one) and a second specific word (at most 20%, minimum two). The line gives the two words,
   the session count, the latest matching date and a `mcp__agent-whisker__session_search` call that can include other

@@ -67,24 +67,32 @@ export function tokenizeForIndex(text: string): { terms: string; pairs: string }
 
 type Run = { cjk: boolean; text: string; substantive?: boolean };
 
-/** Segment mixed text into Jieba query words and non-CJK blocks, preserving technical identifiers as typed.
- * With tagCjk, mark multi-character CJK terms with a plausible substantive reading (including unknown compounds). */
+/**
+ * Segment mixed text into Jieba query words and non-CJK blocks, preserving technical identifiers as typed.
+ * With tagCjk, each CJK word also says whether it can name a topic (substantiveReading).
+ */
 export function queryRuns(text: string, { tagCjk = false } = {}): Run[] {
   return splitQuery(text, undefined, tagCjk);
 }
 
-/** Does the dictionary use this stem in a nominal compound? Disable HMM guessing so a new
- * concatenation cannot count as evidence. Suffixes cover tools, measures, periods, roles and records. */
-function substantiveReading(stem: string, pos: string): boolean {
-  if (SINGLE.test(stem)) return false;
-  if (/^(?:n(?!r)|j$|x$)/u.test(pos)) return true;
-  if (!/^(?:v|a$|d$)/u.test(pos)) return false;
-  for (const suffix of "器机表率量额期员业款法案") {
-    const compound = stem + suffix;
-    const first = tag(compound, false)[0];
-    if (first?.word === compound && /^(?:n|t$)/u.test(first.tag)) return true;
-  }
-  return false;
+/**
+ * Parts of speech that name no topic: pronouns, adverbs, conjunctions, particles, prepositions, numerals and measures,
+ * set phrases, time and position words, interjections and modal particles. Verbs, nouns and adjectives stay open: the
+ * dictionary tags many technical nouns as verbs (缓存, 配置, 并发) or as names (索引, 张量).
+ */
+const CLOSED_CLASS = /^(?:[rdcupmqltfyohk]|e$)/u;
+
+/**
+ * Whether a multi-character CJK word can name a topic. A dictionary word can unless its part of speech is closed.
+ * A word the dictionary lacks is either a new term (熄屏, 会话库) or one the HMM fused from a function character and
+ * what follows it (我过, 这版, 又些): it can unless its first character alone is a closed-class word.
+ */
+function substantiveReading(word: string, pos: string): boolean {
+  if (SINGLE.test(word)) return false;
+  const known = tag(word, false);
+  if (known.length === 1 && known[0]?.word === word) return !CLOSED_CLASS.test(pos);
+  const first = tag([...word][0] ?? "", false)[0];
+  return first === undefined || !CLOSED_CLASS.test(first.tag);
 }
 
 function splitQuery(text: string, attached?: Set<Run>, tagCjk = false): Run[] {

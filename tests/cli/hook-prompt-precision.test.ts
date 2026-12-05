@@ -61,6 +61,12 @@ test("markup contributes neither candidates nor a third word, including quoted a
     "cobalt",
     "lantern",
   ]);
+  // A `<` that opens no closed tag is ordinary text, and an id-like tag without its closing tag hides nothing.
+  for (const prompt of [
+    "why does session_read <id> fail for the cobalt lantern session",
+    "the loop stops when i<n over the cobalt lantern table",
+  ])
+    assert.deepEqual(pair(prompt), ["cobalt", "lantern"], prompt);
 });
 
 test("a document or worker brief with a strong opening pair stays silent at the UTF-8 length boundary", (t) => {
@@ -78,7 +84,14 @@ test("a document or worker brief with a strong opening pair stays silent at the 
 });
 
 test("a rare topic word and a Chinese function word still do not make a topic pair", (t) => {
-  const fillers = ["究竟", "那些", "已经", "几次", "我把", "妹妹", "问问", "改好", "是否", "是不是"];
+  const groups = {
+    // The dictionary's part of speech: adverb, pronoun, numeral, set phrase.
+    closed: ["究竟", "已经", "特别", "比较", "一定", "大概", "那么", "几次", "是不是"],
+    // Words the dictionary lacks, which the HMM fused from a function character and what follows it.
+    fused: ["这版", "你查", "又些", "不太"],
+    reduplicated: ["妹妹", "问问"],
+  };
+  const fillers = Object.values(groups).flat();
   const { pair } = history(t, [`cobalt ${fillers.join(" ")}`]);
   for (const word of fillers) assert.equal(pair(`please cobalt ${word}`), null, word);
 });
@@ -94,6 +107,11 @@ test("specific Chinese, English and mixed technical pairs point to the earlier e
     ["无头", "浏览器"],
     ["WezTerm", "multiplexer"],
     ["动态效果", "ASCII"],
+    // Tagged a verb or a name by the dictionary, and still a topic.
+    ["缓存", "配置"],
+    ["并发", "死锁"],
+    ["索引", "检索"],
+    ["张量", "量化"],
   ];
   // Only the named pair occurs in each entry; independent prompts have fresh line budgets.
   const { pair } = history(t, [...pairs.map((words) => words.join(" ")), ...Array<string>(40).fill("copper kettle")]);

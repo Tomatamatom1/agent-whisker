@@ -320,8 +320,9 @@ test("prompt: a CJK run contributes its words, with or without spaces", (t) => {
   ] as const) {
     const f = facts(says(ask(w, prompt, { session: sid(prompt.length) }), what));
     assert.equal(f.count, 2, what);
-    assert.deepEqual(f.words, ["同步", "协议"], what);
-    assert.deepEqual(f.queries, ["同步 协议 防重"], what);
+    // The dictionary tags 同步 an adverb, and adverbs name no topic, so the pair is the run's two other words.
+    assert.deepEqual(f.words, ["协议", "防重"], what);
+    assert.deepEqual(f.queries, ["协议 防重"], what);
     assert.equal(f.date, "2026-10-20", what);
   }
 });
