@@ -17,7 +17,7 @@ The same rules hold for all three:
 
 `agent-whisker sessions sync` collects the sessions of Claude Code, Codex, pi, Antigravity and DeepSeek Harness into one store, and the background service keeps it current. An agent in one program finds what an agent in another decided with `session_search`, reads the turns around a hit with `session_read`, and finds exact text with `session_grep`. Each entry stays readable after its program deletes its own log, and known secret-token patterns are redacted when the entry is kept.
 
-Two pointer lines tell an agent when to look. At session start, one line says that earlier sessions were recorded in the agent's directory and names the call that lists them. In Claude Code and Codex, a prompt that a person typed gets one more line when an earlier session covers the same topic, and that line names the search. Task notifications, worker briefs and other turns that no person typed get no line. Neither line quotes a record.
+Two pointer lines tell an agent when to look. At session start, one line says that earlier sessions were recorded in the agent's directory and names the call that lists them. In Claude Code, a prompt that a person typed gets one more line when an earlier session covers the same topic, and that line names the search. Task notifications, worker briefs and other turns that no person typed get no line. Neither line quotes a record.
 
 ### Your documents as evidence
 

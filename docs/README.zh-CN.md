@@ -35,6 +35,6 @@ README、各包指南、本页、架构页、路线图，以及内容评测和�
 
 - 各包：[CLI](../packages/cli/README.zh-CN.md)、[MCP](../packages/mcp/README.zh-CN.md)、[core](../packages/core/README.zh-CN.md)、[后台服务](../packages/service/README.zh-CN.md)、[pi 扩展](../packages/pi-extension/README.zh-CN.md)、[Herdr](../packages/herdr-plugin/README.zh-CN.md)、[Claude Code 插件](../packages/claude-plugin/README.zh-CN.md)、[Antigravity 插件](../packages/antigravity-plugin/README.zh-CN.md)、[dsh 插件](../packages/dsh-plugin/README.zh-CN.md)。
 - [架构](architecture.zh-CN.md)：包拓扑、存储布局、共享代码。
-- [路线图](roadmap.zh-CN.md)：项目往哪里走，分“现在”“下一步”“远景”三部分。
+- [路线图](roadmap.zh-CN.md)：接下来做什么（“现在”“下一步”“远景”）、明确不做什么，以及两者的依据。
 - [代码对照表](code-map.md)：设计参考的 pi 包里的段落，用 `node scripts/code-map.ts --check` 校验；只有英文版。
 - 评测：[内容检索](../evals/content/README.zh-CN.md)、[工具调用流程](../evals/flow/README.zh-CN.md)。

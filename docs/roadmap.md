@@ -6,7 +6,7 @@ agent-whisker keeps three things outside any one agent program: one verbatim rec
 
 ## Now
 
-- **A prompt line only for prompts a person typed.** The pointer adds its line at a prompt only when a person typed the prompt and an earlier session covers its topic. Task notifications, worker briefs and other turns that no person typed get no line.
+- **A prompt line that agents follow.** The line now comes only when a person typed the prompt and an earlier session covers its topic. Task notifications, worker briefs and other turns that no person typed get no line. Next is to count, from real sessions, how often an agent follows the line.
 - **A warning when a later session replaced a project file.** An agent that reads the file learns at the read that a later session changed what the file says. Today an agent that opens the file with its own tools gets no sign of it (0 of 9 runs). The design is not written yet.
 - **The `taskstate` review measured as a checker.** Seed known-bad changes, count how many of them the review flags, and record infrastructure failures apart from failed checks.
 
@@ -51,5 +51,5 @@ Measured on the maintainer's machine on 2026-12-05 and 2026-12-06:
 
 - **Retrieval fails when agents do not call it, not when a search is too shallow.** Since 2026-11-28, 2 of 47 everyday Claude Code sessions outside this project called the store. In the [flow evaluation](../evals/flow/README.md#purpose-scenarios), Sonnet and Haiku found every planted fact in 2 to 8 calls whenever they searched. `personal-over-general` failed 4 of 4 runs because no search was made.
 - **Empty answers are rare and recoverable.** In real use, 4 of 110 searches came back empty. After each one, the agent reworded the search and recovered within 8 calls.
-- **The prompt pointer was mostly noise.** Of 16 lines shown in four days, 13 paired words with no topic or answered a turn that no person typed, and agents followed 1. Replayed over 148 real turns, it added a line to 41 of 48 task notifications and 23 of 25 worker briefs.
+- **The prompt pointer was mostly noise.** Of 16 lines shown in four days, 13 paired words with no topic or answered a turn that no person typed, and agents followed 1. Replayed over 148 real turns, it added a line to 43 of 48 task notifications, all 19 worker briefs and 38 of 81 typed prompts. With the rule that requires a typed prompt and two topic words, the same replay adds a line to no notification, no brief and 26 of the 81 typed prompts.
 - **A precise pointer changes outcomes.** On `personal-over-general`, Sonnet answered correctly 0 of 3 times without a hint, 1 of 3 times with the start line and 2 of 3 times with the prompt pointer. On `stale-file-in-project`, all three setups scored 0 of 3. The agent read the project's file and never checked whether a later session had replaced it.

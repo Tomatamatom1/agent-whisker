@@ -40,7 +40,7 @@ pages are written in English, each with a Chinese version beside it (`*.zh-CN.md
   [Herdr](../packages/herdr-plugin/README.md), [Claude Code plugin](../packages/claude-plugin/README.md),
   [Antigravity plugin](../packages/antigravity-plugin/README.md), [dsh plugin](../packages/dsh-plugin/README.md).
 - [Architecture](architecture.md): package topology, storage layout, shared code.
-- [Roadmap](roadmap.md): where the project is going, in three parts: Now, Next and Horizon.
+- [Roadmap](roadmap.md): what comes next (Now, Next, Horizon), what the project will not do, and the evidence for both.
 - [Code map](code-map.md): the passages of the pi package the design draws on, checked with
   `node scripts/code-map.ts --check`; in English only.
 - Evaluations: [content search](../evals/content/README.md), [tool-call flow](../evals/flow/README.md).
