@@ -51,7 +51,13 @@ plugins:
 
 返回的大小没有硬性上限：`library_read.max_bytes`、`library_search.max_excerpt_bytes`、`library_catalog.limit`、`session_search.limit`、`library_grep.limit`、`session_grep.limit`，以及 `session_read.max_bytes`、`before`、`after` 和 `tail`，只要不低于各自的最小值，接受任何值；`max_bytes` 低于最小值（`library_read` 是 4 字节，`session_read` 是 4096 字节）时会提高到最小值，回答的 `note` 会说明。默认值保持较小；字段描述写明每个默认值以及没有上限，两个读取工具的描述要求 agent 只读任务需要的内容，`library_search` 的描述和 `library_read` 的 `outline` 字段说明一次调用已经给出了什么：前三个命中带有相邻的文本，`outline: true` 可以加在任何读取上。`session_read` 把每个对话条目截到 `max_bytes` 的三分之一，把每个工具结果截到十二分之一（默认分别是 2,730 字节和 682 字节），但 `at` 指定的条目及其每个工具输出除外，所以更大的预算也会返回更长的条目，最多到留存的文本；对于留存时就被截断的条目，最多到对应源文件里的文本。`whole: true` 在存储能读到的范围内完整返回每个条目，并且不设预算地完整返回每个工具输出；与明确给出的 `max_bytes` 并用时，在该预算之内读取。`library_search.limit` 大于 50 时改为 50（core 能接受的最大值），`library_search`、`library_catalog` 和 `session_search` 里小于 1 的 `limit` 改为 1，grep 工具低于最小值的计数（`limit` 是 0，`per_document` 和 `per_session` 是 1）也改为最小值，大于 20 的 `library_grep.context` 改为 20，回答的 `note` 会说明；带查询时，`session_search` 的命中还受每个查询检索出的 50 个候选的限制。MCP 客户端可能对工具输出有自己的限制。
 
-服务根据客户端第一个受支持的根目录或进程的工作目录确定当前项目。文档库的访问限于当前项目和用户作用域中层级为 `personal` 或更低的内容。文档检索可选的 `scope` 只会缩小这个范围，不会扩大。工具不初始化也不管理存储。检索时可以追平内部索引。文档检索可能为它自己的候选联系已配置的重排服务；会话检索（包括其回答里关于文档库的那部分）不会。
+服务根据客户端第一个受支持的根目录或进程的工作目录确定当前项目。文档库的访问限于当前项目和用户作用域中层级为 `personal` 或更低的内容。文档检索可选的 `scope` 只会缩小这个范围，不会扩大。工具不初始化也不管理存储。检索时可以追平内部索引。文档检索可能为它自己的候选联系已配置的重排服务，并为它的查询联系已配置的向量化端点（[语义检索](#语义检索)）；会话检索（包括其回答里关于文档库的那部分）两者都不会。
+
+## 语义检索
+
+服务的环境里设置了 `AGENT_WHISKER_EMBED_URL` 和 `AGENT_WHISKER_EMBED_MODEL` 时，`library_search` 会使用 core 的语义阶段（[语义检索](../core/README.zh-CN.md#语义检索)）。服务在打开存储之前，用一次请求为这次调用的 `queries` 和 `question` 生成向量，所以端点答复期间不持有任何锁（重排服务答复期间同样如此），随后由 core 把最接近的分块与词汇检索的几个列表融合。这时回答在 `rerank` 之后带有 `semantic`：`{ "applied": true, "candidates": 50 }`；这个阶段没有运行时则是 `{ "applied": false, "reason": "…" }`，此时命中的就是词汇检索的结果。原因是 core 自己写的措辞，从不重复端点的回答或地址里的凭据：还没有生成向量、向量属于另一个模型、端点不可用或太慢、设置被拒绝。语义阶段没有配置时，回答没有 `semantic` 字段，字节与这个阶段出现之前完全一样。工具定义里没有对应的参数；数据目录不是一个存储时，会在发出任何请求之前得到它自己的错误。
+
+只有向量找到的命中，不含查询里的任何词：（在带多个查询的回答里）它的 `matched_queries` 为空；`max_excerpt_bytes` 或文档摘录要截取它的文本时，从段落的开头截起；命中里没有任何内容说明它来自哪个列表。服务只读取向量：它从不生成向量，也从不创建 `vectors.db`；向量由[后台服务](../service/README.zh-CN.md#向量部分)在后台保持最新，也可以用 `agent-whisker index embed` 随时生成。在长期运行的进程里，这个阶段使一次检索的耗时中位数从 31 毫秒增加到 99 毫秒，文档库有 8,944 篇文档（369,956 个分块），用本地 llama-server 提供的 granite-embedding-97m-multilingual-r2 测得。
 
 ## 规则块
 
