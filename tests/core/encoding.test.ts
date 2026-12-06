@@ -439,6 +439,7 @@ test("the public entry exposes only the implemented part of the spec's interface
     [
       "AGENTS_ENV",
       "CJK_WEAK_COVERAGE",
+      "DEFAULT_PASSAGE_TEMPLATE",
       "DOC_KINDS",
       "EMBED_ENV",
       "EXTRACTOR_PROGRAMS",

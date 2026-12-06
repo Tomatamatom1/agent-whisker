@@ -17,7 +17,26 @@ export const EMBED_ENV = {
   model: "AGENT_WHISKER_EMBED_MODEL",
   /** on, 1, true or yes: personal documents are embedded too, only when the URL is a loopback address. */
   local: "AGENT_WHISKER_EMBED_LOCAL",
+  /** The text sent for a query, with {text} where the query goes. Unset or blank: the query as it is. */
+  queryTemplate: "AGENT_WHISKER_EMBED_QUERY_TEMPLATE",
+  /**
+   * The text sent for a chunk, with {text} where the chunk goes and, optionally, {title} for its heading line. Unset or
+   * blank: "{title}\n{text}". The vectors remember it: another template embeds the library again.
+   */
+  passageTemplate: "AGENT_WHISKER_EMBED_PASSAGE_TEMPLATE",
 } as const;
+
+/** What is sent for a query when no template is set: the query itself. */
+export const DEFAULT_QUERY_TEMPLATE = "{text}";
+
+/** What is sent for a chunk when no template is set: its heading line, a newline, then its text (what the stage sent before templates). */
+export const DEFAULT_PASSAGE_TEMPLATE = "{title}\n{text}";
+
+/** The longest template the stage accepts, in characters. */
+const TEMPLATE_MAX_CHARS = 512;
+
+const TEXT_SLOT = "{text}";
+const TITLE_SLOT = "{title}";
 
 /** Deadline of the request that embeds a search's queries: a local server may still be loading the model. */
 const EMBED_QUERY_TIMEOUT_MS = 4_000;
@@ -48,20 +67,32 @@ type Env = Host["env"];
 
 /**
  * What the environment asks for. maxTier is the highest tier whose text may be sent: sensitive text never is.
- * not-configured: neither the URL nor the model is set. refused: something is set and wrong (one of the two missing, an
- * address that is not http or https, a switch that is neither on nor off, personal text asked for at an address that is
- * not loopback), so nothing is sent, and reason says what to change.
+ * not-configured: none of the URL, the model and the two templates is set. refused: something is set and wrong (one of
+ * the URL and the model missing, which a template set alone is too; an address that is not http or https, a switch
+ * that is neither on nor off, a template templateProblem refuses, personal text asked for at an address that is not
+ * loopback), so nothing is sent, and reason says what to change.
  */
 export type EmbedSettings =
   | { state: "not-configured" }
   | { state: "refused"; reason: string }
-  | { state: "on"; url: string; model: string; maxTier: "open" | "personal" };
+  | {
+      state: "on";
+      url: string;
+      model: string;
+      maxTier: "open" | "personal";
+      /** The text sent for a query, with {text} where it goes (DEFAULT_QUERY_TEMPLATE when none is set). */
+      queryTemplate: string;
+      /** The text sent for a chunk, with {text} and optionally {title} (DEFAULT_PASSAGE_TEMPLATE when none is set). */
+      passageTemplate: string;
+    };
 
 /** The stage's settings from env (EMBED_ENV). Pure; reads no file and sends nothing. */
 export function embedSettings(env: Env): EmbedSettings {
   const url = (env[EMBED_ENV.url] ?? "").trim();
   const model = (env[EMBED_ENV.model] ?? "").trim();
-  if (url === "" && model === "") return { state: "not-configured" };
+  const queryTemplate = (env[EMBED_ENV.queryTemplate] ?? "").trim();
+  const passageTemplate = (env[EMBED_ENV.passageTemplate] ?? "").trim();
+  if (url === "" && model === "" && queryTemplate === "" && passageTemplate === "") return { state: "not-configured" };
   if (url === "")
     return { state: "refused", reason: `${EMBED_ENV.url} is not set; it and ${EMBED_ENV.model} go together` };
   if (model === "") {
@@ -70,11 +101,20 @@ export function embedSettings(env: Env): EmbedSettings {
   if (!URL.canParse(url) || !/^https?:$/u.test(new URL(url).protocol)) {
     return { state: "refused", reason: `${EMBED_ENV.url} is not an http or https address` };
   }
-  if (model.length > MODEL_MAX_CHARS || [...model].some((c) => (c.codePointAt(0) ?? 0) < 32 || c === "\u007f")) {
+  if (model.length > MODEL_MAX_CHARS || hasControlCharacter(model)) {
     return {
       state: "refused",
       reason: `${EMBED_ENV.model} must be a name of at most ${MODEL_MAX_CHARS} characters with no control character`,
     };
+  }
+  const templates = [
+    [EMBED_ENV.queryTemplate, queryTemplate, "query"],
+    [EMBED_ENV.passageTemplate, passageTemplate, "passage"],
+  ] as const;
+  for (const [name, template, kind] of templates) {
+    const problem = hasControlCharacter(template) ? "must not contain a control character" : null;
+    const wrong = template === "" ? null : (problem ?? templateProblem(template, kind));
+    if (wrong !== null) return { state: "refused", reason: `${name} ${wrong}` };
   }
   const word = (env[EMBED_ENV.local] ?? "").trim().toLowerCase();
   const local = ON_WORDS.has(word);
@@ -90,7 +130,47 @@ export function embedSettings(env: Env): EmbedSettings {
       reason: `${EMBED_ENV.local} lets personal documents go only to a loopback address, and ${displayUrl(url)} is not one`,
     };
   }
-  return { state: "on", url, model, maxTier: local ? "personal" : "open" };
+  return {
+    state: "on",
+    url,
+    model,
+    maxTier: local ? "personal" : "open",
+    queryTemplate: queryTemplate === "" ? DEFAULT_QUERY_TEMPLATE : queryTemplate,
+    passageTemplate: passageTemplate === "" ? DEFAULT_PASSAGE_TEMPLATE : passageTemplate,
+  };
+}
+
+/** Whether text holds a control character (below U+0020, or DEL). */
+function hasControlCharacter(text: string): boolean {
+  return [...text].some((c) => (c.codePointAt(0) ?? 0) < 32 || c === "\u007f");
+}
+
+/**
+ * Why template cannot be a query or passage template, worded to follow the variable's name; null when it can: at most
+ * TEMPLATE_MAX_CHARS characters, {text} exactly once, {title} at most once and not in a query template (a query has no
+ * heading). Every other character, braces included, is literal. A control character is refused only where a person
+ * gives the template (embedSettings), not here: the default passage template holds a newline. Pure.
+ */
+export function templateProblem(template: string, kind: "query" | "passage"): string | null {
+  if ([...template].length > TEMPLATE_MAX_CHARS) return `must be at most ${TEMPLATE_MAX_CHARS} characters`;
+  const slots = template.split(TEXT_SLOT).length - 1;
+  if (slots !== 1) return `must contain ${TEXT_SLOT} exactly once`;
+  const titles = template.split(TITLE_SLOT).length - 1;
+  if (kind === "query" && titles > 0) return `must not contain ${TITLE_SLOT}: a query has no heading`;
+  if (titles > 1) return `must contain ${TITLE_SLOT} at most once`;
+  return null;
+}
+
+/**
+ * The text a template makes: template with {text} replaced by parts.text and {title} by parts.title (nothing when there
+ * is none). The template is split at its placeholders and the pieces joined, so no replace runs over text that came from
+ * a document or a query: {title}, {text} or $& inside a chunk stay as they are. Pure.
+ */
+export function fillTemplate(template: string, parts: { title?: string; text: string }): string {
+  return template
+    .split(/(\{text\}|\{title\})/u)
+    .map((piece) => (piece === TEXT_SLOT ? parts.text : piece === TITLE_SLOT ? (parts.title ?? "") : piece))
+    .join("");
 }
 
 /**
@@ -261,12 +341,17 @@ function describeFailure(outcome: Failure, deadlineMs: number): string {
   }
 }
 
-/** What a search carries into the store: the query vector and the model that made it, or why there is none. */
-export type QuerySemantic = { model: string; vector: Float32Array } | { skipped: string };
+/**
+ * What a search carries into the store: the query vector, the model that made it and the passage template the stored
+ * vectors must have been made with (the one in force, which the scan compares with vectors.db's), or why there is none.
+ */
+export type QuerySemantic = { model: string; passage: string; vector: Float32Array } | { skipped: string };
 
 /**
  * Embed the search's texts (its queries, and its question when it has one: blank, repeated, malformed and over-long
- * ones left out) in one request and return the normalized mean of their vectors, as one list's query. undefined when
+ * ones left out, each through the query template) in one request and return the normalized mean of their vectors, as one
+ * list's query, with the model and the passage template in force. The limit on a text's length is checked on the text
+ * itself, before the template. undefined when
  * the stage is not configured or the call switched it off (query.semantic false): the search then has no semantic
  * field and is exactly the lexical one. A configured stage that cannot answer is { skipped: reason }, which the
  * search reports. The request has Host.embedTimeouts.queryMs or EMBED_QUERY_TIMEOUT_MS. Never rejects.
@@ -288,7 +373,8 @@ export async function prepareSemantic(
     ),
   ];
   if (texts.length === 0) return { skipped: "there is no query text to embed" };
-  const answer = await embedTexts(host, settings, texts, host.embedTimeouts?.queryMs ?? EMBED_QUERY_TIMEOUT_MS);
+  const sent = texts.map((text) => fillTemplate(settings.queryTemplate, { text }));
+  const answer = await embedTexts(host, settings, sent, host.embedTimeouts?.queryMs ?? EMBED_QUERY_TIMEOUT_MS);
   if (!answer.ok) return { skipped: answer.reason };
   const mean = new Float32Array(answer.dims);
   for (const vector of answer.vectors)
@@ -296,7 +382,7 @@ export async function prepareSemantic(
   const norm = Math.sqrt(mean.reduce((sum, value) => sum + value * value, 0));
   if (!(norm > 0)) return { skipped: "the vectors of the query texts cancel out" };
   for (let j = 0; j < answer.dims; j++) mean[j] = (mean[j] ?? 0) / norm;
-  return { model: settings.model, vector: mean };
+  return { model: settings.model, passage: settings.passageTemplate, vector: mean };
 }
 
 /**

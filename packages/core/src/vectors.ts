@@ -2,31 +2,33 @@
 // what was embedded (apply), what is held (status) and which chunks lie nearest a query vector (scan). It never calls
 // the endpoint: embed.ts does that, vector-sync.ts joins the two, search.ts fuses the scan with the lexical lists.
 // A row stands for an indexed document only while its key (text_hash, outline_hash, title, source, chunks) equals the
-// index.db docs row's and meta holds the code's revisions and the model. Nothing else is trusted, so a lexical rebuild
-// keeps every vector, and a changed document, a renamed file, another chunker or another model loses exactly the
-// vectors that are wrong. Every function here is synchronous, and none holds a store handle across a network wait.
+// index.db docs row's and meta holds the code's revisions, the model and the passage template the text was made with.
+// Nothing else is trusted, so a lexical rebuild keeps every vector, and a changed document, a renamed file, another
+// chunker, another model or another passage template loses exactly the vectors that are wrong. Every function here is synchronous, and none holds a store handle across a network wait.
 import type { DatabaseSync } from "node:sqlite";
 import { getBlob } from "./blobs.ts";
 import { CHUNKER_REV, chunkDocument, headingPath } from "./chunk.ts";
 import type { CallContext } from "./context.ts";
 import {
   derivedDbError,
+  peekIndexDb,
   peekVectorsDb,
   requireCurrentVersion,
   withImmediateTransaction,
   withReadSnapshot,
   withRepairHint,
 } from "./db.ts";
+import { DEFAULT_PASSAGE_TEMPLATE, fillTemplate, templateProblem } from "./embed.ts";
 import { invalidArgument, StoreError } from "./errors.ts";
 import { decodeStrict, parseOutline } from "./extract.ts";
 import { tiersUpTo } from "./ids.ts";
 import { headingText, readIndex } from "./index-db.ts";
-import { VECTORS_SCHEMA } from "./schema.ts";
+import { INDEX_SCHEMA, VECTORS_SCHEMA } from "./schema.ts";
 import { KERNEL_MAX_DIMS, scoreRows, setKernelQuery } from "./vector-kernel.ts";
 
 /**
- * Revision of what a vector is made of: the embedded text of a chunk (its heading lines joined with " / ", a newline,
- * then its stored text, not the index view) and the quantization (L2-normalized, then q[j] = round(x[j] * 127 /
+ * Revision of what a vector is made of: the embedded text of a chunk (the passage template filled with its heading lines
+ * joined with " / " and its stored text, not the index view; by default the heading line, a newline, the text) and the quantization (L2-normalized, then q[j] = round(x[j] * 127 /
  * max|x|) as signed bytes, with the inverse norm of q as a float32). A change to either raises it, which drops every
  * vector at the next plan. meta also holds CHUNKER_REV, so a new chunker does the same.
  */
@@ -41,12 +43,17 @@ export type VectorKey = { textHash: string; outlineHash: string; title: string; 
 /** One document to embed: its key as index.db holds it, and the text of each chunk in ordinal order. */
 export type VectorWork = { scope: string; docId: string; key: VectorKey; texts: string[] };
 
-/** What vectors.db holds. model is "" before the first plan and dims 0 before the first vector. */
+/**
+ * What vectors.db holds. model is "" before the first plan and dims 0 before the first vector. passage is the template
+ * the vectors were made with: DEFAULT_PASSAGE_TEMPLATE for a file with no passage row, which every file made before
+ * templates existed is.
+ */
 export type VectorStatus =
   | { present: false }
   | {
       present: true;
       model: string;
+      passage: string;
       dims: number;
       /** meta's revisions are the code's (a file with no meta yet has nothing out of date). */
       current: boolean;
@@ -110,9 +117,22 @@ function revisionsCurrent(meta: ReadonlyMap<string, string>): boolean {
   return (meta.get("embed_rev") ?? EMBED_REV) === EMBED_REV && (meta.get("chunker_rev") ?? CHUNKER_REV) === CHUNKER_REV;
 }
 
-/** Whether meta names model and both of the code's revisions: what a plan makes it, and apply and scan require. */
-function alignedWith(meta: ReadonlyMap<string, string>, model: string): boolean {
-  return meta.get("model") === model && meta.get("embed_rev") === EMBED_REV && meta.get("chunker_rev") === CHUNKER_REV;
+/** The passage template meta names: the default for a file with no passage row, made before templates existed. */
+function passageOf(meta: ReadonlyMap<string, string>): string {
+  return meta.get("passage") ?? DEFAULT_PASSAGE_TEMPLATE;
+}
+
+/**
+ * Whether meta names model, passage and both of the code's revisions: what a plan makes it, and apply and scan require.
+ * An absent passage row is the default template, so the vectors of a store made before templates stay valid.
+ */
+function alignedWith(meta: ReadonlyMap<string, string>, model: string, passage: string): boolean {
+  return (
+    meta.get("model") === model &&
+    passageOf(meta) === passage &&
+    meta.get("embed_rev") === EMBED_REV &&
+    meta.get("chunker_rev") === CHUNKER_REV
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -141,6 +161,7 @@ export function storeVectorStatus(ctx: CallContext): VectorStatus {
         return {
           present: true as const,
           model: meta.get("model") ?? "",
+          passage: passageOf(meta),
           dims: Number(meta.get("dims") ?? 0),
           current: revisionsCurrent(meta),
           documents: Number(embedded?.n ?? 0),
@@ -164,30 +185,32 @@ export function storeVectorStatus(ctx: CallContext): VectorStatus {
 type StoredRow = { rowid: number; key: VectorKey };
 
 /**
- * One planning step, synchronous: bring meta to (model, EMBED_REV, CHUNKER_REV), deleting every row when any differs;
- * delete the rows whose document is no longer indexed, is past maxTier, has no chunks or no longer matches its key;
- * then return the next documents to embed, whole documents only, about maxChunks chunks (default 256; at least one
- * document), with the text of each chunk. A document whose blobs cannot be read or chunked into the count index.db
+ * One planning step, synchronous: bring meta to (model, passage, EMBED_REV, CHUNKER_REV), deleting every row when any
+ * differs; delete the rows whose document is no longer indexed, is past maxTier, has no chunks or no longer matches its
+ * key; then return the next documents to embed, whole documents only, about maxChunks chunks (default 256; at least one
+ * document), with the text of each chunk: the passage template filled with its heading line and its text. A document whose blobs cannot be read or chunked into the count index.db
  * holds is recorded as failed (it is tried again when its key changes) and left out. pending counts every document
  * and chunk still to embed after this call's deletions, this batch included.
  *
  * Reads index.db in one read snapshot and requires it usable, as readIndex does: an unusable index gives no work and
  * deletes nothing, since what it holds cannot be told. Opens or creates vectors.db. Throws InvalidArgument for bad
- * options, and what the two files and the blobs throw: StoreTooNew, Corrupt, StorageFailed, Busy.
+ * options (a passage that is not a passage template included), and what the two files and the blobs throw:
+ * StoreTooNew, Corrupt, StorageFailed, Busy.
  */
 export function storePlanVectors(
   ctx: CallContext,
-  options: { model: string; maxTier: "open" | "personal"; maxChunks?: number },
+  options: { model: string; passage: string; maxTier: "open" | "personal"; maxChunks?: number },
 ): { work: VectorWork[]; pending: { documents: number; chunks: number } } {
-  const { model, maxTier } = options;
+  const { model, passage, maxTier } = options;
   const maxChunks = options.maxChunks ?? PLAN_CHUNKS;
   if (typeof model !== "string" || model === "") throw invalidArgument("a plan needs a model name");
+  checkPassage(passage);
   if (maxTier !== "open" && maxTier !== "personal") throw invalidArgument('a plan\'s maxTier is "open" or "personal"');
   if (!Number.isSafeInteger(maxChunks) || maxChunks < 1) throw invalidArgument("maxChunks must be a positive integer");
   const db = ctx.vectors();
   let stored: Map<string, StoredRow>;
   try {
-    alignMeta(db, model);
+    alignMeta(db, model, passage);
     stored = readStored(db);
   } catch (error) {
     throw vectorsError(error);
@@ -198,7 +221,7 @@ export function storePlanVectors(
   const unreadable: { doc: Wanted; note: string }[] = [];
   const work: VectorWork[] = [];
   for (const doc of wanted) {
-    const texts = chunkTexts(ctx.paths.blobs, doc);
+    const texts = chunkTexts(ctx.paths.blobs, doc, passage);
     if ("note" in texts) unreadable.push({ doc, note: texts.note });
     else work.push({ scope: doc.scope, docId: doc.docId, key: doc.key, texts: texts.texts });
   }
@@ -223,19 +246,92 @@ export function storePlanVectors(
   return { work, pending };
 }
 
-/** Bring meta to model and the code's revisions, deleting every row first when any of them differs. */
-function alignMeta(db: DatabaseSync, model: string): void {
-  if (withReadSnapshot(db, () => alignedWith(readMeta(db), model))) return;
+/**
+ * store.vectorPending(): what a plan for model, passage and maxTier would still embed, counted without writing anything
+ * and without creating vectors.db or index.db. It is the plan's own comparison (compareWithIndex) of the indexed
+ * documents of the tiers up to maxTier with the stored rows' keys, run read-only on the handle's open connections or
+ * read-only peeks. Every stored row counts as missing when vectors.db is absent or empty, or was made for another model,
+ * passage template or revision of the code (a plan deletes them all); a failed row counts as done, as in a plan. A
+ * document whose blobs a plan finds unreadable is counted here, since only reading them tells; index.db is read as it
+ * stands, so documents a sync would add are not counted, and an absent or empty index has none. Throws InvalidArgument
+ * for bad options, StoreTooNew, Corrupt (naming the repair), StorageFailed or Busy.
+ */
+export function storeVectorPending(
+  ctx: CallContext,
+  options: { model: string; passage: string; maxTier: "open" | "personal" },
+): { documents: number; chunks: number } {
+  const { model, passage, maxTier } = options;
+  if (typeof model !== "string" || model === "") throw invalidArgument("a pending count needs a model name");
+  checkPassage(passage);
+  if (maxTier !== "open" && maxTier !== "personal") throw invalidArgument('maxTier is "open" or "personal"');
+  const stored = storedUnder(ctx, model, passage);
+  const opened = ctx.openedIndex();
+  let index: DatabaseSync | null;
+  try {
+    index = opened ?? peekIndexDb(ctx.paths.index, { check: ctx.check });
+  } catch (error) {
+    throw withRepairHint(derivedDbError(error, "index.db"));
+  }
+  if (index === null) return { documents: 0, chunks: 0 };
+  const db = index;
+  try {
+    return withReadSnapshot(db, () => {
+      requireCurrentVersion(db, INDEX_SCHEMA);
+      return compareWithIndex(db, stored, tiersUpTo(maxTier), 0).pending;
+    });
+  } catch (error) {
+    throw withRepairHint(derivedDbError(error, "index.db"));
+  } finally {
+    if (opened === null) db.close();
+  }
+}
+
+/**
+ * The stored rows a plan for model and passage would keep: all of them when vectors.db holds vectors made for that
+ * model, passage template and the code's revisions, none otherwise, or when the file is absent. Reads through the
+ * handle's open connection or a read-only peek, which is closed afterwards; never creates the file.
+ */
+function storedUnder(ctx: CallContext, model: string, passage: string): Map<string, StoredRow> {
+  const opened = ctx.openedVectors();
+  try {
+    const db = opened ?? peekVectorsDb(ctx.paths.vectors, { check: ctx.check });
+    if (db === null) return new Map();
+    try {
+      return withReadSnapshot(db, () => {
+        requireCurrentVersion(db, VECTORS_SCHEMA);
+        return alignedWith(readMeta(db), model, passage) ? storedRows(db) : new Map();
+      });
+    } finally {
+      if (opened === null) db.close();
+    }
+  } catch (error) {
+    throw vectorsError(error);
+  }
+}
+
+/** A passage that is no passage template is a caller's mistake: its vectors would hold none of the chunk's text. */
+function checkPassage(passage: unknown): asserts passage is string {
+  const problem = typeof passage === "string" ? templateProblem(passage, "passage") : "must be a string";
+  if (problem !== null) throw invalidArgument(`a passage template ${problem}`);
+}
+
+/**
+ * Bring meta to model, passage and the code's revisions, deleting every row first when any of them differs. The
+ * default passage template has no row, which is how a file made before templates existed already reads.
+ */
+function alignMeta(db: DatabaseSync, model: string, passage: string): void {
+  if (withReadSnapshot(db, () => alignedWith(readMeta(db), model, passage))) return;
   withImmediateTransaction(
     db,
     () => {
       requireCurrentVersion(db, VECTORS_SCHEMA);
-      if (alignedWith(readMeta(db), model)) return;
+      if (alignedWith(readMeta(db), model, passage)) return;
       db.exec("DELETE FROM doc_vectors; DELETE FROM meta;");
       const put = db.prepare("INSERT INTO meta(key, value) VALUES (?, ?)");
       put.run("model", model);
       put.run("embed_rev", EMBED_REV);
       put.run("chunker_rev", CHUNKER_REV);
+      if (passage !== DEFAULT_PASSAGE_TEMPLATE) put.run("passage", passage);
     },
     vectorsError,
   );
@@ -245,16 +341,21 @@ function alignMeta(db: DatabaseSync, model: string): void {
 function readStored(db: DatabaseSync): Map<string, StoredRow> {
   return withReadSnapshot(db, () => {
     requireCurrentVersion(db, VECTORS_SCHEMA);
-    const rows = db
-      .prepare("SELECT rowid, scope, doc_id, text_hash, outline_hash, title, source, chunks FROM doc_vectors")
-      .all();
-    return new Map(
-      rows.map((row) => [
-        eligibleKey(String(row.scope), String(row.doc_id)),
-        { rowid: Number(row.rowid), key: keyOf(row) },
-      ]),
-    );
+    return storedRows(db);
   });
+}
+
+/** Every row's key and rowid, without the vectors, inside a read snapshot the caller holds. */
+function storedRows(db: DatabaseSync): Map<string, StoredRow> {
+  const rows = db
+    .prepare("SELECT rowid, scope, doc_id, text_hash, outline_hash, title, source, chunks FROM doc_vectors")
+    .all();
+  return new Map(
+    rows.map((row) => [
+      eligibleKey(String(row.scope), String(row.doc_id)),
+      { rowid: Number(row.rowid), key: keyOf(row) },
+    ]),
+  );
 }
 
 function keyOf(row: Record<string, unknown>): VectorKey {
@@ -313,9 +414,18 @@ function compareWithIndex(
   return { drop, wanted, pending };
 }
 
-/** The embedded text of one chunk (EMBED_REV): its heading lines joined with " / ", a newline, then its stored text. */
-function embeddedText(title: string, source: string, headings: readonly string[], body: string): string {
-  return `${headingText(title, source, headings).split("\n").join(" / ")}\n${body}`;
+/**
+ * The embedded text of one chunk (EMBED_REV): the passage template filled with the chunk's heading lines joined with
+ * " / " and its stored text. The default template makes the heading line, a newline, then the text.
+ */
+function embeddedText(
+  passage: string,
+  title: string,
+  source: string,
+  headings: readonly string[],
+  body: string,
+): string {
+  return fillTemplate(passage, { title: headingText(title, source, headings).split("\n").join(" / "), text: body });
 }
 
 /**
@@ -323,7 +433,7 @@ function embeddedText(title: string, source: string, headings: readonly string[]
  * or why that cannot be done: a blob that is missing, damaged or not UTF-8, an outline that does not fit, or a chunk
  * count other than the key's. A StorageFailed of a blob is the store's failure and propagates.
  */
-function chunkTexts(blobs: string, doc: Wanted): { texts: string[] } | { note: string } {
+function chunkTexts(blobs: string, doc: Wanted, passage: string): { texts: string[] } | { note: string } {
   try {
     const bytes = getBlob(blobs, doc.key.textHash);
     const outline = parseOutline(decodeStrict(getBlob(blobs, doc.key.outlineHash)));
@@ -337,7 +447,13 @@ function chunkTexts(blobs: string, doc: Wanted): { texts: string[] } | { note: s
           path = headingPath(outline, chunk.section);
           headings.set(chunk.section, path);
         }
-        return embeddedText(doc.key.title, doc.key.source, path, decodeStrict(bytes.subarray(chunk.start, chunk.end)));
+        return embeddedText(
+          passage,
+          doc.key.title,
+          doc.key.source,
+          path,
+          decodeStrict(bytes.subarray(chunk.start, chunk.end)),
+        );
       }),
     };
   } catch (error) {
@@ -357,8 +473,8 @@ type Embedded = { scope: string; docId: string; key: VectorKey } & (
 );
 
 /**
- * Keep the vectors of documents just embedded. A document is written only if meta still names model and the code's
- * revisions and index.db still holds the document under the same key; otherwise it is skipped and counted in stale. A
+ * Keep the vectors of documents just embedded. A document is written only if meta still names model, passage and the
+ * code's revisions and index.db still holds the document under the same key; otherwise it is skipped and counted in stale. A
  * document that comes with a failure, or whose vectors do not have the length the stored ones have (the model changed
  * under its name), is written as failed with the reason: written counts rows with vectors (chunks, their chunks),
  * failed the rows without.
@@ -367,9 +483,10 @@ type Embedded = { scope: string; docId: string; key: VectorKey } & (
  */
 export function storeApplyVectors(
   ctx: CallContext,
-  result: { model: string; documents: readonly Embedded[] },
+  result: { model: string; passage: string; documents: readonly Embedded[] },
 ): { written: number; chunks: number; failed: number; stale: number } {
   if (typeof result.model !== "string" || result.model === "") throw invalidArgument("an apply needs a model name");
+  checkPassage(result.passage);
   for (const doc of result.documents) checkEmbedded(doc);
   if (result.documents.length === 0) return { written: 0, chunks: 0, failed: 0, stale: 0 };
   const db = ctx.vectors();
@@ -389,7 +506,7 @@ export function storeApplyVectors(
       () => {
         requireCurrentVersion(db, VECTORS_SCHEMA);
         const meta = readMeta(db);
-        const aligned = alignedWith(meta, result.model);
+        const aligned = alignedWith(meta, result.model, result.passage);
         let dims = Number(meta.get("dims") ?? 0);
         result.documents.forEach((doc, i) => {
           if (!aligned || held?.[i] !== true) {
@@ -482,12 +599,13 @@ function writeRow(
 // ---------------------------------------------------------------------------
 
 /**
- * A scan's question: the vector of the model, how many chunks to keep, and the documents it may take them from, by
- * scope and id, each with the key index.db holds for it (a row of another key is a vector of other text, so it is left
- * out).
+ * A scan's question: the vector of the model and the passage template the stored vectors must have been made with, how
+ * many chunks to keep, and the documents it may take them from, by scope and id, each with the key index.db holds for it
+ * (a row of another key is a vector of other text, so it is left out).
  */
 type VectorQuery = {
   model: string;
+  passage: string;
   vector: Float32Array;
   limit: number;
   eligible: ReadonlyMap<string, VectorKey>;
@@ -511,7 +629,7 @@ function compareScanned(a: ScannedChunk, b: ScannedChunk): number {
  * through the handle's open connection or a read-only peek, never creating it, in one read snapshot, a row at a time:
  * no vectors are cached in the process, since an MCP server per agent session each holding them would cost more than
  * a scan from SQLite's page cache. Not applied, with the reason, when the file is absent or empty, belongs to another
- * model, was made by other revisions of the code, holds vectors of another length than the query's, or cannot be used
+ * model, was made with another passage template, was made by other revisions of the code, holds vectors of another length than the query's, or cannot be used
  * (newer than this code, damaged, locked): a search then goes on with its lexical lists. Another error propagates.
  */
 export function scanVectors(ctx: CallContext, query: VectorQuery): VectorScan {
@@ -552,7 +670,13 @@ function scan(db: DatabaseSync, query: VectorQuery): VectorScan {
   if (meta.get("model") !== query.model) {
     return { applied: false, reason: `the vectors are of the model ${meta.get("model")}, not ${query.model}` };
   }
-  if (!alignedWith(meta, query.model)) {
+  if (passageOf(meta) !== query.passage) {
+    return {
+      applied: false,
+      reason: "the vectors were made with another passage template (agent-whisker index embed makes them again)",
+    };
+  }
+  if (!alignedWith(meta, query.model, query.passage)) {
     return {
       applied: false,
       reason: "the vectors were made by other revisions of the code (agent-whisker index embed makes them again)",

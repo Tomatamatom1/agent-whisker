@@ -18,7 +18,7 @@ export type { CompactFile, CompactResult } from "./compact.ts";
 export { POPPLER_NEEDED, pdftotextMaker } from "./convert.ts";
 export { fsyncDir, isErrno, SQLITE_BUSY, sqliteErrcode } from "./db.ts";
 export type { EmbedProbe, EmbedSettings, QuerySemantic } from "./embed.ts";
-export { EMBED_ENV, embedSettings, prepareSemantic, probeEmbed } from "./embed.ts";
+export { DEFAULT_PASSAGE_TEMPLATE, EMBED_ENV, embedSettings, prepareSemantic, probeEmbed } from "./embed.ts";
 export { StoreError } from "./errors.ts";
 export { checkNotExcluded, holdsExcludeMarker } from "./exclude.ts";
 export { EXTRACTOR_PROGRAMS, INGEST_EXTENSIONS } from "./extractors.ts";

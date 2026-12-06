@@ -106,6 +106,7 @@ import { createStateReader, type StateReader } from "./state.ts";
 import {
   storeApplyVectors,
   storePlanVectors,
+  storeVectorPending,
   storeVectorStatus,
   type VectorStatus,
   type VectorWork,
@@ -424,19 +425,31 @@ export type Store = {
    */
   vectorStatus(): VectorStatus;
   /**
-   * One planning step of the semantic stage (storePlanVectors in vectors.ts): bring vectors.db to the model and this
-   * code's revisions, delete the vectors that are no longer right, and return the next whole documents to embed,
-   * about maxChunks chunks of them (default 256) with the text of each chunk, and what is still pending. Opens or
-   * creates vectors.db and reads index.db, which must be usable (it is not made so: an unusable one gives no work).
-   * Throw InvalidArgument for bad options, StoreTooNew, Corrupt, StorageFailed or Busy. No journal writes.
+   * What a plan for this model, passage template and tier would still embed, counted without writing anything
+   * (storeVectorPending in vectors.ts): the indexed documents of the tiers up to maxTier whose vectors vectors.db does
+   * not hold, every stored row counting as missing when the file is absent or was made for another model, passage
+   * template or revision of the code. Creates neither vectors.db nor index.db. Throw InvalidArgument for bad options,
+   * StoreTooNew, Corrupt, StorageFailed or Busy.
    */
-  planVectors(options: { model: string; maxTier: "open" | "personal"; maxChunks?: number }): {
+  vectorPending(options: { model: string; passage: string; maxTier: "open" | "personal" }): {
+    documents: number;
+    chunks: number;
+  };
+  /**
+   * One planning step of the semantic stage (storePlanVectors in vectors.ts): bring vectors.db to the model, the
+   * passage template and this code's revisions, delete the vectors that are no longer right, and return the next whole
+   * documents to embed, about maxChunks chunks of them (default 256) with the text of each chunk (the passage template
+   * filled), and what is still pending. Opens or creates vectors.db and reads index.db, which must be usable (it is not
+   * made so: an unusable one gives no work). Throw InvalidArgument for bad options, StoreTooNew, Corrupt,
+   * StorageFailed or Busy. No journal writes.
+   */
+  planVectors(options: { model: string; passage: string; maxTier: "open" | "personal"; maxChunks?: number }): {
     work: VectorWork[];
     pending: { documents: number; chunks: number };
   };
   /**
    * Keep the vectors of documents a plan asked for and the endpoint answered (storeApplyVectors): only those whose
-   * model, revisions and key still stand are written, the rest counted in stale; a document that could not be
+   * model, passage template, revisions and key still stand are written, the rest counted in stale; a document that could not be
    * embedded is recorded as failed, with the reason. Idempotent. Throw InvalidArgument for vectors that are not one
    * per chunk of equal length, StoreTooNew, Corrupt, StorageFailed or Busy.
    */
@@ -907,6 +920,11 @@ class StoreHandle implements Store {
   /** Read the vector status through storeVectorStatus after the handle preflight. */
   vectorStatus(): VectorStatus {
     return this.run((ctx) => storeVectorStatus(ctx));
+  }
+
+  /** Count what a plan would still embed through storeVectorPending after the handle preflight. */
+  vectorPending(options: Parameters<typeof storeVectorPending>[1]): ReturnType<typeof storeVectorPending> {
+    return this.run((ctx) => storeVectorPending(ctx, options));
   }
 
   /** Plan the next vectors to make through storePlanVectors after the handle preflight. */

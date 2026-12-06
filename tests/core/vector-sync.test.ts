@@ -4,7 +4,7 @@
 // a real one in a temporary directory; the endpoint never touches the network.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { EMBED_ENV } from "../../packages/core/src/embed.ts";
+import { DEFAULT_PASSAGE_TEMPLATE, EMBED_ENV } from "../../packages/core/src/embed.ts";
 import type { HostFetch } from "../../packages/core/src/host.ts";
 import { syncVectors, type VectorSyncResult } from "../../packages/core/src/vector-sync.ts";
 import {
@@ -274,7 +274,7 @@ test("a document the index changes while its vectors are being made is made agai
   assert.deepEqual([result.state, result.embedded.documents], ["done", 4], "the stale one was embedded again");
   const rows = vectorRows(home);
   assert.equal(rows.length, 4);
-  const work = store.planVectors({ model: MODEL, maxTier: "open" });
+  const work = store.planVectors({ model: MODEL, passage: DEFAULT_PASSAGE_TEMPLATE, maxTier: "open" });
   assert.deepEqual(work.work, []);
   assert.ok(
     embedRequests(host)

@@ -9,6 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { blobPath } from "../../packages/core/src/blobs.ts";
 import { CHUNKER_REV } from "../../packages/core/src/chunk.ts";
+import { DEFAULT_PASSAGE_TEMPLATE } from "../../packages/core/src/embed.ts";
 import { EMBED_REV } from "../../packages/core/src/vectors.ts";
 import { fakeVector, TEST_EMBED_ENV } from "../helpers/fake-embed.ts";
 import { ingestScoped, setupSearch } from "./search-helpers.ts";
@@ -27,7 +28,8 @@ import {
 } from "./vector-helpers.ts";
 
 const MODEL = TEST_EMBED_ENV.AGENT_WHISKER_EMBED_MODEL;
-const OPEN = { model: MODEL, maxTier: "open" } as const;
+const PASSAGE = DEFAULT_PASSAGE_TEMPLATE;
+const OPEN = { model: MODEL, passage: PASSAGE, maxTier: "open" } as const;
 
 /** A store with the four notes ingested and indexed. */
 function notes(t: Parameters<typeof setupSearch>[0]) {
@@ -50,6 +52,7 @@ test("a store that never embedded has no vectors file, and a plan makes it with 
   assert.deepEqual(store.vectorStatus(), {
     present: true,
     model: MODEL,
+    passage: PASSAGE,
     dims: 0,
     current: true,
     documents: 0,
@@ -74,8 +77,8 @@ test("a plan hands out whole documents, about maxChunks of them, and counts what
   const one = store.planVectors({ ...OPEN, maxChunks: 1 });
   assert.equal(one.work.length, 1, "at least one document");
   throwsStoreError(() => store.planVectors({ ...OPEN, maxChunks: 0 }), "InvalidArgument");
-  throwsStoreError(() => store.planVectors({ model: "", maxTier: "open" }), "InvalidArgument");
-  throwsStoreError(() => store.planVectors({ model: "m", maxTier: "sensitive" as "open" }), "InvalidArgument");
+  throwsStoreError(() => store.planVectors({ ...OPEN, model: "" }), "InvalidArgument");
+  throwsStoreError(() => store.planVectors({ ...OPEN, maxTier: "sensitive" as "open" }), "InvalidArgument");
 });
 
 test("plan and apply are idempotent: the same result twice leaves one row each, and a second plan finds nothing to do", async (t) => {
@@ -103,8 +106,18 @@ test("plan and apply are idempotent: the same result twice leaves one row each, 
     key: doc.key,
     vectors: doc.texts.map((text) => Float32Array.from(fakeVector(text))),
   }));
-  assert.deepEqual(store.applyVectors({ model: "other", documents }), { written: 4, chunks: 4, failed: 0, stale: 0 });
-  assert.deepEqual(store.applyVectors({ model: "other", documents }), { written: 4, chunks: 4, failed: 0, stale: 0 });
+  assert.deepEqual(store.applyVectors({ model: "other", passage: PASSAGE, documents }), {
+    written: 4,
+    chunks: 4,
+    failed: 0,
+    stale: 0,
+  });
+  assert.deepEqual(store.applyVectors({ model: "other", passage: PASSAGE, documents }), {
+    written: 4,
+    chunks: 4,
+    failed: 0,
+    stale: 0,
+  });
   assert.equal(vectorRows(home).length, 4);
   assert.equal(vectorMeta(home).model, "other");
 });
@@ -191,7 +204,7 @@ test("a changed model drops every vector and a changed revision does too, each o
   await embedAll(store, host);
   assert.equal(vectorRows(home).length, 4);
 
-  const other = store.planVectors({ model: "another/model", maxTier: "open" });
+  const other = store.planVectors({ ...OPEN, model: "another/model" });
   assert.equal(other.work.length, 4);
   assert.deepEqual(vectorRows(home), []);
   assert.deepEqual(vectorMeta(home), { model: "another/model", embed_rev: EMBED_REV, chunker_rev: CHUNKER_REV });
@@ -247,7 +260,7 @@ test("personal documents are embedded only when the tier allows, and are dropped
   ingestScoped(store, dir, "diary", "# Diary\n\nMy bicycle was stolen today.\n", { tier: "personal" });
   store.syncIndex();
   assert.equal(store.planVectors(OPEN).work.length, 4, "the personal note is not offered");
-  const personal = store.planVectors({ model: MODEL, maxTier: "personal" });
+  const personal = store.planVectors({ ...OPEN, maxTier: "personal" });
   assert.equal(personal.work.length, 5);
   await embedAll(store, embedHost(dir, { env: { AGENT_WHISKER_EMBED_LOCAL: "on" } }));
   assert.equal(vectorRows(home).length, 5);
@@ -269,13 +282,19 @@ test("a document the endpoint cannot embed is kept as failed and not tried again
           vectors: doc.texts.map((x) => Float32Array.from(fakeVector(x))),
         },
   );
-  assert.deepEqual(store.applyVectors({ model: MODEL, documents }), { written: 3, chunks: 3, failed: 1, stale: 0 });
+  assert.deepEqual(store.applyVectors({ model: MODEL, passage: PASSAGE, documents }), {
+    written: 3,
+    chunks: 3,
+    failed: 1,
+    stale: 0,
+  });
   const failed = vectorRows(home).find((row) => row.doc_id === ids.cooking);
   assert.deepEqual([failed?.status, failed?.note, failed?.bytes], ["failed", "the endpoint answered HTTP 400", null]);
   assert.deepEqual(store.planVectors(OPEN), { work: [], pending: { documents: 0, chunks: 0 } });
   assert.deepEqual(store.vectorStatus(), {
     present: true,
     model: MODEL,
+    passage: PASSAGE,
     dims: 32,
     current: true,
     documents: 3,
@@ -306,14 +325,24 @@ test("apply skips what the index no longer holds as embedded, what another model
   // The index moves on after the plan: one document changed.
   ingestScoped(store, dir, "lantern", "# Lantern\n\nA brand new lantern note.\n");
   store.syncIndex();
-  assert.deepEqual(store.applyVectors({ model: MODEL, documents }), { written: 3, chunks: 3, failed: 0, stale: 1 });
+  assert.deepEqual(store.applyVectors({ model: MODEL, passage: PASSAGE, documents }), {
+    written: 3,
+    chunks: 3,
+    failed: 0,
+    stale: 1,
+  });
   assert.equal(
     vectorRows(home).find((row) => row.doc_id === ids.lantern),
     undefined,
   );
 
   // The model changed under the apply: nothing is written.
-  assert.deepEqual(store.applyVectors({ model: "other", documents }), { written: 0, chunks: 0, failed: 0, stale: 4 });
+  assert.deepEqual(store.applyVectors({ model: "other", passage: PASSAGE, documents }), {
+    written: 0,
+    chunks: 0,
+    failed: 0,
+    stale: 4,
+  });
   assert.equal(vectorRows(home).length, 3);
 
   // Vectors longer than the stored ones are a failure of that document, with the reason.
@@ -323,6 +352,7 @@ test("apply skips what the index no longer holds as embedded, what another model
   assert.deepEqual(
     store.applyVectors({
       model: MODEL,
+      passage: PASSAGE,
       documents: [{ scope: "user", docId: lantern.docId, key: lantern.key, vectors: wide }],
     }),
     { written: 0, chunks: 0, failed: 1, stale: 0 },
@@ -337,6 +367,7 @@ test("apply skips what the index no longer holds as embedded, what another model
     () =>
       store.applyVectors({
         model: MODEL,
+        passage: PASSAGE,
         documents: [{ scope: "user", docId: lantern.docId, key: lantern.key, vectors: [] }],
       }),
     "InvalidArgument",

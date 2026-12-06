@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { EMBED_ENV, prepareSemantic } from "../../packages/core/src/embed.ts";
+import { DEFAULT_PASSAGE_TEMPLATE, EMBED_ENV, prepareSemantic } from "../../packages/core/src/embed.ts";
 import { newProjectId } from "../../packages/core/src/ids.ts";
 import { finishLibrarySearch, type LibrarySearchResult, startLibrarySearch } from "../../packages/core/src/rerank.ts";
 import { limitSearchResult, type SearchQuery } from "../../packages/core/src/search.ts";
@@ -30,6 +30,7 @@ import {
 } from "./vector-helpers.ts";
 
 const MODEL = TEST_EMBED_ENV.AGENT_WHISKER_EMBED_MODEL;
+const PASSAGE = DEFAULT_PASSAGE_TEMPLATE;
 const USER_OPEN = { scopes: ["user"], maxTier: "open" } as const;
 const rrf = (...ranks: number[]) => ranks.reduce((sum, rank) => sum + 1 / (60 + rank), 0);
 
@@ -200,7 +201,9 @@ test("the scan scores chunks as a plain loop over the stored bytes does, best fi
   assert.ok(new Set(expected.map((c) => c.score)).size < expected.length, "premise: some scores tie");
 
   for (const limit of [1, 5, 13, 50]) {
-    const scanned = asHandle(store).run((ctx) => scanVectors(ctx, { model: MODEL, vector, limit, eligible }));
+    const scanned = asHandle(store).run((ctx) =>
+      scanVectors(ctx, { model: MODEL, passage: PASSAGE, vector, limit, eligible }),
+    );
     assert.ok(scanned.applied);
     assert.deepEqual(scanned.chunks, expected.slice(0, limit), `limit ${limit}`);
   }
@@ -209,7 +212,9 @@ test("the scan scores chunks as a plain loop over the stored bytes does, best fi
   const [firstKey, firstValue] = [...some][0] ?? [];
   assert.ok(firstKey !== undefined && firstValue !== undefined);
   some.set(firstKey, { ...firstValue, title: "another title" });
-  const narrowed = asHandle(store).run((ctx) => scanVectors(ctx, { model: MODEL, vector, limit: 50, eligible: some }));
+  const narrowed = asHandle(store).run((ctx) =>
+    scanVectors(ctx, { model: MODEL, passage: PASSAGE, vector, limit: 50, eligible: some }),
+  );
   assert.ok(narrowed.applied);
   assert.equal(new Set(narrowed.chunks.map((chunk) => chunk.docId)).size, 2);
 });
@@ -284,15 +289,15 @@ test("when the stage cannot apply the search is the lexical one and says why", a
     ],
     [
       "another model",
-      { model: "other/model", vector: new Float32Array(FAKE_DIMS).fill(1) },
+      { model: "other/model", passage: PASSAGE, vector: new Float32Array(FAKE_DIMS).fill(1) },
       /vectors are of the model test\/embed, not other\/model/,
     ],
     [
       "another length",
-      { model: MODEL, vector: new Float32Array(64).fill(1) },
+      { model: MODEL, passage: PASSAGE, vector: new Float32Array(64).fill(1) },
       /the query vector has 64 numbers and the stored vectors 32/,
     ],
-    ["a zero vector", { model: MODEL, vector: new Float32Array(FAKE_DIMS) }, /all zeros/],
+    ["a zero vector", { model: MODEL, passage: PASSAGE, vector: new Float32Array(FAKE_DIMS) }, /all zeros/],
   ];
   for (const [what, semantic, reason] of reasons) {
     const found = store.search({ ...USER_OPEN, queries: ["bicycle"], ...(semantic === undefined ? {} : { semantic }) });
@@ -406,13 +411,16 @@ test("a malformed semantic field is refused before anything is read", async (t) 
     ["null", null],
     ["a string", "yes"],
     ["empty", {}],
-    ["no vector", { model: "m" }],
-    ["no model", { vector: good }],
-    ["an empty model", { model: "", vector: good }],
-    ["an array", { model: "m", vector: [1, 2, 3] }],
-    ["no numbers", { model: "m", vector: new Float32Array(0) }],
-    ["too many", { model: "m", vector: new Float32Array(4112) }],
-    ["not finite", { model: "m", vector: Float32Array.of(1, Number.NaN) }],
+    ["no vector", { model: "m", passage: PASSAGE }],
+    ["no model", { passage: PASSAGE, vector: good }],
+    ["no passage", { model: "m", vector: good }],
+    ["an empty model", { model: "", passage: PASSAGE, vector: good }],
+    ["an empty passage", { model: "m", passage: "", vector: good }],
+    ["a passage that is not text", { model: "m", passage: 5, vector: good }],
+    ["an array", { model: "m", passage: PASSAGE, vector: [1, 2, 3] }],
+    ["no numbers", { model: "m", passage: PASSAGE, vector: new Float32Array(0) }],
+    ["too many", { model: "m", passage: PASSAGE, vector: new Float32Array(4112) }],
+    ["not finite", { model: "m", passage: PASSAGE, vector: Float32Array.of(1, Number.NaN) }],
     ["skipped not a string", { skipped: 5 }],
     ["skipped and more", { skipped: "x", model: "m" }],
   ];
@@ -423,5 +431,8 @@ test("a malformed semantic field is refused before anything is read", async (t) 
     );
     assert.match(error.message, /semantic/, what);
   }
-  assert.deepEqual(store.search({ ...USER_OPEN, queries: ["x"], semantic: { model: "m", vector: good } }).hits, []);
+  assert.deepEqual(
+    store.search({ ...USER_OPEN, queries: ["x"], semantic: { model: "m", passage: PASSAGE, vector: good } }).hits,
+    [],
+  );
 });

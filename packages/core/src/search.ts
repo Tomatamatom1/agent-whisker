@@ -401,8 +401,9 @@ function checkSearchQuery(query: unknown): CheckedSearch {
 }
 
 /**
- * Validate SearchQuery.semantic: absent, { skipped: reason }, or { model, vector } with a nonempty model name and a
- * Float32Array of 1 to KERNEL_MAX_DIMS finite numbers. Returns the checked value; throws InvalidArgument otherwise.
+ * Validate SearchQuery.semantic: absent, { skipped: reason }, or { model, passage, vector } with a nonempty model name,
+ * a nonempty passage template and a Float32Array of 1 to KERNEL_MAX_DIMS finite numbers. Returns the checked value;
+ * throws InvalidArgument otherwise.
  */
 function checkSemantic(value: unknown): QuerySemantic | undefined {
   if (value === undefined) return undefined;
@@ -412,14 +413,16 @@ function checkSemantic(value: unknown): QuerySemantic | undefined {
     if (typeof value.skipped !== "string") throw invalidArgument("semantic.skipped must be a string");
     return { skipped: value.skipped };
   }
-  const { model, vector } = value;
-  if (keys !== "model,vector") throw invalidArgument("semantic is { model, vector } or { skipped }");
+  const { model, passage, vector } = value;
+  if (keys !== "model,passage,vector") throw invalidArgument("semantic is { model, passage, vector } or { skipped }");
   if (typeof model !== "string" || model === "") throw invalidArgument("semantic.model must be a nonempty string");
+  if (typeof passage !== "string" || passage === "")
+    throw invalidArgument("semantic.passage must be a nonempty string");
   if (!(vector instanceof Float32Array) || vector.length === 0 || vector.length > KERNEL_MAX_DIMS) {
     throw invalidArgument(`semantic.vector must be a Float32Array of 1 to ${KERNEL_MAX_DIMS} numbers`);
   }
   if (!vector.every(Number.isFinite)) throw invalidArgument("semantic.vector must hold only finite numbers");
-  return { model, vector };
+  return { model, passage, vector };
 }
 
 /**
@@ -559,7 +562,7 @@ function readSemantic(
   db: DatabaseSync,
   ctx: CallContext,
   q: CheckedSearch,
-  semantic: { model: string; vector: Float32Array },
+  semantic: { model: string; passage: string; vector: Float32Array },
 ): SemanticRead {
   const { sql, params } = eligibleDocuments("d.scope", q, onWindows(ctx));
   const eligible = new Map<string, VectorKey>();

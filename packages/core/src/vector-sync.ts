@@ -51,7 +51,7 @@ export type VectorSyncResult =
  * row. A plan asks for about 256 chunks; its texts go out in requests of 16, four at a time. A request the endpoint
  * refuses (HTTP 400, 413 or 422) is sent again one text at a time; a text refused alone is sent again at half its
  * length (cut on a character boundary), at most three times, and then its document is recorded as failed with the
- * endpoint's reason, so it is not tried on every round and is tried again when its key or the model changes. A
+ * endpoint's reason, so it is not tried on every round and is tried again when its key, the model or the passage template changes. A
  * server that is down or slow is not a refusal: it counts toward the three failures in a row, and the documents it
  * left incomplete stay pending. Never rejects for an endpoint's failure; a store step's error propagates.
  */
@@ -66,7 +66,7 @@ export async function syncVectors(
 ): Promise<VectorSyncResult> {
   const settings = embedSettings(host.env);
   if (settings.state !== "on") return settings;
-  const { model, maxTier } = settings;
+  const { model, maxTier, passageTemplate: passage } = settings;
   const started = host.now();
   const embedded = { documents: 0, chunks: 0 };
   let failed = 0;
@@ -86,19 +86,19 @@ export async function syncVectors(
     ms: host.now() - started,
   });
   for (;;) {
-    const plan = withStore((store) => store.planVectors({ model, maxTier }));
+    const plan = withStore((store) => store.planVectors({ model, passage, maxTier }));
     options.onProgress?.(plan.pending);
     if (plan.work.length === 0) return finish("done", plan.pending);
     const over = options.budgetMs !== undefined && host.now() - started >= options.budgetMs;
     if (over || options.signal?.aborted) return finish("paused", plan.pending);
     const batch = await embedBatch(host, { url: settings.url, model }, plan.work, options.signal, streak);
-    const applied = withStore((store) => store.applyVectors({ model, documents: batch.documents }));
+    const applied = withStore((store) => store.applyVectors({ model, passage, documents: batch.documents }));
     embedded.documents += applied.written;
     embedded.chunks += applied.chunks;
     failed += applied.failed;
     stalled = applied.written + applied.failed > 0 || options.signal?.aborted ? 0 : stalled + 1;
     if (batch.halted || stalled >= FAILURES_IN_A_ROW) {
-      const pending = withStore((store) => store.planVectors({ model, maxTier, maxChunks: 1 })).pending;
+      const pending = withStore((store) => store.planVectors({ model, passage, maxTier, maxChunks: 1 })).pending;
       return finish("failed", pending, streak.reason || "no document could be completed");
     }
   }

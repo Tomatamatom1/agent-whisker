@@ -5,6 +5,8 @@
 import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 import {
+  DEFAULT_PASSAGE_TEMPLATE,
+  DEFAULT_QUERY_TEMPLATE,
   EMBED_ENV,
   EMBED_MAX_DIMS,
   EMBED_MAX_INPUTS,
@@ -58,6 +60,8 @@ test("the stage is on only when the URL and the model are both set, and refuses 
     url: "https://embed.test/v1/embeddings",
     model: "m",
     maxTier: "open",
+    queryTemplate: DEFAULT_QUERY_TEMPLATE,
+    passageTemplate: DEFAULT_PASSAGE_TEMPLATE,
   });
 });
 
@@ -69,6 +73,8 @@ test("personal text goes only with the local switch on and a loopback address; t
       url,
       model: "m",
       maxTier: "personal",
+      queryTemplate: DEFAULT_QUERY_TEMPLATE,
+      passageTemplate: DEFAULT_PASSAGE_TEMPLATE,
     });
   }
   for (const word of ["", "0", "false", "no", "off"]) {
