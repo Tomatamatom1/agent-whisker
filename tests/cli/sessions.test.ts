@@ -647,7 +647,11 @@ test("doctor reports the session directories and the session index", async (t: T
     const checks = (jsonOf(result) as { checks: { id: string; status: string; detail: string }[] }).checks;
     const line = checks.find((check) => check.id === "sessions");
     assert.ok(line !== undefined, "doctor has a sessions line");
-    assert.equal(checks[checks.length - 2]?.id, "sessions", "sessions precedes the rerank probe");
+    assert.deepEqual(
+      checks.slice(-3).map((check) => check.id),
+      ["sessions", "rerank", "embed"],
+      "sessions precedes the rerank and embed probes",
+    );
     return line;
   };
   const first = await doctor();

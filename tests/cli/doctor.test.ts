@@ -33,7 +33,7 @@ import {
 } from "./fake-machine.ts";
 
 /**
- * The twenty-two basic checks are printed in a fixed order, followed by rerank: one MCP row per client, then one row per
+ * The twenty-two basic checks are printed in a fixed order, followed by rerank and embed: one MCP row per client, then one row per
  * program's unit and the Node of the task-state hooks, herdr-mod after service and before ssh. convert and sessions
  * are included too; session status details are covered separately by sessions.test.ts, the unit rows by
  * doctor-units.test.ts.
@@ -59,6 +59,7 @@ const CHECK_IDS = [
   "convert",
   "sessions",
   "rerank",
+  "embed",
 ];
 
 type CheckJson = { id: string; status: string; detail: string };
@@ -404,6 +405,7 @@ test("on Windows doctor names the rows it cannot check there yet and runs no log
     "convert",
     "sessions",
     "rerank",
+    "embed",
     ...clients,
     "claude-plugin",
     "codex-plugin",

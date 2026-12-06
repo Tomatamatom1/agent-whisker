@@ -1,9 +1,10 @@
 // `agent-whisker doctor`: a read-only report of what each entry point actually uses.
 // Twenty-two basic checks on macOS (one MCP row per client and one row per program's unit among them; six on Linux),
-// plus rerank, and extract when it is configured; it builds no index and changes no install configuration. A program that is not installed is not a warning (nothing is
+// plus rerank and embed, and extract when it is configured; it builds no index and changes no install configuration. A program that is not installed is not a warning (nothing is
 // required), missing session source directories are not failures, an unreadable retained-session store is fail, an
 // answer it cannot read is "cannot tell" (warn), and an unavailable reranker is warn since local retrieval still works,
-// as is one reached over plain http on another machine.
+// as is one reached over plain http on another machine; so is an embedding endpoint that does not answer, or vectors
+// that do not match it.
 // Every program is run at the path the login shell found for it (runFound), through its own read-only listing; no
 // command that starts a server or opens a connection is run (codex app-server is not, so Codex's hook trust is not
 // read).
@@ -14,6 +15,7 @@ import {
   EMBED_ENV,
   EXTRACT_ENV,
   EXTRACTOR_PROGRAMS,
+  embedSettings,
   HARNESSES,
   type HarnessStatus,
   type Host,
@@ -22,6 +24,7 @@ import {
   openStore,
   POPPLER_NEEDED,
   pdftotextMaker,
+  probeEmbed,
   probeExtract,
   probeRerank,
   probeStore,
@@ -29,6 +32,7 @@ import {
   StoreError,
   sessionRoots,
   unreadSessions,
+  type VectorStatus,
 } from "@agent-whisker/core";
 import {
   foreignPlist,
@@ -41,6 +45,7 @@ import {
 import {
   type Command,
   type CommandContext,
+  counted,
   displayField,
   EXIT,
   errorText,
@@ -194,6 +199,7 @@ export const doctorCommand: Command = {
       status: rerank.state === "failed" || notes.warn || unread !== "" ? "warn" : "ok",
       detail: [found, notes.text, unread].filter((part) => part !== "").join("; "),
     });
+    checks.push(await embedCheck(ctx));
     if (ctx.host.env[EXTRACT_ENV.url]?.trim() || ctx.host.env[EXTRACT_ENV.enabled]?.trim()) {
       const extract = await probeExtract(ctx.host);
       checks.push({
@@ -259,6 +265,114 @@ function rerankNotes(ctx: CommandContext): { warn: boolean; text: string } {
     warn: plain !== "" || retired !== "",
     text: [plain, retired, forChoice ? "" : keptKeyText(kept, url), fromEnv].filter((part) => part !== "").join("; "),
   };
+}
+
+/**
+ * The embed row: the semantic stage's endpoint (probeEmbed: one short text embedded) and what vectors.db holds against
+ * what the index holds. Not configured is ok. Each of these is warn, with the one command or setting that fixes it: a
+ * refused configuration, an endpoint that does not answer, vectors of another model than the configured one, vectors
+ * made by other revisions of the code, documents the endpoint refused for good, and indexed documents without a
+ * vector. The vectors part is left out when the store cannot be read (the store row says why).
+ */
+async function embedCheck(ctx: CommandContext): Promise<CheckReport> {
+  const id = "embed";
+  try {
+    const probe = await probeEmbed(ctx.host);
+    if (probe.state === "not-configured") return { id, status: "ok", detail: "not configured" };
+    if (probe.state === "refused") {
+      return { id, status: "warn", detail: `${probe.reason}; search stays lexical until it is fixed` };
+    }
+    const endpoint =
+      probe.state === "ok"
+        ? `${probe.model}: ${probe.ms} ms`
+        : `${probe.model} at ${probe.url}: ${probe.reason}; check that the server runs and that ${EMBED_ENV.url} and ${EMBED_ENV.model} are right`;
+    const held = heldVectorsText(ctx, probe.model);
+    return {
+      id,
+      status: probe.state === "failed" || held.warn ? "warn" : "ok",
+      detail: [endpoint, held.text].filter((part) => part !== "").join("; "),
+    };
+  } catch (error) {
+    return { id, status: "warn", detail: `could not check: ${errorText(error)}` };
+  }
+}
+
+/**
+ * What the embed row says of the vectors, for a configured stage with model: the count embedded against the count
+ * indexed (store.vectorStatus and store.indexStatus, read-only, neither creating a file), or what is wrong with them.
+ * The count of documents with no vector is the indexed ones less the embedded and the failed, so it also counts
+ * documents the stage may never send (a tier above the one it embeds); the row names the setting that widens the tier.
+ * { warn: false, text: "" } when the data directory is not a store or its index cannot be read (the store row says
+ * why); a vectors.db that cannot be read is a warning with the error, which names the repair.
+ */
+function heldVectorsText(ctx: CommandContext, model: string): { warn: boolean; text: string } {
+  const read = readHeld(ctx);
+  if (read === null) return { warn: false, text: "" };
+  if ("unreadable" in read) return { warn: true, text: `the vectors cannot be read: ${read.unreadable}` };
+  const { vectors, indexed } = read;
+  const again = "agent-whisker index embed makes them";
+  if (!vectors.present || vectors.model === "") {
+    return indexed === 0
+      ? { warn: false, text: "" }
+      : { warn: true, text: `no vectors yet for ${counted(indexed, "indexed document")}; ${again}` };
+  }
+  if (vectors.model !== model) {
+    return {
+      warn: true,
+      text: `the vectors are of ${vectors.model}, not ${model}, so search ignores them; ${again} again`,
+    };
+  }
+  if (!vectors.current) {
+    return {
+      warn: true,
+      text: `the vectors were made by other revisions of the code, so search ignores them; ${again} again`,
+    };
+  }
+  const settings = embedSettings(ctx.host.env);
+  const tier =
+    settings.state === "on" && settings.maxTier === "open"
+      ? ` (personal documents only with ${EMBED_ENV.local}=on)`
+      : "";
+  const missing = indexed - vectors.documents - vectors.failed;
+  const parts = [
+    ...(vectors.failed > 0
+      ? [`${counted(vectors.failed, "document")} could not be embedded (found by words alone)`]
+      : []),
+    ...(missing > 0
+      ? [`${missing} of ${counted(indexed, "indexed document")} have no vector yet; ${again}${tier}`]
+      : []),
+  ];
+  return {
+    warn: parts.length > 0,
+    text: parts.length > 0 ? parts.join("; ") : `${vectors.documents} of ${counted(indexed, "document")} embedded`,
+  };
+}
+
+/**
+ * The vectors and the indexed document count, read from the store without the integrity check: null when the data
+ * directory is not a store or its index cannot be read; { unreadable } with the error's text when vectors.db cannot.
+ */
+function readHeld(ctx: CommandContext): { vectors: VectorStatus; indexed: number } | { unreadable: string } | null {
+  let store: ReturnType<typeof openStore>;
+  try {
+    probeStore({ home: ctx.home });
+    store = openStore({ home: ctx.home, check: false, yieldCheck: false, agents: ctx.agents });
+  } catch {
+    return null;
+  }
+  try {
+    const index = store.indexStatus();
+    const indexed = index.present ? index.docs : 0;
+    try {
+      return { vectors: store.vectorStatus(), indexed };
+    } catch (error) {
+      return { unreadable: errorText(error) };
+    }
+  } catch {
+    return null;
+  } finally {
+    store.close();
+  }
 }
 
 /** Model names DeepSeek retired (2026-07-24): a rerank model by one of them gets RETIRED_TEXT as a warning. */

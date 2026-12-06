@@ -29,6 +29,7 @@ doctor cli: ok
 doctor codex-plugin: ok warn
 doctor convert: ok warn
 doctor dsh-plugin: ok warn
+doctor embed: ok
 doctor frameworks: ok
 doctor herdr-mod: ok warn
 doctor hook-node: ok warn
