@@ -15,6 +15,8 @@ node scripts/code-map.ts --check    # verify docs/code-map.md anchors
 pnpm run check                      # full gate: typecheck + lint + full test suite
 ```
 
+A failing check names the rule it enforces: follow its message instead of loosening the check.
+
 Implementation subagents work in an isolated `git worktree` on their own branch, never in the main checkout in place: local plugins, hooks and the launcher may run directly from the main checkout.
 
 ## Release
