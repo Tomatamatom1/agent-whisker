@@ -15,7 +15,6 @@ agent-whisker keeps three things outside any one agent program: one verbatim rec
 - **Proof that retrieval changes outcomes.** Run real tasks with and without the store, and report cost beside success. A tool that does not raise the outcome leaves the MCP tool list.
 - **Proposed edits to your rules and skills.** A correction that recurs across sessions becomes a candidate lint or test. An instruction that no session opened becomes a candidate deletion. agent-whisker reports, and you decide.
 - **Reversed decisions marked.** When a later session reverses a decision, a hit on the old decision points to the new one.
-- **Recall past the words of the query.** For about one question in ten on the maintainer's library, the exact words of the query miss the passage that answers: it uses a synonym, or another language than the query. Appending unweighted model-written subqueries to the 50-candidate pool displaced about as many found answers as it recovered. How to reach these, by fallback or weighted expansion or by an opt-in local semantic stage beside the lexical one, is the open design.
 - **A standard install.** Node 22, from 22.18, beside the 24 and 26 supported now, and the background service on Linux.
 - **One versioned JSON shape for every CLI result**, so that other programs can build on the CLI.
 
@@ -30,7 +29,7 @@ agent-whisker keeps three things outside any one agent program: one verbatim rec
 
 What agent-whisker leaves out defines what it is when it is finished.
 
-- **Fact extraction, knowledge graphs, reflection memory, or a rebuild around embeddings.** Records stay verbatim, and words stay the first way to them.
+- **Fact extraction, knowledge graphs, reflection memory, or a rebuild around embeddings.** Records stay verbatim, and words stay the first way to them. The semantic stage is one more list beside the word lists, and it is off until you configure an endpoint.
 - **Context compaction, tool-output compression, skill caching, or a proxy between an agent program and its model.** The vendor of the agent program builds these into the program.
 - **Record content pushed into an agent's context unasked, or MCP tools that write.** A pointer names a call and never quotes a record.
 - **Guardrails, permission enforcement, sandboxes or call budgets.** These need a layer that sees every call, and agent-whisker sees none.

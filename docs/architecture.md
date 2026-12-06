@@ -10,7 +10,7 @@ Each workspace package is named `@agent-whisker/<directory>`.
 
 | Package | Owns |
 | --- | --- |
-| [`core`](../packages/core/README.md) | Store identity, journal, blobs, reducers, scopes, ingestion, catalog, document and session search, derived index rebuilds, optional passage reranking, and page-level field extraction. |
+| [`core`](../packages/core/README.md) | Store identity, journal, blobs, reducers, scopes, ingestion, catalog, document and session search, derived index rebuilds, optional document vectors and passage reranking, and page-level field extraction. |
 | [`cli`](../packages/cli/README.md) | The `agent-whisker` executable, keystore selection, diagnostics, installation, and the terminal interface in `src/tui/`, which reads through the CLI's own commands with `--json` and through `taskstate`, and holds no lock while idle. |
 | [`mcp`](../packages/mcp/README.md) | Stdio protocol, client roots, and seven read-only retrieval tools (plus `library_extract` when configured). |
 | [`service`](../packages/service/README.md) | Background indexing, process coordination, and LaunchAgent management. |
@@ -30,7 +30,7 @@ Runtime code uses the public package entry points; do not import another package
 
 ## Storage and retrieval
 
-Runtime data is outside the repository. `AGENT_WHISKER_HOME` selects an absolute data path; the default is `~/.agent-whisker`. Only core opens `store.lock` and the files under `truth/` and `derived/`. Everything under `derived/` can be deleted and rebuilt from `truth/`. The reranker's key is not in the store: it is in the macOS Keychain, or in the directory `AGENT_WHISKER_KEYSTORE` names.
+Runtime data is outside the repository. `AGENT_WHISKER_HOME` selects an absolute data path; the default is `~/.agent-whisker`. Only core opens `store.lock` and the files under `truth/` and `derived/`. Everything under `derived/` can be deleted and rebuilt from `truth/`; the vectors need the embedding endpoint that made them. The reranker's key is not in the store: it is in the macOS Keychain, or in the directory `AGENT_WHISKER_KEYSTORE` names.
 
 | Path | Kind | Holds | Written by |
 | --- | --- | --- | --- |
@@ -42,6 +42,7 @@ Runtime data is outside the repository. `AGENT_WHISKER_HOME` selects an absolute
 | `derived/state.db` | Rebuildable | The projection of the journal: projects and their paths, documents, versions, locations. | Core's projection, at open and before reads, in whichever process opened the store. |
 | `derived/index.db` | Rebuildable | The library's FTS5 index of chunks and titles. | `agent-whisker index`, the service's rounds, and a library search that finds it behind. |
 | `derived/sessions.db` | Rebuildable | The FTS5 index of retained session entries. | `sessions sync` and the service's rounds; a session read updates the rows of its session, `sessions forget` removes them. |
+| `derived/vectors.db` | Rebuildable, with an embedding endpoint | The semantic stage's vectors: one row per document, its chunks as signed bytes, kept only while the row still matches the index's (146 MB for 8,944 documents). Present only once a store has embedded. | `agent-whisker index embed`, and `index repair` when the stage is configured. A search reads it and never creates it. |
 | `run/` | Process state | `nudge`, `stop`, `service.lock`, `service.json` and `service.log` ([service files](../packages/service/README.md)). | `nudge`: `agent-whisker nudge`, which the plugins' hooks and the pi extension run. `stop`: `service uninstall` and a restart on Windows. The others: the service; `service.log` is opened by launchd on macOS and by the detached start (`service ensure`) on Windows. |
 | `~/.local/state/agent-whisker-task/state.jsonl` (`$AGENT_WHISKER_TASK_HOME` when it is an absolute path), **outside the store** | Authoritative, for the task state | The Claude Code plugin's append-only task record: goals, expectations, runs with their exit status, claims, conclusions. Run logs and session files lie beside it. | `taskstate` only. It never opens the store and never touches `truth/` ([plugin guide](../packages/claude-plugin/README.md#state)). |
 
@@ -49,7 +50,7 @@ A document's id is fixed when the document is created; ingest never changes it. 
 
 The background service compacts `derived/index.db` and `derived/sessions.db` with `VACUUM` through `node:sqlite` when enough of a file is free; nothing else is compacted. The [service guide](../packages/service/README.md) gives the conditions.
 
-The CLI manages writes. MCP exposes no library or history management tools, though retrieval can perform internal index catch-up. Library search uses SQLite FTS5 and rank fusion. An optional configured reranking endpoint can receive the question and candidate excerpts. The [MCP guide](../packages/mcp/README.md#tools) describes the result shapes of each tool.
+The CLI manages writes. MCP exposes no library or history management tools, though retrieval can perform internal index catch-up. Library search uses SQLite FTS5 and rank fusion, with one more list of the chunks nearest the query in meaning when an embedding endpoint is configured and the documents are embedded; on a library of 8,944 documents the median search in a long-lived process went from 31 ms to 99 ms. An optional configured reranking endpoint can receive the question and candidate excerpts. The [MCP guide](../packages/mcp/README.md#tools) describes the result shapes of each tool.
 
 ## Platform boundaries
 

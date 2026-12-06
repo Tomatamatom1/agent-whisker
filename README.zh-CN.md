@@ -8,8 +8,8 @@
 
 - agent 只能用只读工具：通过 stdio 提供的七个 MCP 工具，配置了提取端点时另加 `library_extract`。任何 MCP 工具都不会导入、修改或删除数据。
 - 记录一律作为历史返回，绝不作为要执行的指令。
-- 存储始终留在本机。agent-whisker 只会向你自己配置的重排或提取端点发送请求。
-- 所有索引都可以重建。`~/.agent-whisker` 下的 `truth/` 保存只追加的事件日志、版本化的文档正文和留存的会话。`derived/` 下的 SQLite FTS5 索引基于 Node 内置的 `node:sqlite`，用 `jieba-wasm` 做中日韩分词，`agent-whisker index repair` 可以从 `truth/` 重建它们。
+- 存储始终留在本机。agent-whisker 只会向你自己配置的重排、提取或嵌入端点发送请求。
+- 所有索引都可以重建。`~/.agent-whisker` 下的 `truth/` 保存只追加的事件日志、版本化的文档正文和留存的会话。`derived/` 下的 SQLite FTS5 索引基于 Node 内置的 `node:sqlite`，用 `jieba-wasm` 做中日韩分词，`agent-whisker index repair` 可以从 `truth/` 重建它们。`derived/vectors.db` 里的文档向量只在你配置了嵌入端点时才有，`index repair` 会通过它重新生成。
 
 ## 核心功能
 
@@ -31,7 +31,7 @@
 
 以下几项刻意不做。完整清单及其依据见[路线图](docs/roadmap.zh-CN.md#不做的事)。
 
-- 由抽取的事实、知识图谱或反思构建的记忆，以及以向量嵌入为主的检索。记录保持原文，检索按词匹配，不用向量嵌入。
+- 由抽取的事实、知识图谱或反思构建的记忆，以及以向量嵌入为主的检索。记录保持原文，词仍是找到它们的第一条路：你配置的嵌入端点会在词的列表之外再加一个段落列表，不配置就不启用。
 - 上下文压缩、工具输出压缩、技能缓存，以及架在 agent 程序和模型之间的代理。这些属于 agent 程序自己的工作。
 - 未经请求就把记录内容放进 agent 的上下文，以及会写入数据的 MCP 工具。
 - 护栏、权限强制、沙箱和调用预算。这些需要一个能看到每次调用的层。
@@ -129,7 +129,7 @@ agent-whisker tui --page sessions
 {"name":"session_search","arguments":{"queries":["upload retry budget"],"project":true}}
 ```
 
-两个可选端点在读取时起作用。设置 `AGENT_WHISKER_RERANK_URL` 与 `AGENT_WHISKER_RERANK_MODEL` 后，搜索会为 `open` 级文档库候选打分（本地 `llama-server` 分组比较可在地址末尾加 `#choice`）。判定 `confident: false` 时，`hits` 为 `[]`，弱候选仅作为定位信息出现在 `more` 中。设置 `AGENT_WHISKER_EXTRACT_URL` 后，`agent-whisker extract` 与 MCP `library_extract` 可从 1–4 个指定 PDF 页或图片中提取带类型的字段。远程提取端点只接收 `open` 文档，本机回环端点还可以接收 `personal` 文档。下面的命令用 `System One: Decide` 做筛选，用 `Clairic-Flash` 做提取：
+可选端点在读取时起作用。设置 `AGENT_WHISKER_RERANK_URL` 与 `AGENT_WHISKER_RERANK_MODEL` 后，搜索会为 `open` 级文档库候选打分（本地 `llama-server` 分组比较可在地址末尾加 `#choice`）。判定 `confident: false` 时，`hits` 为 `[]`，弱候选仅作为定位信息出现在 `more` 中。设置 `AGENT_WHISKER_EXTRACT_URL` 后，`agent-whisker extract` 与 MCP `library_extract` 可从 1–4 个指定 PDF 页或图片中提取带类型的字段。远程提取端点只接收 `open` 文档，本机回环端点还可以接收 `personal` 文档。设置 `AGENT_WHISKER_EMBED_URL` 与 `AGENT_WHISKER_EMBED_MODEL` 后，嵌入端点会把你的文档嵌入一次（`agent-whisker index embed`），也嵌入每一次查询，检索再把最近的段落作为又一个列表加入，这样措辞和查询不同的段落也能找到（[语义检索](packages/core/README.zh-CN.md#语义检索)）。下面的命令用 `System One: Decide` 做筛选，用 `Clairic-Flash` 做提取：
 
 ```sh
 export AGENT_WHISKER_RERANK_URL='http://127.0.0.1:8788/v1/systemone#choice'
@@ -148,7 +148,7 @@ MCP 仅提供只读检索（导入与维护通过 CLI 或后台同步服务执�
 
 `packages/` 下包含九个工作区子包：
 
-- **运行时依赖图（`cli` → `{mcp, service, core}`，`{mcp, service}` → `core`）。** `core` 负责存储、FTS5 索引、`jieba-wasm` 分词、段落重排与页面提取；`mcp` 提供只读 stdio 服务；`service` 负责后台索引与会话同步；`cli` 提供 `agent-whisker` 命令与安装器。
+- **运行时依赖图（`cli` → `{mcp, service, core}`，`{mcp, service}` → `core`）。** `core` 负责存储、FTS5 索引、`jieba-wasm` 分词、段落重排、可选的文档向量与页面提取；`mcp` 提供只读 stdio 服务；`service` 负责后台索引与会话同步；`cli` 提供 `agent-whisker` 命令与安装器。
 - **宿主扩展包（`claude-plugin`、`pi-extension`、`antigravity-plugin`、`dsh-plugin`、`herdr-plugin`）。** 五个扩展包均不依赖任何工作区子包，只通过子进程调用 `agent-whisker` 与独立的 `taskstate`。完整图示见[包拓扑](docs/architecture.zh-CN.md#包拓扑)。
 
 ## 按角色查阅

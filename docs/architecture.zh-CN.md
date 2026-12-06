@@ -10,7 +10,7 @@
 
 | 包 | 负责 |
 | --- | --- |
-| [`core`](../packages/core/README.zh-CN.md) | 存储的身份标识、日志、blob、reducer、作用域、导入、文档目录、文档与会话检索、派生索引重建，以及可选的段落重排与页面字段提取。 |
+| [`core`](../packages/core/README.zh-CN.md) | 存储的身份标识、日志、blob、reducer、作用域、导入、文档目录、文档与会话检索、派生索引重建，以及可选的文档向量、段落重排与页面字段提取。 |
 | [`cli`](../packages/cli/README.zh-CN.md) | `agent-whisker` 可执行文件、密钥库的选择、诊断、安装，以及 `src/tui/` 里的终端界面：它通过 CLI 自己的命令（带 `--json`）和 `taskstate` 读取数据，空闲时不持有任何锁。 |
 | [`mcp`](../packages/mcp/README.zh-CN.md) | 标准输入输出协议、客户端根目录，以及七个只读检索工具（配置提取端点后额外开放 `library_extract`）。 |
 | [`service`](../packages/service/README.zh-CN.md) | 后台索引、进程协调和 LaunchAgent 管理。 |
@@ -30,7 +30,7 @@
 
 ## 存储与检索
 
-运行时数据在仓库之外。`AGENT_WHISKER_HOME` 指定数据目录的绝对路径，默认是 `~/.agent-whisker`。只有 core 打开 `store.lock` 以及 `truth/` 和 `derived/` 下的文件。`derived/` 下的一切都可以删除，并从 `truth/` 重建。重排服务的密钥不在存储里：它在 macOS 钥匙串中，或在 `AGENT_WHISKER_KEYSTORE` 指定的目录里。
+运行时数据在仓库之外。`AGENT_WHISKER_HOME` 指定数据目录的绝对路径，默认是 `~/.agent-whisker`。只有 core 打开 `store.lock` 以及 `truth/` 和 `derived/` 下的文件。`derived/` 下的一切都可以删除，并从 `truth/` 重建；其中的向量还需要生成它们的嵌入端点。重排服务的密钥不在存储里：它在 macOS 钥匙串中，或在 `AGENT_WHISKER_KEYSTORE` 指定的目录里。
 
 | 路径 | 类别 | 内容 | 由谁写入 |
 | --- | --- | --- | --- |
@@ -42,6 +42,7 @@
 | `derived/state.db` | 可重建 | 日志的投影：项目及其路径、文档、版本、位置。 | core 的投影，在打开存储时和读取之前，由打开存储的那个进程进行。 |
 | `derived/index.db` | 可重建 | 文档库中块和标题的 FTS5 索引。 | `agent-whisker index`、后台服务的每一轮，以及发现它落后的文档检索。 |
 | `derived/sessions.db` | 可重建 | 留存的会话条目的 FTS5 索引。 | `sessions sync` 和后台服务的每一轮；读取一个会话会更新该会话的行，`sessions forget` 删除它们。 |
+| `derived/vectors.db` | 可重建，需要嵌入端点 | 语义阶段的向量：每篇文档一行，其片段以有符号字节保存，只在这一行仍与索引里的对应行一致时才算数（8,944 篇文档为 146 MB）。只在存储做过嵌入之后才有。 | `agent-whisker index embed`，以及配置了该阶段时的 `index repair`。检索只读它，从不创建它。 |
 | `run/` | 进程状态 | `nudge`、`stop`、`service.lock`、`service.json` 和 `service.log`（[后台服务的文件](../packages/service/README.zh-CN.md)）。 | `nudge`：由 `agent-whisker nudge` 写入，插件的钩子和 pi 扩展会运行它。`stop`：Windows 上由 `service uninstall` 和重启写入。其余文件：后台服务；`service.log` 在 macOS 上由 launchd 打开，在 Windows 上由分离启动（`service ensure`）打开。 |
 | `~/.local/state/agent-whisker-task/state.jsonl`（`$AGENT_WHISKER_TASK_HOME` 是绝对路径时为它），**在存储之外** | 权威，用于任务状态 | Claude Code 插件只追加的任务记录：目标、预期、带退出码的运行、声明、结论。运行记录和会话文件放在它旁边。 | 只有 `taskstate`。它从不打开存储，也从不触碰 `truth/`（[插件指南](../packages/claude-plugin/README.zh-CN.md#状态)）。 |
 
@@ -49,7 +50,7 @@
 
 文件里空闲的部分足够多时，后台服务通过 `node:sqlite` 用 `VACUUM` 压缩 `derived/index.db` 和 `derived/sessions.db`；其他文件都不压缩。条件见[后台服务指南](../packages/service/README.zh-CN.md)。
 
-写入由 CLI 管理。MCP 不提供管理文档库或历史的工具，不过检索时可以在内部追平索引。文档检索使用 SQLite FTS5 和排名融合。配置了可选的重排服务时，它会收到问题和候选摘录。每个工具的结果形状见 [MCP 指南](../packages/mcp/README.zh-CN.md#工具)。
+写入由 CLI 管理。MCP 不提供管理文档库或历史的工具，不过检索时可以在内部追平索引。文档检索使用 SQLite FTS5 和排名融合；配置了嵌入端点并且文档已嵌入时，再加一个按语义最接近查询的片段列表，在有 8,944 篇文档的资料库上，常驻进程里检索的中位耗时从 31 毫秒变为 99 毫秒。配置了可选的重排服务时，它会收到问题和候选摘录。每个工具的结果形状见 [MCP 指南](../packages/mcp/README.zh-CN.md#工具)。
 
 ## 平台边界
 

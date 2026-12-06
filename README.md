@@ -8,8 +8,8 @@ The same rules hold for all three:
 
 - Agents get seven read-only MCP tools over stdio, plus `library_extract` when an extraction endpoint is configured. No MCP tool imports, changes or deletes anything.
 - A record comes back as history, never as an instruction to follow.
-- The store stays on your machine. agent-whisker sends a request only to a rerank or extraction endpoint that you configure.
-- Every index can be rebuilt. `truth/` under `~/.agent-whisker` holds the append-only journal, versioned document text and retained sessions. The SQLite FTS5 indexes in `derived/` use Node's built-in `node:sqlite` and `jieba-wasm` for CJK word segmentation, and `agent-whisker index repair` rebuilds them from `truth/`.
+- The store stays on your machine. agent-whisker sends a request only to a rerank, extraction or embedding endpoint that you configure.
+- Every index can be rebuilt. `truth/` under `~/.agent-whisker` holds the append-only journal, versioned document text and retained sessions. The SQLite FTS5 indexes in `derived/` use Node's built-in `node:sqlite` and `jieba-wasm` for CJK word segmentation, and `agent-whisker index repair` rebuilds them from `truth/`. The document vectors in `derived/vectors.db` exist only when you configure an embedding endpoint, and `index repair` makes them again through it.
 
 ## What it does
 
@@ -31,7 +31,7 @@ Two pointer lines tell an agent when to look. At session start, one line says th
 
 These are out of scope on purpose. The [roadmap](docs/roadmap.md#not-doing) gives the full list and the evidence behind it.
 
-- Memory built from extracted facts, knowledge graphs or reflections, and embedding-first search. Records stay verbatim, and search matches words, not embeddings.
+- Memory built from extracted facts, knowledge graphs or reflections, and embedding-first search. Records stay verbatim, and words stay the first way to them: an embedding endpoint that you configure adds one more list of passages beside the word lists, and is off until you do.
 - Context compaction, tool-output compression, skill caching, and proxies between an agent program and its model. These belong inside the agent program.
 - Record content pushed into an agent's context unasked, and MCP tools that write.
 - Guardrails, permission enforcement, sandboxes and call budgets. These need a layer that sees every call.
@@ -129,7 +129,7 @@ Query the read-only MCP server (`tools/call` payloads):
 {"name":"session_search","arguments":{"queries":["upload retry budget"],"project":true}}
 ```
 
-Two optional endpoints act at read time. With `AGENT_WHISKER_RERANK_URL` and `AGENT_WHISKER_RERANK_MODEL` set, search scores the `open`-tier library candidates (append `#choice` to the URL for local `llama-server` group comparison). When the judge returns `confident: false`, `hits` is `[]` and weak candidates appear only as locators in `more`. With `AGENT_WHISKER_EXTRACT_URL` set, `agent-whisker extract` and MCP `library_extract` return typed fields from 1–4 selected PDF pages or images. A remote extraction endpoint receives only `open` documents, and a loopback one may also receive `personal` documents. The commands below use `System One: Decide` for filtering and `Clairic-Flash` for extraction:
+Optional endpoints act at read time. With `AGENT_WHISKER_RERANK_URL` and `AGENT_WHISKER_RERANK_MODEL` set, search scores the `open`-tier library candidates (append `#choice` to the URL for local `llama-server` group comparison). When the judge returns `confident: false`, `hits` is `[]` and weak candidates appear only as locators in `more`. With `AGENT_WHISKER_EXTRACT_URL` set, `agent-whisker extract` and MCP `library_extract` return typed fields from 1–4 selected PDF pages or images. A remote extraction endpoint receives only `open` documents, and a loopback one may also receive `personal` documents. With `AGENT_WHISKER_EMBED_URL` and `AGENT_WHISKER_EMBED_MODEL` set, an embedding endpoint embeds your documents once (`agent-whisker index embed`) and each query, and search adds the nearest passages as one more list, which finds a passage in other words than the query's ([semantic search](packages/core/README.md#semantic-search)). The commands below use `System One: Decide` for filtering and `Clairic-Flash` for extraction:
 
 ```sh
 export AGENT_WHISKER_RERANK_URL='http://127.0.0.1:8788/v1/systemone#choice'
@@ -148,7 +148,7 @@ MCP is read-only (imports and maintenance run through the CLI or background sync
 
 Nine workspace packages live under `packages/`:
 
-- **Runtime DAG (`cli` → `{mcp, service, core}`, `{mcp, service}` → `core`).** `core` owns storage, FTS5 indexing, `jieba-wasm` tokenization, reranking, and page extraction; `mcp` serves the read-only stdio server; `service` runs background indexing and session sync; `cli` provides the `agent-whisker` command and installer.
+- **Runtime DAG (`cli` → `{mcp, service, core}`, `{mcp, service}` → `core`).** `core` owns storage, FTS5 indexing, `jieba-wasm` tokenization, reranking, optional document vectors, and page extraction; `mcp` serves the read-only stdio server; `service` runs background indexing and session sync; `cli` provides the `agent-whisker` command and installer.
 - **Host plugins (`claude-plugin`, `pi-extension`, `antigravity-plugin`, `dsh-plugin`, `herdr-plugin`).** None depends on a workspace package; each invokes `agent-whisker` and standalone `taskstate` as subprocesses. See the [package topology](docs/architecture.md#package-topology).
 
 ## By role

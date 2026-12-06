@@ -21,6 +21,7 @@ README、各包指南、本页、架构页、路线图，以及内容评测和�
 | 记录任务的预期和检查 | [Claude Code 插件](../packages/claude-plugin/README.zh-CN.md) | `taskstate open`、`taskstate run --for <E> -- <command>` |
 | 另一个会话有新条目或不再变化时被唤醒 | [CLI](../packages/cli/README.zh-CN.md#等待另一个会话) | 在后台运行 `agent-whisker sessions wait <session>` |
 | 在 pi 里使用 `/agent-whisker` 命令 | [pi 扩展](../packages/pi-extension/README.zh-CN.md) | `install --apply pi-package` |
+| 找到措辞或语言和查询不同的段落 | [CLI](../packages/cli/README.zh-CN.md#安装与诊断)、[语义检索](../packages/core/README.zh-CN.md#语义检索) | `AGENT_WHISKER_EMBED_URL`、`AGENT_WHISKER_EMBED_MODEL`；`agent-whisker index embed` |
 | 为文档检索加上重排，或关闭重排 | [CLI](../packages/cli/README.zh-CN.md#外部工具)、[评判网关](../packages/core/README.zh-CN.md#评判网关) | `AGENT_WHISKER_RERANK_URL`、`AGENT_WHISKER_RERANK_MODEL`；`AGENT_WHISKER_RERANK=off` |
 | 使用 Magpie 或 Herdr | [CLI](../packages/cli/README.zh-CN.md#安装与诊断)、[Herdr](../packages/herdr-plugin/README.zh-CN.md) | `install --apply mcp --via magpie`；`install --apply herdr-plugin,herdr-mod` |
 | 修复损坏的派生文件，或检查后台服务 | [CLI](../packages/cli/README.zh-CN.md#安装与诊断)、[后台服务](../packages/service/README.zh-CN.md) | `agent-whisker index repair`、`agent-whisker service status` |
