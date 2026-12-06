@@ -135,26 +135,27 @@ test("a library larger than one half is embedded in pieces, the next round start
   for (let i = 0; i < 4; i++) ingestText(env.home, `big${i}`, sections(`big${i}`, 150));
   let clock = Date.now();
   const inner = embedFetch({ concepts: CONCEPTS });
+  // What service.json says each time the endpoint is asked: the first half sees no report, the second the first's.
+  const seen: ReturnType<typeof raw>[] = [];
   const host = env.host({
     env: TEST_EMBED_ENV,
     now: () => clock,
     fetch: (url, init) => {
+      seen.push(raw(env.home));
       clock += 10_000;
       return inner(url, init);
     },
   });
   const running = env.start(host, { tickMs: 300, idleMs: NEVER_IDLE });
-  await until(() => raw(env.home).lastVectors?.state === "paused", "a half that stopped with work left");
-  const paused = raw(env.home).lastVectors as Vectors;
+  // Nobody nudges and idleMs is the longest there is: only the first half's work left makes the next round start.
+  await until(() => raw(env.home).lastVectors?.state === "done", "the rest, in the next round");
+  const paused = seen.find((state) => state.lastVectors !== undefined)?.lastVectors;
+  assert.equal(paused?.state, "paused");
   assert.deepEqual(
-    [paused.embedded, paused.pending, paused.reason],
+    [paused?.embedded, paused?.pending, paused?.reason],
     [{ documents: 2, chunks: 300 }, { documents: 2, chunks: 300 }, undefined],
   );
-  assert.equal(vectorRows(env.home).length, 2);
-  const roundsBefore = raw(env.home).lastRunMs;
-
-  // Nobody nudged and idleMs is the longest there is: only the half's own work left makes the next round start.
-  await until(() => raw(env.home).lastVectors?.state === "done", "the rest, in the next round");
+  assert.equal(new Set(seen.map((state) => state.lastRunMs)).size, 2, "two rounds asked the endpoint");
   const rest = raw(env.home).lastVectors as Vectors;
   assert.deepEqual(
     [rest.embedded, rest.pending],
@@ -163,7 +164,6 @@ test("a library larger than one half is embedded in pieces, the next round start
       { documents: 0, chunks: 0 },
     ],
   );
-  assert.notEqual(raw(env.home).lastRunMs, roundsBefore, "a second round ran");
   assert.equal(vectorRows(env.home).length, 4);
 
   await pause(700);
