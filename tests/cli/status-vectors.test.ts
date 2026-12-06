@@ -130,6 +130,31 @@ test("the row names the documents the endpoint refused, and vectors made by othe
   );
 });
 
+test("the row and index status name the documents embedded from shortened text, and both --json have the count", async (t) => {
+  const { run } = await machine(t, {
+    reply: {
+      reply: (request) =>
+        request.input.some((text) => text.startsWith("Lantern") && [...text].length > 30) ? { status: 500 } : "vectors",
+    },
+  });
+  assertExit(await run(["index", "embed"]), 0, "index embed with one document shortened");
+  assert.equal(
+    (await run(["status"])).stdout.split("\n")[5],
+    row("vectors", "test/embed, 4 documents embedded, 1 shortened"),
+  );
+  assert.match(
+    (await run(["index", "status"])).stdout,
+    /\nvectors: test\/embed, 32 dimensions, 4 documents \(4 chunks\), 1 shortened, 0 failed\n$/,
+  );
+  for (const argv of [
+    ["status", "--json"],
+    ["index", "status", "--json"],
+  ]) {
+    const vectors = (jsonOf(await run(argv)) as { vectors: Record<string, unknown> }).vectors;
+    assert.deepEqual([vectors.documents, vectors.shortened, vectors.failed], [4, 1, 0], argv.join(" "));
+  }
+});
+
 test("the row gives the embedded count whether or not the index is there", async (t) => {
   const { home, run } = await machine(t);
   assertExit(await run(["index", "embed"]), 0, "index embed");

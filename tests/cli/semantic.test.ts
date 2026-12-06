@@ -1,9 +1,9 @@
 // Tests the CLI side of the semantic stage: `index embed` (to completion, with --json, against an endpoint that is
-// down, configured wrongly or not configured), the vectors line of `index status`, and `search` with the stage on,
-// off for the call (--no-semantic), unreachable and unconfigured. A fake endpoint answers every request
+// down, configured wrongly or not configured, or refuses some texts; --retry), the vectors line of `index status`, and
+// `search` with the stage on, off for the call (--no-semantic), unreachable and unconfigured. A fake endpoint answers every request
 // (tests/helpers/fake-embed.ts); nothing reaches the network, and every store is in the temporary directory.
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { chmodSync, existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import type { HostFetch } from "../../packages/core/src/host.ts";
@@ -125,6 +125,83 @@ test("index embed against an endpoint that is down prints what is pending and ex
   hosts.assertAll();
 });
 
+test("index embed names what it shortened and what failed with --retry, which embeds them again, and --retry goes only with embed", async (t) => {
+  let mended = false;
+  const whole = embedFetch({ concepts: CONCEPTS });
+  const refusing = embedFetch({
+    concepts: CONCEPTS,
+    reply: (request) =>
+      request.input.some((text) => text.startsWith("Lantern"))
+        ? { status: 400 }
+        : request.input.some((text) => text.startsWith("Bicycle") && [...text].length > 40)
+          ? { status: 500 }
+          : "vectors",
+  });
+  const { run, hosts } = await setup(t, { fetch: (url, init) => (mended ? whole : refusing)(url, init) });
+  const first = await run(["index", "embed"]);
+  assertExit(first, 0, "index embed against an endpoint that refuses two documents");
+  assert.equal(
+    first.stdout,
+    [
+      "embedded 3 documents (3 chunks) with test/embed in 0.0 s",
+      "1 document embedded from shortened text, as the endpoint would not take a whole chunk: give it a larger batch and context, then run agent-whisker index embed --retry",
+      "1 document could not be embedded (recorded as failed; agent-whisker index embed --retry tries again)",
+      "nothing is pending",
+      "",
+    ].join("\n"),
+  );
+  assert.match(
+    (await run(["index", "status"])).stdout,
+    /\nvectors: test\/embed, 32 dimensions, 3 documents \(3 chunks\), 1 shortened, 1 failed\n$/,
+  );
+
+  mended = true;
+  const plain = jsonOf(await run(["index", "embed", "--json"])) as { embedded: { documents: number } };
+  assert.equal(plain.embedded.documents, 0, "without --retry neither is made again");
+  const again = await run(["index", "embed", "--retry", "--json"]);
+  assertExit(again, 0, "index embed --retry");
+  const result = jsonOf(again) as { state: string; embedded: unknown; shortened: number; failed: number };
+  assert.deepEqual(
+    [result.state, result.embedded, result.shortened, result.failed],
+    ["done", { documents: 2, chunks: 2 }, 0, 0],
+  );
+  const vectors = (jsonOf(await run(["index", "status", "--json"])) as { vectors: Record<string, number> }).vectors;
+  assert.deepEqual([vectors.documents, vectors.shortened, vectors.failed], [4, 0, 0]);
+  assert.match(
+    (await run(["index", "status"])).stdout,
+    /\nvectors: test\/embed, 32 dimensions, 4 documents \(4 chunks\), 0 failed\n$/,
+  );
+
+  for (const argv of [
+    ["index", "status", "--retry"],
+    ["index", "--retry"],
+    ["index", "repair", "--retry"],
+  ]) {
+    const misused = await run(argv);
+    assertExit(misused, 2, argv.join(" "));
+    assert.match(misused.stderr, /--retry goes only with index embed/);
+  }
+  hosts.assertAll();
+});
+
+test("index status with a vectors.db that cannot be read prints the index and one vectors line with the error, and --json leaves vectors out", async (t) => {
+  const { run, home, hosts } = await setup(t);
+  assertExit(await run(["index", "embed"]), 0, "index embed");
+  const before = (await run(["index", "status"])).stdout.split("\n");
+  writeFileSync(join(home, "derived", "vectors.db"), "this is not a SQLite database at all, only text\n".repeat(400));
+  const text = await run(["index", "status"]);
+  assertExit(text, 0, "index status with a damaged vectors.db");
+  const lines = text.stdout.split("\n");
+  assert.deepEqual(lines.slice(0, -2), before.slice(0, -2), "the index lines are as they were");
+  assert.match(lines.at(-2) ?? "", /^vectors: Corrupt: .*vectors\.db.*agent-whisker index repair/);
+  const json = await run(["index", "status", "--json"]);
+  assertExit(json, 0, "index status --json with a damaged vectors.db");
+  const parsed = jsonOf(json) as { docs: number };
+  assert.equal(parsed.docs, 4);
+  assert.equal("vectors" in parsed, false);
+  hosts.assertAll();
+});
+
 test("index status shows the vectors only once there are some, and its JSON gains a vectors field only then", async (t) => {
   const { run, hosts } = await setup(t);
   assertExit(await run(["index"]), 0, "index");
@@ -218,6 +295,20 @@ test("search says in one line when the stage was asked for and did not apply, an
   assert.match(json.semantic.reason, /unreachable \(ECONNREFUSED\)/);
   assert.equal(json.hits.length, 1);
   hosts.assertAll();
+});
+
+test("with the stage unset, search opens the store as every other command does, so it fails as they do", async (t) => {
+  if (process.platform === "win32" || process.getuid?.() === 0)
+    return t.skip("needs a directory this user cannot read");
+  const bare = await setup(t, { env: {} });
+  chmodSync(bare.homeDir, 0o000);
+  t.after(() => chmodSync(bare.homeDir, 0o700));
+  const searched = await bare.run(["search", "bicycle", "--no-rerank"]);
+  const listed = await bare.run(["catalog"]);
+  chmodSync(bare.homeDir, 0o700);
+  assertExit(searched, listed.code, "search as catalog");
+  assert.match(listed.stderr, /^error: StorageFailed: /);
+  assert.equal(searched.stderr, listed.stderr);
 });
 
 test("search on a home that is not a store is NotAStore before any request is sent", async (t) => {

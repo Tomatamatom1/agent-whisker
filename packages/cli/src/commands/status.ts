@@ -267,7 +267,8 @@ function textLines(report: StatusReport, pending: Pending | null): string[] {
 /**
  * The vectors row's value: the model, then the documents embedded, the documents still to embed when the stage is
  * configured here and any are (exactly the documents it would send that vectors.db lacks, so documents of a tier it
- * never embeds are not among them), the failed ones when there are any, the passage template when it is not the default
+ * never embeds are not among them), those embedded from shortened text and the failed ones when there are any, the
+ * passage template when it is not the default
  * one, and a note when the code's revisions are not those that made them, which search ignores. Control characters in
  * the model and the template become `?`.
  */
@@ -276,6 +277,7 @@ function vectorsLine(vectors: HeldVectors, pending: Pending | null): string {
     displayField(vectors.model),
     `${counted(vectors.documents, "document")} embedded`,
     ...(pending !== null && pending.documents > 0 ? [`${pending.documents} to embed`] : []),
+    ...(vectors.shortened > 0 ? [`${vectors.shortened} shortened`] : []),
     ...(vectors.failed > 0 ? [`${vectors.failed} failed`] : []),
     ...(vectors.passage === DEFAULT_PASSAGE_TEMPLATE
       ? []

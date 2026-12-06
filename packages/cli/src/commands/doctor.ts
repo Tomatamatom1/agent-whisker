@@ -270,14 +270,19 @@ function rerankNotes(ctx: CommandContext): { warn: boolean; text: string } {
   };
 }
 
+/** What to do about an endpoint that will not embed a whole chunk. Names no server: its guide gives the flags. */
+const WHOLE_CHUNKS = "give the server a larger batch and context, then run agent-whisker index embed --retry";
+
 /**
- * The embed row: the semantic stage's endpoint (probeEmbed: one short text embedded) and what vectors.db holds against
- * what the stage would embed. Not configured is ok. Each of these is warn, with the one command or setting that fixes
- * it: a refused configuration, an endpoint that does not answer, an embedding URL that is plain http to another
- * machine (plainHttpText), vectors of another model or made with another passage template than the configured ones,
- * vectors made by other revisions of the code, documents the endpoint refused for good, and documents the stage would
- * send that have no vector (the exact count, store.vectorPending: documents of a tier it never sends are not among
- * them). The vectors part is left out when the store cannot be read (the store row says why).
+ * The embed row: the semantic stage's endpoint (probeEmbed: one short text embedded, then one chunk-sized) and what
+ * vectors.db holds against what the stage would embed. Not configured is ok. Each of these is warn, with the one command
+ * or setting that fixes it: a refused configuration, an endpoint that does not answer, an endpoint that refuses a
+ * chunk-sized text (long chunks are then embedded from their first part: WHOLE_CHUNKS), an embedding URL that is plain
+ * http to another machine (plainHttpText), vectors of another model or made with another passage template than the
+ * configured ones, vectors made by other revisions of the code, documents embedded from shortened text, documents the
+ * endpoint refused for good, and documents the stage would send that have no vector (the exact count,
+ * store.vectorPending: documents of a tier it never sends are not among them). The vectors part is left out when the
+ * store cannot be read (the store row says why).
  */
 async function embedCheck(ctx: CommandContext): Promise<CheckReport> {
   const id = "embed";
@@ -292,12 +297,16 @@ async function embedCheck(ctx: CommandContext): Promise<CheckReport> {
       probe.state === "ok"
         ? `${probe.model}: ${probe.ms} ms`
         : `${probe.model} at ${probe.url}: ${probe.reason}; check that the server runs and that ${EMBED_ENV.url} and ${EMBED_ENV.model} are right`;
-    const held = heldVectorsText(ctx, settings, probe.state === "ok");
+    const refuses =
+      probe.state === "ok" && probe.chunkRefused !== undefined
+        ? `the endpoint refuses a chunk-sized text (${probe.chunkRefused}), so long chunks are embedded from their first part: ${WHOLE_CHUNKS}`
+        : "";
+    const held = heldVectorsText(ctx, settings, { answers: probe.state === "ok", whole: refuses === "" });
     const plain = plainHttpText(settings.url, "embedding");
     return {
       id,
-      status: probe.state === "failed" || held.warn || plain !== "" ? "warn" : "ok",
-      detail: [endpoint, held.text, plain].filter((part) => part !== "").join("; "),
+      status: probe.state === "failed" || refuses !== "" || held.warn || plain !== "" ? "warn" : "ok",
+      detail: [endpoint, refuses, held.text, plain].filter((part) => part !== "").join("; "),
     };
   } catch (error) {
     return { id, status: "warn", detail: `could not check: ${errorText(error)}` };
@@ -307,15 +316,22 @@ async function embedCheck(ctx: CommandContext): Promise<CheckReport> {
 /**
  * What the embed row says of the vectors, for a configured stage: what the stage would embed that vectors.db lacks (the
  * exact count, store.vectorPending, read-only and creating no file: so documents of a tier the stage never sends are
- * not counted), or what is wrong with the vectors, and, when the endpoint answered (answers), the command that makes
- * them: while it is down that command cannot work. The row names, in this order, vectors of another model than the
- * configured one, vectors made with another passage template than the configured one, vectors made by other revisions
- * of the code (each with the command that makes them again, search ignores them meanwhile), documents the endpoint
- * refused for good, and documents still to embed. { warn: false, text: "" } when the data directory is not a store or
- * its index cannot be read (the store row says why); a vectors.db that cannot be read is a warning with the error,
- * which names the repair.
+ * not counted), or what is wrong with the vectors, and, when the endpoint answered (endpoint.answers), the command that
+ * makes them: while it is down that command cannot work. The row names, in this order, vectors of another model than
+ * the configured one, vectors made with another passage template than the configured one, vectors made by other
+ * revisions of the code (each with the command that makes them again, search ignores them meanwhile), documents
+ * embedded from shortened text (with `index embed --retry` only when the endpoint now takes a whole chunk,
+ * endpoint.whole: otherwise the row has said what to do first), documents the endpoint refused for good (with
+ * `index embed --retry`), and documents still to embed. { warn: false, text: "" } when the data directory is not a
+ * store or its index cannot be read (the store row says why); a vectors.db that cannot be read is a warning with the
+ * error, which names the repair.
  */
-function heldVectorsText(ctx: CommandContext, settings: EmbedOn, answers: boolean): { warn: boolean; text: string } {
+function heldVectorsText(
+  ctx: CommandContext,
+  settings: EmbedOn,
+  endpoint: { answers: boolean; whole: boolean },
+): { warn: boolean; text: string } {
+  const { answers } = endpoint;
   const read = readHeld(ctx, settings);
   if (read === null) return { warn: false, text: "" };
   if ("unreadable" in read) return { warn: true, text: `the vectors cannot be read: ${read.unreadable}` };
@@ -345,9 +361,18 @@ function heldVectorsText(ctx: CommandContext, settings: EmbedOn, answers: boolea
       text: `the vectors were made by other revisions of the code, so search ignores them${makes(" again")}`,
     };
   }
+  const them = (n: number) => (n === 1 ? "it" : "them");
+  const retry = (does: string) => (answers ? `; agent-whisker index embed --retry ${does}` : "");
   const parts = [
+    ...(vectors.shortened > 0
+      ? [
+          `${counted(vectors.shortened, "document")} embedded from shortened text${endpoint.whole ? retry(`embeds ${them(vectors.shortened)} whole`) : ""}`,
+        ]
+      : []),
     ...(vectors.failed > 0
-      ? [`${counted(vectors.failed, "document")} could not be embedded (found by words alone)`]
+      ? [
+          `${counted(vectors.failed, "document")} could not be embedded (found by words alone)${retry(`tries ${them(vectors.failed)} again`)}`,
+        ]
       : []),
     ...(pending.documents > 0 ? [`${counted(pending.documents, "indexed document")} to embed${makes("")}`] : []),
   ];

@@ -13,6 +13,7 @@ import {
   pruneBlobs,
   rebuildDerived,
   reclassifyDocumentKinds,
+  type Store,
   StoreError,
   type SyncIndexResult,
   type SyncSessionsResult,
@@ -28,6 +29,7 @@ import {
   counted,
   displayField,
   EXIT,
+  errorText,
   parseCommandArgs,
   UsageError,
   writeResult,
@@ -37,6 +39,7 @@ import { withStore } from "../store-access.ts";
 const OPTIONS = {
   status: { type: "boolean" },
   rebuild: { type: "boolean" },
+  retry: { type: "boolean" },
 } as const;
 
 /** The `index` entry in the command table. */
@@ -44,7 +47,7 @@ export const indexCommand: Command = {
   name: "index",
   summary: "Sync, inspect or repair the index, make document vectors, reclassify documents, or remove unused blobs",
   usage:
-    "agent-whisker index\nagent-whisker index status|rebuild|repair|reclassify-kinds|gc|embed\nagent-whisker index [--status|--rebuild]",
+    "agent-whisker index\nagent-whisker index status|rebuild|repair|reclassify-kinds|gc\nagent-whisker index embed [--retry]\nagent-whisker index [--status|--rebuild]",
   needsStore: true,
   checksIntegrity: false,
   run(ctx) {
@@ -52,9 +55,10 @@ export const indexCommand: Command = {
     const action = positionals[0];
     if (action !== undefined && !["status", "rebuild", "repair", "reclassify-kinds", "gc", "embed"].includes(action))
       throw new UsageError("index action must be status, rebuild, repair, reclassify-kinds, gc or embed");
+    if (values.retry && action !== "embed") throw new UsageError("--retry goes only with index embed");
     if (action === "embed") {
       if (values.status || values.rebuild) throw new UsageError("embed cannot be combined with status or rebuild");
-      return embed(ctx);
+      return embed(ctx, values.retry === true);
     }
     if (action === "repair" || action === "reclassify-kinds" || action === "gc") {
       if (values.status || values.rebuild) throw new UsageError(`${action} cannot be combined with status or rebuild`);
@@ -79,10 +83,11 @@ export const indexCommand: Command = {
     return withStore(ctx, (store) => {
       if (statusRequested) {
         const status = store.indexStatus();
-        const vectors = store.vectorStatus();
-        writeResult(ctx, vectors.present ? { ...status, vectors } : status, [
+        const vectors = heldVectors(store);
+        const present = "present" in vectors && vectors.present;
+        writeResult(ctx, present ? { ...status, vectors } : status, [
           ...statusText(status),
-          ...vectorsText(vectors),
+          ...("unreadable" in vectors ? [`vectors: ${vectors.unreadable}`] : vectorsText(vectors)),
         ]);
         return EXIT.ok;
       }
@@ -94,14 +99,28 @@ export const indexCommand: Command = {
 };
 
 /**
- * `index embed`: catch the index up, then make the vectors of what it holds that the stage lacks, to completion
- * (syncWithProgress). Prints the result (the sync's own object with --json) and exits 0 when done. Not configured and
- * refused are usage errors with the reason; failed (the endpoint failed three requests in a row) prints what was
- * embedded and what is pending and exits 1; an interrupt (SIGINT or SIGTERM) ends it between two documents, prints the
- * same and exits 130 or 143. What was embedded stays whatever happens, so the next run goes on from there. The store is
- * opened first, so an uninitialised data directory is NotAStore before anything else is looked at.
+ * store.vectorStatus() for `index status`, or the error that keeps vectors.db from being read (newer than this code,
+ * damaged) as text: an optional file's damage must not hide the index's status. Throws what is not a StoreError.
  */
-async function embed(ctx: CommandContext): Promise<number> {
+function heldVectors(store: Store): VectorStatus | { unreadable: string } {
+  try {
+    return store.vectorStatus();
+  } catch (error) {
+    if (!(error instanceof StoreError)) throw error;
+    return { unreadable: errorText(error) };
+  }
+}
+
+/**
+ * `index embed`: catch the index up, then make the vectors of what it holds that the stage lacks, to completion
+ * (syncWithProgress); with retry, the documents recorded as failed and those embedded from shortened text are made
+ * again first. Prints the result (the sync's own object with --json) and exits 0 when done. Not configured and refused
+ * are usage errors with the reason; failed (the endpoint failed three times in a row) prints what was embedded and what
+ * is pending and exits 1; an interrupt (SIGINT or SIGTERM) ends it between two documents, prints the same and exits 130
+ * or 143. What was embedded stays whatever happens, so the next run goes on from there. The store is opened first, so an
+ * uninitialised data directory is NotAStore before anything else is looked at.
+ */
+async function embed(ctx: CommandContext, retry: boolean): Promise<number> {
   const settings = embedSettings(ctx.host.env);
   withStore(ctx, (store) => {
     if (settings.state === "on") store.syncIndex();
@@ -110,7 +129,7 @@ async function embed(ctx: CommandContext): Promise<number> {
     throw new UsageError(`embedding is not configured: set ${EMBED_ENV.url} and ${EMBED_ENV.model}`);
   }
   if (settings.state === "refused") throw new UsageError(settings.reason);
-  const { result, interrupted } = await syncWithProgress(ctx, settings);
+  const { result, interrupted } = await syncWithProgress(ctx, settings, retry);
   writeResult(ctx, result, embedText(result, interrupted));
   return syncExit(result, interrupted);
 }
@@ -123,13 +142,14 @@ type Interrupt = keyof typeof SIGNAL_EXIT | null;
 
 /**
  * syncVectors to the end for settings that are on, one store step at a time (withStore), so no lock is held while the
- * endpoint works. Progress goes to stderr when the terminal is interactive. A SIGINT or SIGTERM aborts the sync, which
+ * endpoint works, passing retry on. Progress goes to stderr when the terminal is interactive. A SIGINT or SIGTERM aborts the sync, which
  * ends it between two documents with what it embedded kept (state paused); the handlers go once one has come, so a
  * second signal stops the process at once. interrupted names that signal. Throws what a store step throws.
  */
 async function syncWithProgress(
   ctx: CommandContext,
   settings: EmbedOn,
+  retry: boolean,
 ): Promise<{ result: VectorSyncResult; interrupted: Interrupt }> {
   const progress = ctx.host.tty?.isTTY() === true;
   const controller = new AbortController();
@@ -148,6 +168,7 @@ async function syncWithProgress(
   }
   try {
     const result = await syncVectors(ctx.host, settings, (step) => withStore(ctx, step), {
+      retry,
       signal: controller.signal,
       onProgress: progress
         ? (pending) =>
@@ -170,15 +191,24 @@ function syncExit(result: VectorSyncResult, interrupted: Interrupt): number {
 }
 
 /**
- * The lines of a finished or stopped sync: what was embedded and failed, how long it took, why it stopped when it did
- * not finish, and what is left.
+ * The lines of a finished or stopped sync: what was embedded (and how much of it from shortened text, with the fix) and
+ * failed (with the command that tries again), how long it took, why it stopped when it did not finish, and what is left.
  */
 function embedText(result: VectorSyncResult, interrupted: Interrupt): string[] {
   const seconds = (result.ms / 1000).toFixed(1);
   const lines = [
     `embedded ${counted(result.embedded.documents, "document")} (${counted(result.embedded.chunks, "chunk")}) with ${displayField(result.model)} in ${seconds} s`,
   ];
-  if (result.failed > 0) lines.push(`${counted(result.failed, "document")} could not be embedded (recorded as failed)`);
+  if (result.shortened > 0) {
+    lines.push(
+      `${counted(result.shortened, "document")} embedded from shortened text, as the endpoint would not take a whole chunk: give it a larger batch and context, then run agent-whisker index embed --retry`,
+    );
+  }
+  if (result.failed > 0) {
+    lines.push(
+      `${counted(result.failed, "document")} could not be embedded (recorded as failed; agent-whisker index embed --retry tries again)`,
+    );
+  }
   if (interrupted !== null) lines.push(`stopped by ${interrupted} before the end`);
   if (result.state === "failed") lines.push(`the embedding endpoint failed: ${displayField(result.reason ?? "")}`);
   lines.push(
@@ -190,8 +220,9 @@ function embedText(result: VectorSyncResult, interrupted: Interrupt): string[] {
 }
 
 /**
- * The vectors lines of --status: none when no vectors exist; else the model, its length, the counts, the passage
- * template when it is not the default one, and a note when stale.
+ * The vectors lines of --status: none when no vectors exist; else the model, its length, the counts (those embedded
+ * from shortened text only when there are any), the passage template when it is not the default one, and a note when
+ * stale.
  */
 function vectorsText(vectors: VectorStatus): string[] {
   if (!vectors.present) return [];
@@ -199,8 +230,9 @@ function vectorsText(vectors: VectorStatus): string[] {
     vectors.passage === DEFAULT_PASSAGE_TEMPLATE
       ? ""
       : `, passage template ${JSON.stringify(displayField(vectors.passage))}`;
+  const shortened = vectors.shortened > 0 ? `, ${vectors.shortened} shortened` : "";
   return [
-    `vectors: ${displayField(vectors.model)}, ${counted(vectors.dims, "dimension")}, ${counted(vectors.documents, "document")} (${counted(vectors.chunks, "chunk")}), ${vectors.failed} failed${template}`,
+    `vectors: ${displayField(vectors.model)}, ${counted(vectors.dims, "dimension")}, ${counted(vectors.documents, "document")} (${counted(vectors.chunks, "chunk")})${shortened}, ${vectors.failed} failed${template}`,
     ...(vectors.current
       ? []
       : ["vectors: made by other revisions of the code; agent-whisker index embed makes them again"]),
@@ -249,7 +281,7 @@ async function repair(ctx: CommandContext): Promise<number> {
   }
   const early = !ctx.json;
   if (early) writeResult(ctx, null, lexical);
-  const { result, interrupted } = await syncWithProgress(ctx, settings);
+  const { result, interrupted } = await syncWithProgress(ctx, settings, false);
   const tail = [...embedText(result, interrupted), ...(result.state === "done" ? [] : [INCOMPLETE])];
   writeResult(ctx, { ...rebuilt, vectors: result }, early ? tail : [...lexical, ...tail]);
   return syncExit(result, interrupted);

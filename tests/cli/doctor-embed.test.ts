@@ -1,7 +1,8 @@
 // doctor's embed row, beside rerank: not configured is ok, and each of these is a warning with the one command or
-// setting that fixes it: a refused configuration, an endpoint that does not answer, vectors of another model than the
-// configured one, vectors made by other revisions, documents the endpoint refused for good, indexed documents with no
-// vector, and a vectors.db that cannot be read. doctor changes nothing: it never creates or aligns vectors.db. A fake
+// setting that fixes it: a refused configuration, an endpoint that does not answer, an endpoint that refuses a
+// chunk-sized text, vectors of another model than the configured one, vectors made by other revisions, documents
+// embedded from shortened text, documents the endpoint refused for good, indexed documents with no vector, and a
+// vectors.db that cannot be read. doctor changes nothing: it never creates or aligns vectors.db. A fake
 // endpoint answers (tests/helpers/fake-embed.ts); nothing reaches the network, and every store is in the temporary
 // directory.
 import assert from "node:assert/strict";
@@ -167,13 +168,52 @@ test("documents the endpoint refused for good are named, and not counted again a
   assertExit(embedded, 0, "index embed with one document refused");
   assert.match(
     embedded.stdout,
-    /^embedded 3 documents \(3 chunks\) with test\/embed in 0\.0 s\n1 document could not be embedded \(recorded as failed\)\nnothing is pending\n$/,
+    /^embedded 3 documents \(3 chunks\) with test\/embed in 0\.0 s\n1 document could not be embedded \(recorded as failed; agent-whisker index embed --retry tries again\)\nnothing is pending\n$/,
   );
   assert.deepEqual(await row(), {
     id: "embed",
     status: "warn",
-    detail: "test/embed: 0 ms; 1 document could not be embedded (found by words alone)",
+    detail:
+      "test/embed: 0 ms; 1 document could not be embedded (found by words alone); agent-whisker index embed --retry tries it again",
   });
+  endpoint(embedFetch({ reply: () => "refuse" }));
+  assert.match(
+    (await row()).detail,
+    /; 1 document could not be embedded \(found by words alone\)$/,
+    "no command while it is down",
+  );
+});
+
+test("an endpoint that refuses a chunk-sized text is a warning before and after embedding, and once it takes whole chunks the shortened documents name --retry", async (t) => {
+  const { row, run, endpoint } = await machine(t);
+  const REFUSES = `the endpoint refuses a chunk-sized text (the embedding endpoint answered HTTP 500), so long chunks are embedded from their first part: give the server a larger batch and context, then run agent-whisker index embed --retry`;
+  endpoint(
+    embedFetch({
+      concepts: CONCEPTS,
+      reply: (request) => (request.input.some((text) => [...text].length > 60) ? { status: 500 } : "vectors"),
+    }),
+  );
+  assert.deepEqual(await row(), {
+    id: "embed",
+    status: "warn",
+    detail: `test/embed: 0 ms; ${REFUSES}; no vectors yet for 4 indexed documents; ${AGAIN}`,
+  });
+  assertExit(await run(["index", "embed"]), 0, "index embed");
+  assert.deepEqual(await row(), {
+    id: "embed",
+    status: "warn",
+    detail: `test/embed: 0 ms; ${REFUSES}; 4 documents embedded from shortened text`,
+  });
+
+  endpoint(embedFetch({ concepts: CONCEPTS }));
+  assert.deepEqual(await row(), {
+    id: "embed",
+    status: "warn",
+    detail:
+      "test/embed: 0 ms; 4 documents embedded from shortened text; agent-whisker index embed --retry embeds them whole",
+  });
+  assertExit(await run(["index", "embed", "--retry"]), 0, "index embed --retry");
+  assert.deepEqual(await row(), { id: "embed", status: "ok", detail: "test/embed: 0 ms; 4 documents embedded" });
 });
 
 test("documents of a tier the stage never sends are not counted as missing, so the row does not warn for ever", async (t) => {

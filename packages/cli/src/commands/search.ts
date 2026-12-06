@@ -5,12 +5,14 @@
 // (core checks and normalises the folder, as for catalog). --widen widens the leading passages as MCP always does;
 // it is opt-in here so the default output, which eval tools parse, keeps its bytes. The semantic stage (embed.ts) is on
 // when AGENT_WHISKER_EMBED_URL and _MODEL are set and --no-semantic is not given: the queries are embedded before the
-// store opens, so no handle is held across that request, and the result says when the stage was asked for and did not
-// apply. A result whose file here moved on since it entered the library carries core's source mark (sourceMarks), as in
+// store opens, so no handle is held across that request, after a check that the data directory is a store, so no
+// request precedes NotAStore; and the result says when the stage was asked for and did not apply. With the stage off
+// the command opens the store as it did before the stage. A result whose file here moved on since it entered the library carries core's source mark (sourceMarks), as in
 // MCP, checked only for printed results.
 import {
   type DocKind,
   type DocumentRef,
+  embedSettings,
   finishLibrarySearch,
   type HitContext,
   type HitLocation,
@@ -85,11 +87,12 @@ export const searchCommand: Command = {
     const limit = integerOption(values.limit, "limit");
     const maxExcerptBytes = integerOption(values["max-excerpt-bytes"], "max-excerpt-bytes");
     const evalReservePerQuery = integerOption(values["eval-reserve-per-query"], "eval-reserve-per-query");
-    probeStore({ home: ctx.home });
+    const asked = values["no-semantic"] !== true;
+    if (asked && embedSettings(ctx.host.env).state === "on") probeStore({ home: ctx.home });
     const semantic = await prepareSemantic(ctx.host, {
       queries: positionals,
       ...(values.question === undefined ? {} : { question: values.question }),
-      semantic: values["no-semantic"] !== true,
+      semantic: asked,
     });
     const { pending, project, sources, hidden, resolved } = withStore(ctx, (store) => {
       const view = currentView(store, ctx.cwd);
