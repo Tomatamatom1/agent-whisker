@@ -13,4 +13,4 @@ export {
 } from "./launch-agent.ts";
 export { startService, stopService } from "./on-demand.ts";
 export { nudgeService, runService, serviceRunning, serviceStatus } from "./runtime.ts";
-export type { EnsureOutcome, RunServiceOutcome, ServiceState, ServiceVectorsReport } from "./types.ts";
+export type { EnsureOutcome, RunServiceOutcome, ServiceState } from "./types.ts";
