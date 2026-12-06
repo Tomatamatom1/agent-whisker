@@ -1,0 +1,390 @@
+// Tests the document vectors (core/src/vectors.ts) through the store: what a plan asks for and deletes, what apply
+// keeps, and what each change (a document, a file name, the model, a revision, a tier, a lexical rebuild) drops, with
+// vectors.db read independently. The endpoint is a fake (tests/helpers/fake-embed.ts) behind syncVectors; nothing
+// reaches the network.
+import assert from "node:assert/strict";
+import { chmodSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { blobPath } from "../../packages/core/src/blobs.ts";
+import { CHUNKER_REV } from "../../packages/core/src/chunk.ts";
+import { EMBED_REV } from "../../packages/core/src/vectors.ts";
+import { fakeVector, TEST_EMBED_ENV } from "../helpers/fake-embed.ts";
+import { ingestScoped, setupSearch } from "./search-helpers.ts";
+import { throwsStoreError } from "./store-helpers.ts";
+import {
+  CONCEPTS,
+  embedAll,
+  embedHost,
+  NOTES,
+  plainScore,
+  quantized,
+  vectorBlob,
+  vectorMeta,
+  vectorRows,
+  vectorsPath,
+} from "./vector-helpers.ts";
+
+const MODEL = TEST_EMBED_ENV.AGENT_WHISKER_EMBED_MODEL;
+const OPEN = { model: MODEL, maxTier: "open" } as const;
+
+/** A store with the four notes ingested and indexed. */
+function notes(t: Parameters<typeof setupSearch>[0]) {
+  const setup = setupSearch(t);
+  const ids = Object.fromEntries(
+    Object.entries(NOTES).map(([name, text]) => [name, ingestScoped(setup.store, setup.dir, name, text).docId]),
+  );
+  setup.store.syncIndex();
+  return { ...setup, ids };
+}
+
+test("a store that never embedded has no vectors file, and a plan makes it with the model and the code's revisions", (t) => {
+  const { home, store } = notes(t);
+  assert.deepEqual(store.vectorStatus(), { present: false });
+  assert.equal(existsSync(vectorsPath(home)), false);
+  const plan = store.planVectors(OPEN);
+  assert.equal(plan.work.length, 4);
+  assert.deepEqual(plan.pending, { documents: 4, chunks: 4 });
+  assert.deepEqual(vectorMeta(home), { model: MODEL, embed_rev: EMBED_REV, chunker_rev: CHUNKER_REV });
+  assert.deepEqual(store.vectorStatus(), {
+    present: true,
+    model: MODEL,
+    dims: 0,
+    current: true,
+    documents: 0,
+    chunks: 0,
+    failed: 0,
+  });
+});
+
+test("a chunk's embedded text is its heading lines joined with ' / ', a newline, and its stored text", (t) => {
+  const { store, ids } = notes(t);
+  const work = store.planVectors(OPEN).work.find((item) => item.docId === ids.bicycle);
+  assert.deepEqual(work?.texts, [`Bicycle care / bicycle / Bicycle care\n${NOTES.bicycle}`]);
+  assert.equal(work?.key.source, "notes/bicycle.md");
+  assert.equal(work?.key.chunks, 1);
+});
+
+test("a plan hands out whole documents, about maxChunks of them, and counts what is left", (t) => {
+  const { store } = notes(t);
+  const first = store.planVectors({ ...OPEN, maxChunks: 2 });
+  assert.equal(first.work.length, 2, "two documents of one chunk each reach two chunks");
+  assert.deepEqual(first.pending, { documents: 4, chunks: 4 });
+  const one = store.planVectors({ ...OPEN, maxChunks: 1 });
+  assert.equal(one.work.length, 1, "at least one document");
+  throwsStoreError(() => store.planVectors({ ...OPEN, maxChunks: 0 }), "InvalidArgument");
+  throwsStoreError(() => store.planVectors({ model: "", maxTier: "open" }), "InvalidArgument");
+  throwsStoreError(() => store.planVectors({ model: "m", maxTier: "sensitive" as "open" }), "InvalidArgument");
+});
+
+test("plan and apply are idempotent: the same result twice leaves one row each, and a second plan finds nothing to do", async (t) => {
+  const { dir, home, store } = notes(t);
+  const host = embedHost(dir);
+  const result = await embedAll(store, host);
+  assert.equal(result.state, "done");
+  const rows = vectorRows(home);
+  assert.equal(rows.length, 4);
+  assert.ok(rows.every((row) => row.status === "embedded" && row.chunks === 1));
+  assert.equal(vectorMeta(home).dims, "32");
+  assert.ok(rows.every((row) => row.bytes === 1 * (32 + 4)));
+
+  assert.deepEqual(store.planVectors(OPEN), { work: [], pending: { documents: 0, chunks: 0 } });
+  assert.deepEqual(vectorRows(home), rows, "a plan with nothing to drop touches nothing");
+
+  const again = await embedAll(store, host);
+  assert.deepEqual([again.state, "embedded" in again && again.embedded], ["done", { documents: 0, chunks: 0 }]);
+
+  // The same documents applied twice: one row each, written both times.
+  const work = store.planVectors({ ...OPEN, model: "other" }).work;
+  const documents = work.map((doc) => ({
+    scope: doc.scope,
+    docId: doc.docId,
+    key: doc.key,
+    vectors: doc.texts.map((text) => Float32Array.from(fakeVector(text))),
+  }));
+  assert.deepEqual(store.applyVectors({ model: "other", documents }), { written: 4, chunks: 4, failed: 0, stale: 0 });
+  assert.deepEqual(store.applyVectors({ model: "other", documents }), { written: 4, chunks: 4, failed: 0, stale: 0 });
+  assert.equal(vectorRows(home).length, 4);
+  assert.equal(vectorMeta(home).model, "other");
+});
+
+test("the vectors are the quantized, normalized vectors of the embedded texts, with the inverse norm of the bytes", async (t) => {
+  const { dir, home, store, ids } = notes(t);
+  await embedAll(store, embedHost(dir));
+  const text = `Bicycle care / bicycle / Bicycle care\n${NOTES.bicycle}`;
+  const expected = quantized(fakeVector(text, CONCEPTS), 32);
+  const { rows, inverse } = vectorBlob(home, ids.bicycle ?? "", 32, 1);
+  assert.deepEqual(Array.from(rows[0] ?? []), Array.from(expected.q));
+  assert.equal(inverse[0], expected.inverse);
+  assert.equal(Math.max(...Array.from(expected.q, Math.abs)), 127, "the largest number is scaled to 127");
+  // A vector scores itself as the plain loop says: its squared bytes over its own norm.
+  const self = plainScore(expected.q, rows[0] ?? new Int8Array(), inverse[0] ?? 0);
+  assert.ok(Math.abs(self - Math.sqrt(expected.q.reduce((sum, x) => sum + x * x, 0))) < 1e-3);
+});
+
+test("a changed document drops exactly its vector, and only it is embedded again", async (t) => {
+  const { dir, home, store, ids } = notes(t);
+  const host = embedHost(dir);
+  await embedAll(store, host);
+  const before = vectorRows(home);
+
+  ingestScoped(store, dir, "compost", "# Compost\n\nCompost needs turning twice a week now.\n");
+  store.syncIndex();
+  const plan = store.planVectors(OPEN);
+  assert.deepEqual(
+    plan.work.map((item) => item.docId),
+    [ids.compost],
+  );
+  assert.deepEqual(plan.pending, { documents: 1, chunks: 1 });
+  const during = vectorRows(home);
+  assert.equal(during.length, 3);
+  for (const row of during)
+    assert.deepEqual(
+      row,
+      before.find((old) => old.doc_id === row.doc_id),
+    );
+
+  const done = await embedAll(store, host);
+  assert.ok(done.state === "done" && done.embedded.documents === 1);
+  const after = vectorRows(home);
+  assert.equal(after.length, 4);
+  for (const row of after.filter((r) => r.doc_id !== ids.compost)) {
+    assert.deepEqual(
+      row,
+      before.find((old) => old.doc_id === row.doc_id),
+      "the other vectors were left alone",
+    );
+  }
+  assert.notEqual(
+    after.find((r) => r.doc_id === ids.compost)?.text_hash,
+    before.find((r) => r.doc_id === ids.compost)?.text_hash,
+  );
+});
+
+test("a renamed file changes its heading text, so its vector is made again and the others stay", async (t) => {
+  const { dir, home, store, ids } = notes(t);
+  const host = embedHost(dir);
+  await embedAll(store, host);
+  const before = vectorRows(home);
+  renameSync(join(dir, "notes", "lantern.md"), join(dir, "notes", "torch.md"));
+  const moved = ingestScoped(store, dir, "torch", NOTES.lantern ?? "");
+  assert.equal(moved.docId, ids.lantern);
+  store.syncIndex();
+  const plan = store.planVectors(OPEN);
+  assert.deepEqual(
+    plan.work.map((item) => [item.docId, item.key.source]),
+    [[ids.lantern, "notes/torch.md"]],
+  );
+  assert.match(plan.work[0]?.texts[0] ?? "", /^Lantern \/ torch \/ Lantern\n/);
+  assert.equal(vectorRows(home).length, 3);
+  for (const row of vectorRows(home))
+    assert.deepEqual(
+      row,
+      before.find((old) => old.doc_id === row.doc_id),
+    );
+});
+
+test("a changed model drops every vector and a changed revision does too, each once", async (t) => {
+  const { dir, home, store } = notes(t);
+  const host = embedHost(dir);
+  await embedAll(store, host);
+  assert.equal(vectorRows(home).length, 4);
+
+  const other = store.planVectors({ model: "another/model", maxTier: "open" });
+  assert.equal(other.work.length, 4);
+  assert.deepEqual(vectorRows(home), []);
+  assert.deepEqual(vectorMeta(home), { model: "another/model", embed_rev: EMBED_REV, chunker_rev: CHUNKER_REV });
+  // Back to the first model: nothing of it is left either.
+  assert.equal(store.planVectors(OPEN).work.length, 4);
+
+  await embedAll(store, host);
+  for (const [key, value] of [
+    ["embed_rev", "e0"],
+    ["chunker_rev", "c1"],
+  ] as const) {
+    assert.equal(vectorRows(home).length, 4);
+    const db = new DatabaseSync(vectorsPath(home));
+    db.prepare("UPDATE meta SET value = ? WHERE key = ?").run(value, key);
+    db.close();
+    const status = store.vectorStatus();
+    assert.ok(status.present && !status.current, `${key} ${value} is not current`);
+    assert.equal(store.planVectors(OPEN).work.length, 4, `${key} ${value} drops all vectors`);
+    assert.deepEqual(vectorRows(home), []);
+    assert.equal(vectorMeta(home)[key], key === "embed_rev" ? EMBED_REV : CHUNKER_REV);
+    await embedAll(store, host);
+  }
+});
+
+test("a lexical rebuild keeps the vectors, and a document that goes away takes its vector with it", async (t) => {
+  const { dir, home, store, ids } = notes(t);
+  const host = embedHost(dir);
+  await embedAll(store, host);
+  const before = vectorRows(home);
+  store.syncIndex({ rebuild: true });
+  assert.deepEqual(vectorRows(home), before, "the rebuild does not touch the file");
+  assert.deepEqual(store.planVectors(OPEN), { work: [], pending: { documents: 0, chunks: 0 } });
+  assert.deepEqual(vectorRows(home), before, "a plan after it keeps every row");
+
+  store.setDocumentDeleted({
+    scope: "user",
+    docId: ids.cooking ?? "",
+    maxTier: "open",
+    deleted: true,
+    actor: "human",
+    entry: "test",
+  });
+  store.syncIndex();
+  assert.deepEqual(store.planVectors(OPEN).pending, { documents: 0, chunks: 0 });
+  assert.deepEqual(
+    vectorRows(home).map((row) => row.doc_id),
+    [ids.bicycle, ids.compost, ids.lantern].sort(),
+  );
+});
+
+test("personal documents are embedded only when the tier allows, and are dropped when it stops allowing them", async (t) => {
+  const { dir, home, store } = notes(t);
+  ingestScoped(store, dir, "diary", "# Diary\n\nMy bicycle was stolen today.\n", { tier: "personal" });
+  store.syncIndex();
+  assert.equal(store.planVectors(OPEN).work.length, 4, "the personal note is not offered");
+  const personal = store.planVectors({ model: MODEL, maxTier: "personal" });
+  assert.equal(personal.work.length, 5);
+  await embedAll(store, embedHost(dir, { env: { AGENT_WHISKER_EMBED_LOCAL: "on" } }));
+  assert.equal(vectorRows(home).length, 5);
+  // The stage goes back to open: the personal vector goes, nothing else is made again.
+  assert.deepEqual(store.planVectors(OPEN), { work: [], pending: { documents: 0, chunks: 0 } });
+  assert.equal(vectorRows(home).length, 4);
+});
+
+test("a document the endpoint cannot embed is kept as failed and not tried again until it changes", async (t) => {
+  const { dir, home, store, ids } = notes(t);
+  const plan = store.planVectors(OPEN);
+  const documents = plan.work.map((doc) =>
+    doc.docId === ids.cooking
+      ? { scope: doc.scope, docId: doc.docId, key: doc.key, failed: "the endpoint answered HTTP 400" }
+      : {
+          scope: doc.scope,
+          docId: doc.docId,
+          key: doc.key,
+          vectors: doc.texts.map((x) => Float32Array.from(fakeVector(x))),
+        },
+  );
+  assert.deepEqual(store.applyVectors({ model: MODEL, documents }), { written: 3, chunks: 3, failed: 1, stale: 0 });
+  const failed = vectorRows(home).find((row) => row.doc_id === ids.cooking);
+  assert.deepEqual([failed?.status, failed?.note, failed?.bytes], ["failed", "the endpoint answered HTTP 400", null]);
+  assert.deepEqual(store.planVectors(OPEN), { work: [], pending: { documents: 0, chunks: 0 } });
+  assert.deepEqual(store.vectorStatus(), {
+    present: true,
+    model: MODEL,
+    dims: 32,
+    current: true,
+    documents: 3,
+    chunks: 3,
+    failed: 1,
+  });
+  ingestScoped(store, dir, "cooking", "# Cooking\n\nSimmer the onions slowly in butter, then add the stock.\n");
+  store.syncIndex();
+  assert.deepEqual(
+    store.planVectors(OPEN).work.map((doc) => doc.docId),
+    [ids.cooking],
+  );
+  assert.equal(
+    vectorRows(home).find((row) => row.doc_id === ids.cooking),
+    undefined,
+  );
+});
+
+test("apply skips what the index no longer holds as embedded, what another model made, and vectors of another length", async (t) => {
+  const { dir, home, store, ids } = notes(t);
+  const plan = store.planVectors(OPEN);
+  const documents = plan.work.map((doc) => ({
+    scope: doc.scope,
+    docId: doc.docId,
+    key: doc.key,
+    vectors: doc.texts.map((x) => Float32Array.from(fakeVector(x))),
+  }));
+  // The index moves on after the plan: one document changed.
+  ingestScoped(store, dir, "lantern", "# Lantern\n\nA brand new lantern note.\n");
+  store.syncIndex();
+  assert.deepEqual(store.applyVectors({ model: MODEL, documents }), { written: 3, chunks: 3, failed: 0, stale: 1 });
+  assert.equal(
+    vectorRows(home).find((row) => row.doc_id === ids.lantern),
+    undefined,
+  );
+
+  // The model changed under the apply: nothing is written.
+  assert.deepEqual(store.applyVectors({ model: "other", documents }), { written: 0, chunks: 0, failed: 0, stale: 4 });
+  assert.equal(vectorRows(home).length, 3);
+
+  // Vectors longer than the stored ones are a failure of that document, with the reason.
+  const lantern = store.planVectors(OPEN).work.find((doc) => doc.docId === ids.lantern);
+  assert.ok(lantern);
+  const wide = [Float32Array.from({ length: 48 }, (_, j) => j + 1)];
+  assert.deepEqual(
+    store.applyVectors({
+      model: MODEL,
+      documents: [{ scope: "user", docId: lantern.docId, key: lantern.key, vectors: wide }],
+    }),
+    { written: 0, chunks: 0, failed: 1, stale: 0 },
+  );
+  assert.match(
+    String(vectorRows(home).find((row) => row.doc_id === ids.lantern)?.note),
+    /vectors of 48 numbers, where the stored ones have 32/,
+  );
+
+  // A caller that sends the wrong number of vectors is refused outright.
+  throwsStoreError(
+    () =>
+      store.applyVectors({
+        model: MODEL,
+        documents: [{ scope: "user", docId: lantern.docId, key: lantern.key, vectors: [] }],
+      }),
+    "InvalidArgument",
+  );
+});
+
+test("a document whose blobs cannot be read or chunked is recorded as failed instead of stopping the plan", (t) => {
+  const { home, store, ids } = notes(t);
+  const hash = store.planVectors(OPEN).work.find((doc) => doc.docId === ids.compost)?.key.textHash ?? "";
+  rmSync(blobPath(join(home, "truth", "blobs"), hash));
+  const plan = store.planVectors(OPEN);
+  assert.equal(plan.work.length, 3);
+  assert.deepEqual(plan.pending, { documents: 3, chunks: 3 });
+  const row = vectorRows(home).find((r) => r.doc_id === ids.compost);
+  assert.deepEqual([row?.status, row?.note], ["failed", "MissingBlob"]);
+  assert.equal(store.planVectors(OPEN).work.length, 3, "and it is not tried again");
+});
+
+test("an unusable index gives no work and deletes nothing", async (t) => {
+  const { dir, home, store } = notes(t);
+  await embedAll(store, embedHost(dir));
+  const before = vectorRows(home);
+  const db = new DatabaseSync(join(home, "derived", "index.db"));
+  db.exec("DELETE FROM index_meta WHERE key = 'view_rev'");
+  db.close();
+  assert.deepEqual(store.planVectors(OPEN), { work: [], pending: { documents: 0, chunks: 0 } });
+  assert.deepEqual(vectorRows(home), before);
+});
+
+test("vectors.db is gated as the index is: a newer file is StoreTooNew, a damaged one is Corrupt naming the repair", async (t) => {
+  const { dir, home, store } = notes(t);
+  await embedAll(store, embedHost(dir));
+  store.close();
+  const { openStore } = await import("../../packages/core/src/store.ts");
+  const newer = new DatabaseSync(vectorsPath(home));
+  newer.exec("PRAGMA user_version = 99");
+  newer.close();
+  const reopened = openStore({ home, yieldCheck: false });
+  t.after(() => reopened.close());
+  throwsStoreError(() => reopened.vectorStatus(), "StoreTooNew");
+  throwsStoreError(() => reopened.planVectors(OPEN), "StoreTooNew");
+  reopened.close();
+
+  writeFileSync(vectorsPath(home), "this is not a database file at all, but it is long enough to be one".repeat(100));
+  const damaged = openStore({ home, yieldCheck: false });
+  t.after(() => damaged.close());
+  const error = throwsStoreError(() => damaged.vectorStatus(), "Corrupt");
+  assert.match(error.message, /agent-whisker index repair/);
+  assert.equal(readFileSync(vectorsPath(home), "utf8").startsWith("this is not"), true, "nothing was rewritten");
+  chmodSync(vectorsPath(home), 0o600);
+});
