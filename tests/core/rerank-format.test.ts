@@ -124,7 +124,7 @@ test("gateway batches only the first 20 passages and compares the best eight plu
       }),
     ),
   });
-  const result = await passages(store, host, { question, limit: 50 });
+  const result = await passages(store, host, { question, limit: 20 });
   assert.deepEqual(result.rerank, {
     applied: true,
     candidates: 20,
@@ -132,6 +132,7 @@ test("gateway batches only the first 20 passages and compares the best eight plu
     overLimit: 0,
     ms: 0,
     inputTokens: 58,
+    unsent: 30,
   });
   assert.equal(host.fetches.length, 2);
   const first = Object.fromEntries(
@@ -183,10 +184,9 @@ test("gateway batches only the first 20 passages and compares the best eight plu
   assert.deepEqual(Object.keys(requests[1]?.state.passages ?? {}), finalists);
   const ranked = [...result.hits, ...(result.more ?? [])];
   assert.equal(ranked[0]?.docId, before[6]?.docId);
-  assert.deepEqual(
-    ranked.slice(20).map(({ docId, relevance }) => [docId, relevance]),
-    before.slice(20).map(({ docId }) => [docId, null]),
-  );
+  // The thirty candidates the judge did not read are counted in unsent and are not in the result.
+  assert.equal(ranked.length, 20);
+  assert.ok(ranked.every(({ relevance }) => relevance !== null));
 });
 
 test("gateway skips choice in document mode and when fewer than two scores pass", async (t) => {
@@ -524,6 +524,7 @@ test("one request carries the question once and the first 20 open candidates as 
     overLimit: 12 + personalInFirst8,
     ms: 0,
     inputTokens: FAKE_POOL_TOKENS,
+    unsent: 4,
   });
 
   const plain = rankHost(dir, {});
@@ -569,7 +570,7 @@ test("without a threshold the server's scores order every sent candidate, negati
 
 // Open candidates after the first 20 are not sent: they follow the reranked ones in lexical order, with no relevance
 // score, and no count includes them, so candidates − underThreshold − overLimit scored candidates are in the answer.
-test("candidates beyond the pool of 20 keep their lexical order after the reranked ones and are not counted", async (t) => {
+test("a limit past 20 has the judge read that many, and a smaller one reports what it did not read", async (t) => {
   const { dir, store } = setupSearch(t);
   ingestLamps(store, dir, 25);
   const before = baseline(store).map((hit) => markerIn(hit.text));
@@ -580,19 +581,20 @@ test("candidates beyond the pool of 20 keep their lexical order after the rerank
 
   const host = rankHost(dir, scores);
   const all = await passages(store, host, { limit: 25 });
-  assert.deepEqual(rankRequests(host)[0]?.documents.map(markerIn), before.slice(0, 20));
-  assert.deepEqual(markersOf(all), [...before.slice(0, 20).reverse(), ...before.slice(20)]);
+  // The first twenty go as they always did, the other five as a batch of their own.
   assert.deepEqual(
-    (all.more ?? []).slice(-5).map((item) => item.relevance),
-    [null, null, null, null, null],
+    rankRequests(host).map((request) => request.documents.map(markerIn)),
+    [before.slice(0, 20), before.slice(20)],
   );
+  assert.deepEqual(markersOf(all), [...before].reverse());
+  assert.ok((all.more ?? []).every((item) => item.relevance !== null));
   assert.deepEqual(all.rerank, {
     applied: true,
-    candidates: 20,
+    candidates: 25,
     underThreshold: 0,
     overLimit: 0,
     ms: 0,
-    inputTokens: FAKE_POOL_TOKENS,
+    inputTokens: 2 * FAKE_POOL_TOKENS,
   });
 
   const few = await passages(store, rankHost(dir, scores));
@@ -604,7 +606,96 @@ test("candidates beyond the pool of 20 keep their lexical order after the rerank
     overLimit: 12,
     ms: 0,
     inputTokens: FAKE_POOL_TOKENS,
+    unsent: 5,
   });
+});
+
+// A deeper pool can only add to what the pool of 20 gives: when a later batch fails, the first batch's judgment
+// stands and the candidates of the failed batch are unread, as they were before the pool followed the limit.
+test("a batch past the first that fails leaves the first batch's judgment and its own candidates unread", async (t) => {
+  const { dir, store } = setupSearch(t);
+  ingestLamps(store, dir, 45);
+  const before = baseline(store).map((hit) => markerIn(hit.text));
+  const scores: Record<string, number> = {};
+  before.forEach((name, i) => {
+    scores[name] = i / 100;
+  });
+  const remote = fakeHost({
+    homeDir: dir,
+    env: TEST_RANK_ENV,
+    fetch: rankFetch((request) =>
+      request.documents.some((doc) => markerIn(doc) === before[20])
+        ? { status: 503 }
+        : request.documents.map((doc) => scores[markerIn(doc)] ?? 0),
+    ),
+  });
+  const result = await passages(store, remote, { limit: 45 });
+  // Three batches went out: 20, 20 and 5. The second failed.
+  assert.deepEqual(
+    rankRequests(remote)
+      .map((request) => request.documents.length)
+      .sort((a, b) => b - a),
+    [20, 20, 5],
+  );
+  assert.deepEqual(result.rerank, {
+    applied: true,
+    candidates: 25,
+    underThreshold: 0,
+    overLimit: 0,
+    ms: 0,
+    inputTokens: 2 * FAKE_POOL_TOKENS,
+    unsent: 20,
+  });
+  const judged = new Set([...before.slice(0, 20), ...before.slice(40)]);
+  const order = markersOf(result);
+  assert.deepEqual(new Set(order), new Set(before), "every candidate is still returned");
+  for (const item of [...result.hits, ...(result.more ?? [])]) {
+    const name = "text" in item ? markerIn(item.text) : markerIn(item.source);
+    assert.equal(item.relevance !== null, judged.has(name), name);
+  }
+
+  // A loopback judge gets one batch at a time and no more once one fails: its first failing leaves the search unranked.
+  const local = fakeHost({
+    homeDir: dir,
+    env: { ...TEST_RANK_ENV, AGENT_WHISKER_RERANK_URL: "http://127.0.0.1:9/v1/rerank" },
+    fetch: rankFetch(() => ({ status: 503 })),
+  });
+  const unranked = await passages(store, local, { limit: 45 });
+  assert.equal(unranked.rerank.applied, false);
+  assert.equal(local.fetches.length, 1);
+  // Its second failing after the first answered keeps the first twenty judged and sends no third.
+  const half = fakeHost({
+    homeDir: dir,
+    env: { ...TEST_RANK_ENV, AGENT_WHISKER_RERANK_URL: "http://127.0.0.1:9/v1/rerank" },
+    fetch: rankFetch((request, nth) => (nth === 0 ? request.documents.map(() => 0.9) : { status: 503 })),
+  });
+  const kept = await passages(store, half, { limit: 45 });
+  assert.equal(half.fetches.length, 2);
+  assert.equal(kept.rerank.applied && kept.rerank.candidates, 20);
+  assert.equal(kept.rerank.applied && kept.rerank.unsent, 25);
+});
+
+// The note that holds both words once is 56th for each subquery among notes that repeat one of them (the deep search
+// test of search.test.ts). A search that asks for more than the pool of 20 reads the candidates deep and finds it,
+// with or without the judge; a search at the default limit reads fifty deep as before.
+test("a limit past 20 also reads each subquery's candidates deeper", async (t) => {
+  const { dir, store } = setupSearch(t);
+  for (let i = 0; i < 55; i++) {
+    ingestScoped(store, dir, `deepone-${i}`, `deepone deepone deepone unique${i}\n`);
+    ingestScoped(store, dir, `deeptwo-${i}`, `deeptwo deeptwo deeptwo unique${i}\n`);
+  }
+  const both = ingestScoped(store, dir, "both", "deepone deeptwo filler marker77\n").docId;
+  const queries = ["deepone", "deeptwo"];
+  const off = fakeHost({ homeDir: dir, env: {} });
+  const usual = await passages(store, off, { queries });
+  assert.ok(usual.hits.every((hit) => hit.docId !== both));
+  const asked = await passages(store, off, { queries, limit: 21 });
+  assert.equal(asked.hits[0]?.docId, both);
+
+  const judged = await passages(store, rankHost(dir, { marker77: 0.9 }), { queries, limit: 21 });
+  assert.equal(judged.hits[0]?.docId, both);
+  assert.equal(judged.rerank.applied && judged.rerank.candidates, 21);
+  assert.equal(judged.rerank.applied && judged.rerank.unsent, 29);
 });
 
 // A set threshold works as 0.5 does today, in either format; unset or blank, the gateway keeps 0.5 and the rerank

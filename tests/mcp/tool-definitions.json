@@ -61,7 +61,7 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 50,
-          "description": "Max hits; default 8 passages or 20 documents."
+          "description": "Max hits; default 8 passages or 20 documents. Above 20, the judge reads that many."
         }
       },
       "required": [

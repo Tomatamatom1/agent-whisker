@@ -409,10 +409,11 @@ test("probeRerank probes both stages and names stage 2 when it fails", async (t)
 });
 
 // ---------------------------------------------------------------------------
-// E119: list50 -> stage-1 top 20 at threshold 0.21 -> stage-2 choice over at most 8; local tier gate
+// E119, E153: stage 1 scores the pool (the limit's fifty here) at threshold 0.21 -> stage-2 choice over at most 8;
+// local tier gate
 // ---------------------------------------------------------------------------
 
-test("list50 candidates: stage 1 scores the top 20 at threshold 0.21, stage 2 compares at most eight finalists", async (t) => {
+test("a limit of 50: stage 1 scores all fifty at threshold 0.21, stage 2 compares at most eight finalists", async (t) => {
   const { dir, store } = setupSearch(t);
   ingestLamps(store, dir, 50);
   const lexical = store.search({ scopes: ["user"], maxTier: "personal", queries: ["lantern"], limit: 50 }).hits;
@@ -437,24 +438,21 @@ test("list50 candidates: stage 1 scores the top 20 at threshold 0.21, stage 2 co
   const host = cascadeHost(dir, cascadeEnv(CLEF_URL, CLEF_MODEL, { [RERANK_ENV.local]: "1" }), fake.fetch);
   const result = await search(store, host, { limit: 50 });
 
-  assert.equal(fake.stage1.length, 20);
+  assert.equal(fake.stage1.length, 50);
   assert.deepEqual(
     fake.stage1.map((request) => markerIn(request.state.passage)).sort(),
-    [...sentMarkers].sort(),
-    "the first 20 of list50, nothing beyond",
+    lexical.map((hit) => markerIn(hit.text)).sort(),
+    "every one of the fifty the limit asks for",
   );
   assert.equal(fake.stage2.length, 1);
   assert.equal(Object.keys(fake.stage2[0]?.state.passages ?? {}).length, 8);
   const order = markersOf(result);
   assert.equal(order[0], best8[5], "the stage-2 choice leads");
   assert.ok(result.rerank.applied);
-  assert.equal(result.rerank.underThreshold, 8);
-  assert.equal(result.rerank.candidates, 20);
-  assert.equal(order.length, 12 + 30, "passing candidates, then the thirty never sent");
-  assert.deepEqual(
-    order.slice(12),
-    lexical.slice(20).map((hit) => markerIn(hit.text)),
-  );
+  assert.equal(result.rerank.underThreshold, 38);
+  assert.equal(result.rerank.candidates, 50);
+  assert.equal(result.rerank.unsent, undefined);
+  assert.equal(order.length, 12, "the passing candidates; the other thirty-eight were read and scored under");
 });
 
 /** A store with open, personal and sensitive lamp notes, three of each. */

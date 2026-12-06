@@ -18,7 +18,7 @@ core 负责本地存储：存储的身份标识、日志、blob、reducer、作�
 
 ## 评判网关
 
-网关地址（忽略结尾斜杠后，路径的最后一段不是 `rerank`，路径也不以 `/chat/completions` 结尾）只收到前 20 个 `open` 层级候选。检索发一个批量 `POST` 请求，带 `content-type: application/json`，设置密钥时还带 `authorization: Bearer <key>`。问题取显式给定的问题；未给时取第一个非空查询，但若它只是不带句子标点的纯 ASCII 关键词，而后面有自然语言的查询（含 CJK 字符或 `?` 等句子标点），就改用后者：`["lantern wick", "灯芯怎么修剪"]` 按 `灯芯怎么修剪` 评判。`state.passages` 的每一项对应一个 `noul` 问题；两个候选的请求如下：
+网关地址（忽略结尾斜杠后，路径的最后一段不是 `rerank`，路径也不以 `/chat/completions` 结尾）只收到前 20 个 `open` 层级候选；检索的 limit 大于 20 时按 limit 取（最多 50 个）。第 20 个之后的候选另外分批发送，每批最多 20 个，判官太慢时只会丢掉这些批次；回环地址逐批发送，其他地址同时发送。limit 大于 20 的检索在融合前还会把每个查询的候选读到四倍深。检索发一个批量 `POST` 请求，带 `content-type: application/json`，设置密钥时还带 `authorization: Bearer <key>`。问题取显式给定的问题；未给时取第一个非空查询，但若它只是不带句子标点的纯 ASCII 关键词，而后面有自然语言的查询（含 CJK 字符或 `?` 等句子标点），就改用后者：`["lantern wick", "灯芯怎么修剪"]` 按 `灯芯怎么修剪` 评判。`state.passages` 的每一项对应一个 `noul` 问题；两个候选的请求如下：
 
 ```json
 {"model":"<model>","state":{"query":"<question>","passages":{"p0":{"document":"<title>","section":"<section>","passage":"<text>"},"p1":{"document":"<title>","section":"<section>","passage":"<text>"}}},"questions":{"p0":{"type":"noul","instructions":"Passage p0 in state.passages contains the information needed to answer state.query"},"p1":{"type":"noul","instructions":"Passage p1 in state.passages contains the information needed to answer state.query"}}}

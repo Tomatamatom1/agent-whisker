@@ -525,6 +525,37 @@ test("MCP marks documents whose file here changed or disappeared, in search and 
 
 // An empty or unsure answer says what was searched, that a miss there proves nothing, and how to widen inside
 // agent-whisker; ways that cannot find more in that mode are left out. A confident answer has no note.
+test("an unsure library search names the limit that has the judge read the candidates it did not", async (t) => {
+  const lib = library(t);
+  withStore(lib.home, (store) => {
+    for (let i = 0; i < 25; i++) {
+      const path = fileAt(`${lib.homeDir}/notes/lamp-${i}.md`, `# Lamp ${i}\n\nA lantern note, number ${i}.\n`);
+      store.ingestFile({ path, scope: "user", tier: "open", actor: "human", entry: "test" }, { homeDir: lib.homeDir });
+    }
+  });
+  const unsure = startServer(t, lib.host(lib.elsewhere, { env: TEST_RERANK_ENV, fetch: judgeFetch(() => 0.1) }));
+  await unsure.initialize();
+  const lamp = { question: "Which lamp is described?", queries: ["lantern"] };
+  const low = (await unsure.call("library_search", lamp)).value as {
+    confident?: boolean;
+    note?: string;
+    rerank: { candidates?: number; unsent?: number };
+  };
+  assert.equal(low.confident, false);
+  assert.equal(low.rerank.candidates, 20);
+  const unsent = low.rerank.unsent ?? 0;
+  assert.ok(unsent > 0, "premise: more candidates than the pool of 20");
+  assert.ok(
+    low.note?.includes(`widen with limit up to 50 (the judge has not read ${unsent} more candidates), other words`),
+    String(low.note),
+  );
+  // Asked for all of them, the judge reads them, and nothing is left to name.
+  const all = (await unsure.call("library_search", { ...lamp, limit: 50 })).value as typeof low;
+  assert.equal(all.rerank.candidates, 20 + unsent);
+  assert.equal(all.rerank.unsent, undefined);
+  assert.ok(!all.note?.includes("limit up to 50"), String(all.note));
+});
+
 test("MCP notes on an empty or unsure library search state the coverage and how to widen it", async (t) => {
   const lib = library(t);
   addLamps(lib, 3);

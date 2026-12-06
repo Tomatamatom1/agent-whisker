@@ -591,6 +591,29 @@ test("search refuses malformed input and unknown fields", (t) => {
 // Fifty matching notes outrank one matching paper; unique final words prevent byte-identical deduplication.
 // Independently verify all unfiltered top 50 are notes. Filtering for paper must return it as rank 1 with RRF 1/61.
 // Filtering after the candidate cap would permanently hide that rank-51 paper.
+// Fifty-five notes repeat one word and fifty-five the other, so each fills the first fifty places of its subquery; the
+// note that holds both words once is 56th for each. Read fifty deep it is no candidate; read deep it is found by
+// both subqueries and leads the fused list (2/116 against 1/61).
+test("a deep search finds a passage that ranks past fifty for each of two subqueries", (t) => {
+  const { dir, store } = setupSearch(t);
+  for (let i = 0; i < 55; i++) {
+    ingestScoped(store, dir, `deepone-${i}`, `deepone deepone deepone unique${i}\n`);
+    ingestScoped(store, dir, `deeptwo-${i}`, `deeptwo deeptwo deeptwo unique${i}\n`);
+  }
+  const both = ingestScoped(store, dir, "both", "deepone deeptwo filler filler filler filler filler filler\n").docId;
+  store.syncIndex();
+  const queries = ["deepone", "deeptwo"];
+  const shallow = store.search(userQuery(queries, { limit: 50 }));
+  assert.equal(shallow.hits.length, 50);
+  assert.ok(
+    shallow.hits.every((hit) => hit.docId !== both),
+    "premise: past fifty for each subquery, so no candidate",
+  );
+  const deep = store.search(userQuery(queries, { limit: 50, deep: true }));
+  assert.equal(deep.hits[0]?.docId, both);
+  throwsStoreError(() => store.search(userQuery(queries, { deep: "yes" as unknown as boolean })), "InvalidArgument");
+});
+
 test("a kind filter finds a document ranked below fifty others of another kind", (t) => {
   const { dir, home, store } = setupSearch(t);
   const notes = new Set<string>();

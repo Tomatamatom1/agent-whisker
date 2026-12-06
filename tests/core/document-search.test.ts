@@ -367,7 +367,7 @@ test("document lists merge identical versions but not documents sharing only a p
   }
 });
 
-test("document reranking scores twenty of fifty documents in one batch without threshold drops", async (t) => {
+test("document reranking scores the fifty documents a limit of 50 asks for, in batches, without threshold drops", async (t) => {
   const { dir, store } = setupSearch(t);
   for (let i = 0; i < 60; i++) ingestScoped(store, dir, `doc${i}`, `lantern marker${i}\n`);
   const query = {
@@ -391,8 +391,13 @@ test("document reranking scores twenty of fifty documents in one batch without t
   assert.equal(ranked.documents.length, 50);
   assert.equal(ranked.documents[0]?.title, last);
   assert.equal(ranked.confident, false);
-  assert.equal(host.fetches.length, 1);
-  assert.deepEqual(ranked.documents.slice(20), baseline.documents.slice(20));
+  // Twenty, twenty and ten: every document is scored, and those scored alike keep their order.
+  assert.equal(host.fetches.length, 3);
+  assert.ok(ranked.documents.every((document) => document.relevance !== null));
+  assert.deepEqual(
+    ranked.documents.slice(1).map((document) => document.title),
+    baseline.documents.map((document) => document.title).filter((title) => title !== last),
+  );
   assert.deepEqual(ranked.rerank.applied && [ranked.rerank.overLimit, "underThreshold" in ranked.rerank], [0, false]);
   const few = await finishLibrarySearch(startLibrarySearch(store, { ...query, limit: 10 }, host.env), host);
   assert.ok("documents" in few);
@@ -411,7 +416,7 @@ test("document reranking scores twenty of fifty documents in one batch without t
     ...baseline,
     rerank: { applied: false, reason: "the gateway is unreachable (ECONNREFUSED)" },
   });
-  assert.equal(failed.fetches.length, 1);
+  assert.equal(failed.fetches.length, 3);
 });
 
 test("document lists default to twenty, handle empty queries, reject invalid groups and leave ordinary search unchanged", async (t) => {

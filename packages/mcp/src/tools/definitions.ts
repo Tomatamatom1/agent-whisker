@@ -118,7 +118,7 @@ export const TOOL_DEFINITIONS = deepFreeze([
           type: "integer",
           minimum: 1,
           maximum: SEARCH_MAX_LIMIT,
-          description: "Max hits; default 8 passages or 20 documents.",
+          description: "Max hits; default 8 passages or 20 documents. Above 20, the judge reads that many.",
         },
       },
       required: ["question", "queries"],

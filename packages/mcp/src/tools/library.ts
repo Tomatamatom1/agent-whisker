@@ -567,7 +567,8 @@ type Coverage = {
  * the ways to widen that can find more in this mode (rerank: false only where the judge ran and dropped candidates,
  * group: "document" only from passage mode, session_search only when the line did not check the sessions). An empty
  * answer with passages that matched and could not be read (core's dropped) counts them instead of saying no passage
- * holds the words, and, in passage mode when they took all limit places, names a larger limit first. It enters a
+ * holds the words, and, in passage mode when they took all limit places, names a larger limit first; when the judge
+ * left candidates unread (core's unsent), it names the limit that has the judge read them. It enters a
  * model's context whenever it appears, so it stays one sentence. Pure.
  */
 function emptyNote(found: LibrarySearchResult, empty: boolean, limit: number, coverage: Coverage): string | null {
@@ -597,6 +598,12 @@ function emptyNote(found: LibrarySearchResult, empty: boolean, limit: number, co
   const ways = [
     // Unreadable passages keep their places; only a larger limit gives the next ones a place.
     ...(unread && passages && found.dropped >= limit ? ["a larger limit"] : []),
+    // The judge read the pool only: a limit past it has the judge read the candidates it did not (core's unsent).
+    ...(found.rerank.applied && (found.rerank.unsent ?? 0) > 0
+      ? [
+          `limit up to 50 (the judge has not read ${counted(found.rerank.unsent ?? 0, "more candidate", "more candidates")})`,
+        ]
+      : []),
     "other words and languages (whole words match, without stemming)",
     ...(passages && found.rerank.applied ? ["rerank: false"] : []),
     ...(passages ? ['group: "document"'] : []),

@@ -65,11 +65,19 @@ const RERANK_PARALLEL = 4;
 const RERANK_THRESHOLD = 0.5;
 
 /**
- * Eligible candidates every format scores: the first this many in lexical order. Later ones are not sent and keep their
- * lexical slots after the reranked ones. Chosen from a local trial: one listwise pass over 20 passages took about a
- * second, over 50 about four.
+ * The least eligible candidates every format scores: the first this many in lexical order, or as many as the caller's
+ * limit when that is larger (poolSize), so a caller that asks for more results has the judge read as far. Later ones
+ * are not sent and keep their lexical slots after the reranked ones. Chosen from a local trial: one listwise pass over
+ * 20 passages took about a second, over 50 about four. On the owner's library the passage that answers lay past the
+ * first 20 lexical candidates in 11 of 93 questions, and a cap per document hid more answers than it showed, because
+ * the document that fills a pool is usually the one that holds the answer.
  */
 const RERANK_POOL = 20;
+
+/** How many eligible candidates a search with this limit sends: RERANK_POOL, or the limit when that is larger. */
+function poolSize(limit: number): number {
+  return Math.max(RERANK_POOL, limit);
+}
 
 /** Deadline of the one rerank-server request, from sending to the parsed answer. A timeout falls back. */
 const RERANK_POOL_TIMEOUT_MS = 10_000;
@@ -478,13 +486,14 @@ export type HitLocation = {
 };
 
 /**
- * Reranking outcome. On success, report candidates sent (at most RERANK_POOL), any failed passage scores, the
+ * Reranking outcome. On success, report candidates sent (poolSize of the limit at most), any failed passage scores, the
  * scored candidates the result does not return by why (underThreshold: rated under the threshold, passage mode only,
  * where the threshold drops candidates, and 0 when there is none; overLimit: the rest, which the limit left out; 0
  * included), elapsed milliseconds from the first request, and input tokens for successful calls. Unscored candidates
  * left out (not eligible, not sent, or failed) are not counted, so candidates - failed - underThreshold - overLimit
  * scored candidates are in the result. cachedTokens, present only when above 0, is how many of a chat endpoint's input
- * tokens its prompt cache served. On fallback, reason explains why scoring was skipped or could not finish.
+ * tokens its prompt cache served. unsent, present only when above 0, is how many eligible candidates lay past the pool
+ * and were not read: a larger limit sends them. On fallback, reason explains why scoring was skipped or could not finish.
  */
 type RerankReport =
   | {
@@ -496,6 +505,7 @@ type RerankReport =
       ms: number;
       inputTokens: number;
       cachedTokens?: number;
+      unsent?: number;
     }
   | { applied: false; reason: string };
 
@@ -595,7 +605,9 @@ export function startLibrarySearch(
   }
   const limit = checkSearchLimit(rest.limit === undefined && rest.group === "document" ? 20 : rest.limit);
   const wanted = rerank !== false && switchedOn(env);
-  const found = store.search(wanted ? { ...rest, limit: SEARCH_CANDIDATES } : rest);
+  // A caller that asks for more than the default pool gets the candidates read deeper as well as the judge.
+  const searched = limit > RERANK_POOL ? { ...rest, deep: true } : rest;
+  const found = store.search(wanted ? { ...searched, limit: SEARCH_CANDIDATES } : searched);
   // store.search has already checked that queries contains at least one string.
   return {
     found,
@@ -618,7 +630,8 @@ export function startLibrarySearch(
  * Skip requests when disabled, unconfigured, the cascade settings are refused (cascadeOf), the threshold is not a
  * number, or there are no eligible candidates (open-tier, and personal-tier too when AGENT_WHISKER_RERANK_LOCAL is on);
  * only then is the key read (keyOf, and choiceKeyOf for a second stage), and a key that cannot be read falls back too
- * (a second stage's is skipped instead). Every format receives the first RERANK_POOL eligible candidates. A gateway
+ * (a second stage's is skipped instead). Every format receives the first poolSize(limit) eligible candidates, in batches
+ * of RERANK_POOL that are each judged as described here; a batch past the first that fails is left out. A gateway
  * scores them in one noul batch (or one request each with #parallel) and, in passage mode, compares up to
  * RERANK_FINALISTS passing passages in one optional choice question, on the second stage when one is configured. A
  * failed final leaves the first stage's scores intact. A rerank server receives one request and falls back on any
@@ -675,16 +688,22 @@ export async function finishLibrarySearch(
   const finalGateway = cascade.choice === null || choiceKey === null ? null : { ...cascade.choice, key: choiceKey };
   const deadlines = deadlinesOf(host.rerankTimeouts, cascade.choice !== null, gateway);
 
-  const sent = eligible.slice(0, RERANK_POOL);
-  const passages = sent.map((position) => passageOf(found.hits[position]));
-  const started = host.now();
-  const judged =
-    gateway.format === "chat"
-      ? await judgeChat(
+  // The first RERANK_POOL candidates are judged as they always were. The rest of a deeper pool goes in further batches
+  // of that size, each a judgment of its own within its own deadlines, so a judge too slow for them loses those
+  // batches and nothing else. A loopback judge gets the batches one after another and stops at the first that fails:
+  // a local server runs one request at a time, and a second beside it would slow the first. A remote one gets them at
+  // once.
+  const pool = eligible.slice(0, poolSize(limit));
+  const batches: number[][] = [];
+  for (let at = 0; at < pool.length; at += RERANK_POOL) batches.push(pool.slice(at, at + RERANK_POOL));
+  const judge = (batch: readonly number[]): Promise<ScoringResult | { reason: string }> => {
+    const passages = batch.map((position) => passageOf(found.hits[position]));
+    return gateway.format === "chat"
+      ? judgeChat(
           host.fetch,
           { ...gateway, key },
           pending.query,
-          sent.map((position, index) => ({
+          batch.map((position, index) => ({
             docId: found.hits[position]?.docId ?? "",
             start: found.hits[position]?.start ?? 0,
             passage: passages[index] ?? passageOf(undefined),
@@ -694,7 +713,7 @@ export async function finishLibrarySearch(
           host.now,
         )
       : gateway.format === "rerank"
-        ? await rankPool(
+        ? rankPool(
             host.fetch,
             { ...gateway, key },
             pending.query,
@@ -704,7 +723,7 @@ export async function finishLibrarySearch(
               ? null
               : { gateway: finalGateway, threshold, callMs: deadlines.callMs },
           )
-        : await judgeAll(
+        : judgeAll(
             host.fetch,
             { ...gateway, key },
             pending.query,
@@ -713,13 +732,41 @@ export async function finishLibrarySearch(
             deadlines,
             cascade.choice === null ? undefined : finalGateway,
           );
-  if ("reason" in judged) return unranked(judged.reason);
+  };
+  const started = host.now();
+  const outcomes: (ScoringResult | { reason: string })[] = [];
+  if (isLoopback(gateway.url)) {
+    for (const batch of batches) {
+      const outcome = await judge(batch);
+      outcomes.push(outcome);
+      if ("reason" in outcome) break;
+    }
+  } else outcomes.push(...(await Promise.all(batches.map(judge))));
+  const first = outcomes[0];
+  if (first === undefined || "reason" in first) return unranked(first?.reason ?? "no candidates");
   const ms = host.now() - started;
 
-  // Use null for candidates that were not sent or whose scoring failed.
+  // Use null for candidates that were not sent or whose scoring failed. A later batch that failed leaves its
+  // candidates unscored and unsent, as they were before the pool followed the limit.
   const scores: (number | null)[] = found.hits.map(() => null);
-  sent.forEach((position, index) => {
-    scores[position] = judged.scores[index] ?? null;
+  const sent: number[] = [];
+  const judged = { failed: 0, inputTokens: 0, cachedTokens: 0 };
+  let winner: number | undefined;
+  outcomes.forEach((outcome, at) => {
+    const batch = batches[at] ?? [];
+    if ("reason" in outcome) return;
+    batch.forEach((position, index) => {
+      scores[position] = outcome.scores[index] ?? null;
+    });
+    sent.push(...batch);
+    judged.failed += outcome.failed;
+    judged.inputTokens += outcome.inputTokens;
+    judged.cachedTokens += outcome.cachedTokens ?? 0;
+    // Each batch may name its best passage; the best scored of them is the search's.
+    const chosen = outcome.winner === undefined ? undefined : batch[outcome.winner];
+    const better = (a: number, b: number): boolean =>
+      (scores[a] ?? Number.NEGATIVE_INFINITY) > (scores[b] ?? Number.NEGATIVE_INFINITY);
+    if (chosen !== undefined && (winner === undefined || better(chosen, winner))) winner = chosen;
   });
   // Without a threshold every score passes: nothing is dropped and the answer is never unsure.
   const passes = (score: number): boolean => threshold === null || score >= threshold;
@@ -731,7 +778,6 @@ export async function finishLibrarySearch(
     .filter(
       (position) => scores[position] !== null && !(pending.group === "document" && found.hits[position]?.titleMatch),
     );
-  const winner = judged.winner === undefined ? undefined : sent[judged.winner];
   const byScore = [...scored].sort((a, b) => scoreAt(b) - scoreAt(a) || Number(b === winner) - Number(a === winner));
   const order = found.hits.map((_, position) => position);
   scored.forEach((slot, index) => {
@@ -754,7 +800,8 @@ export async function finishLibrarySearch(
       overLimit: left.length - (under ?? 0),
       ms,
       inputTokens: judged.inputTokens,
-      ...((judged.cachedTokens ?? 0) > 0 ? { cachedTokens: judged.cachedTokens } : {}),
+      ...(judged.cachedTokens > 0 ? { cachedTokens: judged.cachedTokens } : {}),
+      ...(eligible.length > sent.length ? { unsent: eligible.length - sent.length } : {}),
     };
   };
   if (pending.group === "document") {

@@ -56,6 +56,14 @@ const SEARCH_DEFAULT_LIMIT = 8;
 export const SEARCH_PER_QUERY = 50;
 
 /**
+ * The same for a deep search (SearchQuery.deep): each subquery is read four times as far before fusing, so a passage
+ * that ranks past 50 for each subquery and well for several can still reach the candidates. On the owner's library
+ * this found the passage that answers among the 50 candidates for 98 of 110 questions instead of 93, at about 30 ms
+ * more a search, and put two fewer among the first eight: hence only on request.
+ */
+const SEARCH_PER_QUERY_DEEP = 200;
+
+/**
  * Passage search examines the leading candidate window for duplicate locations,
  * then backfills if slots remain. Reranking uses the same fixed candidate cap.
  */
@@ -102,6 +110,11 @@ export type SearchQuery = {
   group?: "document";
   /** Passage evaluation only: reserve 0 to 50 slots per query for its exclusive hits. Default 0. */
   evalReservePerQuery?: number;
+  /**
+   * Read each subquery SEARCH_PER_QUERY_DEEP chunks deep instead of SEARCH_PER_QUERY before fusing: for a caller that
+   * asks for more results than the default. Default false.
+   */
+  deep?: boolean;
   /**
    * Catch up the index first, as store.syncIndex does (default true). false skips that: the index is searched as it
    * stands, neither updated nor rebuilt, and stale says whether it was behind the verified state.
@@ -278,6 +291,7 @@ const SEARCH_FIELDS: ReadonlySet<string> = new Set([
   "folder",
   "group",
   "evalReservePerQuery",
+  "deep",
   "syncIndex",
 ]);
 
@@ -292,6 +306,8 @@ type CheckedSearch = {
   folder: string | undefined;
   group: "document" | undefined;
   evalReservePerQuery: number;
+  /** Chunks read from the index per subquery: SEARCH_PER_QUERY, or SEARCH_PER_QUERY_DEEP for a deep search. */
+  perQuery: number;
   syncIndex: boolean;
 };
 
@@ -321,6 +337,7 @@ function checkSearchQuery(query: unknown): CheckedSearch {
     }
     if (group !== undefined) throw invalidArgument("evalReservePerQuery is only available for passage search");
   }
+  if (fields.deep !== undefined && typeof fields.deep !== "boolean") throw invalidArgument("deep must be a boolean");
   // Default only when undefined, so that null is refused rather than read as false.
   const syncIndex = fields.syncIndex === undefined ? true : fields.syncIndex;
   if (typeof syncIndex !== "boolean") throw invalidArgument("syncIndex must be a boolean");
@@ -333,6 +350,7 @@ function checkSearchQuery(query: unknown): CheckedSearch {
     folder: checkFolder(fields.folder),
     group,
     evalReservePerQuery: reserve ?? 0,
+    perQuery: fields.deep === true ? SEARCH_PER_QUERY_DEEP : SEARCH_PER_QUERY,
     syncIndex,
     titles: queries.map(normalizeTitle),
   };
@@ -424,7 +442,7 @@ function candidateSql(q: CheckedSearch, windows: boolean): { sql: string; filter
    AND d.tier IN (${placeholders(tiers.length)})${kindFilter}${folder === null ? "" : `\n      AND ${folder.sql}`}
  ORDER BY score, c.chunk_id
  LIMIT ?`;
-  return { sql, filters: [...q.scopes, ...tiers, ...(q.docKinds ?? []), ...(folder?.params ?? []), SEARCH_PER_QUERY] };
+  return { sql, filters: [...q.scopes, ...tiers, ...(q.docKinds ?? []), ...(folder?.params ?? []), q.perQuery] };
 }
 
 function candidateOf(row: Record<string, unknown>): Candidate {

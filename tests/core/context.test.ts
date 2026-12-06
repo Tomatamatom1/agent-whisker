@@ -186,7 +186,8 @@ test("duplicates in the first 50 fused candidates leave room for later passages 
   });
   const result = await finishLibrarySearch(startLibrarySearch(store, { ...query, scopes: ["user"] }, host.env), host);
   assert.equal(result.rerank.applied, true);
-  assert.equal(calls, 20);
+  // The limit of 37 has the judge score all thirty-seven, the first twenty and then the rest.
+  assert.equal(calls, 37);
 });
 
 // Repeated text within one document is omitted rather than included in also, which lists other documents.

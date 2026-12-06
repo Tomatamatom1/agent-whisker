@@ -941,7 +941,7 @@ test("a limit outside its bounds is moved to the bound and named", async (t) => 
     type: "integer",
     minimum: 1,
     maximum: 50,
-    description: "Max hits; default 8 passages or 20 documents.",
+    description: "Max hits; default 8 passages or 20 documents. Above 20, the judge reads that many.",
   });
   assert.equal((bounds("library_catalog") as { minimum: number }).minimum, 1);
   assert.equal((bounds("session_search") as { minimum: number }).minimum, 1);
