@@ -242,8 +242,8 @@ test("a text refused even at an eighth of its length gives up its document, reco
   assert.deepEqual([result.state, result.embedded.documents, result.failed], ["done", 1, 1]);
   const rows = vectorRows(home);
   assert.deepEqual(
-    rows.map((row) => [row.doc_id, row.status]),
-    ids.map((id, i) => [id, i === 0 ? "embedded" : "failed"]).sort(([a], [b]) => String(a).localeCompare(String(b))),
+    Object.fromEntries(rows.map((row) => [row.doc_id, row.status])),
+    Object.fromEntries(ids.map((id, i) => [id, i === 0 ? "embedded" : "failed"])),
   );
   assert.match(String(rows.find((row) => row.status === "failed")?.note), /answered HTTP 413/);
 
