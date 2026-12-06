@@ -75,9 +75,17 @@ AGENT_WHISKER_RERANK_CHOICE_URL= AGENT_WHISKER_RERANK_CHOICE_MODEL= agent-whiske
 `src/session-files.ts` 里的 `SESSION_SOURCES` 为每个要收集会话的 agent 程序各有一行；同步、状态、`doctor`、`harness` 的取值和会话概览都由它推出。
 
 1. 在末尾加一行（同步按行的顺序写入）：一个从未有任何行用过的 id，由小写字母和数字组成，它是每个会话 id 的前缀，从不改名；`rev: 1`；目录（`root`：程序在主目录下的默认目录、它的变量，以及 `reading`，即程序自己的源码读取这个变量的值所用的规则）；以及 `keptResults`，写明这个程序自己的网页查询工具，它们的输出会保留在程序的文件里。
-2. 在其他读取器旁边写它的读取器。逐行的解析器遇到不认识的行类型返回 `unknown`，遇到认识的类型但缺少字段时返回 `bad`；程序记录了子代理的父会话时，用一个链接函数读出它。
+2. 在其他读取器旁边写它的读取器。逐行的解析器遇到不认识的行类型返回 `unknown`，遇到认识的类型但缺少字段时返回 `bad`；程序记录了子代理的父会话时，用一个链接函数读出它。程序会压缩已写完的文件时，逐行读取器写上 `compression: "zstd"`，列表器就把 `<name>.jsonl.zst` 当作会话 `<name>.jsonl`。
 3. 按程序自己的目录布局添加虚构的测试数据，放在 `tests/fixtures/sessions/<id>/` 下，或者由构造函数在测试时写出，绝不放二进制文件。把 id 加进 `tests/core/session-outputs.test.ts` 的 `AGENTS`、把它的变量加进 `agentEnv`，再加进 `tests/core/sessions.test.ts` 和 `tests/core/compact.test.ts` 里的 `SessionRoots` 字面量。
 4. 运行 `tests/core/session-outputs.test.ts`。只有新程序的值可以变（它的状态行、它的根目录、`harness must be one of …` 这条消息、它的测试数据带来的内容）：把它们复制到 `tests/fixtures/session-outputs.json`。其他任何差异都是回归。
 5. 更新冻结的 `tests/mcp/tool-definitions.json` 和 `tests/mcp/server.test.ts` 里它的字节预算（`harness` 的枚举变长了）、`packages/mcp/src/instructions.ts` 里关于大小的注释、列出各程序的测试（`tests/cli/doctor.test.ts`、`tests/mcp/sessions.test.ts`），以及提到它们的文字：`session_search` 的描述、服务说明的第一行和各指南。
 
-一行的解析器对文件的处理结果有任何变化时，把它的 `rev` 加一；下一次同步会重新收集按旧版本留存的文件。程序写下、却不是人输入的用户条目，只要从文本看得出来，就不需要新版本也能区分：`hiddenUserPrefixes` 让 harness 标记不出现在检索和读取里，`userOrigins` 在显示时给通知、其他代理的消息或中断标记加上 `origin`（`userOriginOf`，SQL 也调用它），所以 `role: "user"` 对任何版本的留存副本都同样排除它们。解析器自己知道来源时就把它存下来（dsh 的 `rev` 3）。按旧版本留存、源文件已不在的副本不会再被收集，所以 dsh 的 `userOrigins` 仍按固定措辞识别子代理的 `subagent-settled` 通知（`Background subagent <name> finished`，或 `failed`、`stopped`、`cancelled`）；人以这些词开头的请求也会被这样识别。其他代理或队友的消息没有固定措辞，所以在这样的副本里不带 `origin`，`role: "user"` 仍会找到它。
+一行的解析器对文件的处理结果有任何变化时，把它的 `rev` 加一；下一次同步会重新收集按旧版本留存的文件。程序写下、却不是人输入的用户条目，只要从文本看得出来，就不需要新版本也能区分：`hiddenUserPrefixes` 让 harness 标记不出现在检索和读取里，`userOrigins` 在显示时给通知、其他代理的消息或中断标记加上 `origin`（`userOriginOf`，SQL 也调用它），所以 `role: "user"` 对任何版本的留存副本都同样排除它们。解析器自己知道来源时就把它存下来（dsh 的 `rev` 3、Claude Code 对投递给运行中会话的内容的 `rev` 4、Antigravity 的 `rev` 5）。按旧版本留存、源文件已不在的副本不会再被收集，所以 dsh 的 `userOrigins` 仍按固定措辞识别子代理的 `subagent-settled` 通知（`Background subagent <name> finished`，或 `failed`、`stopped`、`cancelled`）；人以这些词开头的请求也会被这样识别。其他代理或队友的消息没有固定措辞，所以在这样的副本里不带 `origin`，`role: "user"` 仍会找到它。
+
+## 同步保留每个程序的什么
+
+对每个程序，同步都保留用户和助手消息的文本（每条取前 32 KB）、每次工具调用的名称和参数（取前 2 KB）、程序自己的摘要，以及它给会话起的标题。工具结果只保留失败的一条和程序的网页查询的输出，都以摘录形式保留。推理、系统消息、开发者消息和图片从不保留，所有保留下来的文本里已知形状的令牌都会打码。
+
+- **Claude Code** 从 `rev` 4 起保留程序投递给运行中会话的内容，每条是它所在那一行的一个用户条目：人在代理忙时输入的提示（没有 `origin`）、后台任务或子代理结束的通知（`task-notification`），以及来自另一个会话或协调者的消息（`agent-message`）。它们以类型为 `queued_command` 的 `attachment` 行出现，也以写明来源的 `isMeta` 用户行出现。其他所有附件、没有上述来源的 `isMeta` 行，以及来源为 `auto-continuation` 的行都不收。行类型 `api-request-route`、`data-flow-records`、`agent-setting` 和 `worktree-state` 属于已知且忽略，所以 `skipped.unknown` 只统计没人见过的格式；`api-request-route` 的 `credential` 字段从不读取。
+- **Codex** 从 `rev` 4 起读取它压缩成 `.jsonl.zst` 的 rollout。压缩后的 rollout 沿用它所取代的 `.jsonl` 文件的会话 id，所以存储里原来就有的 rollout 是同一个会话，不再被标为已消失。文件在一个工作线程里通过 `node:zlib` 流式读取，从不解压成文件，也从不整个读入；损坏或被截断的文件会等到它完整再读。`.jsonl` 和 `.jsonl.zst` 同时存在时，读未压缩的那个。条目 `reasoning`、`magpie_reasoning` 和 `tool_search_call` 属于已知且忽略。
+- **Antigravity** 从 `rev` 5 起把注入的 `task_notification` 步骤保留为来源是 `task-notification` 的用户条目，把注入的 `agent_message` 步骤保留为来源是 `agent-message` 的用户条目；对由另一个代理启动的子代理，这条消息是它唯一的任务提示。钩子输出、提醒高效工作的文案、空闲通知、客户端清空的步骤、标记步骤 98 和 99，以及客户端自己的错误通知属于已知且忽略；没人见过的注入种类或步骤类型是 `unknown`。输出里有 `Command exited with code N` 且 N 不为 0 的 `run_command` 算失败的结果，所以保留它的摘录。调用的 `Path`、`TargetFile`、`AbsolutePath`、`CommandLine`、`DirectoryPath` 和 `SearchPath` 参数写在其他参数之前，所以长调用被截断时仍保留它们。
