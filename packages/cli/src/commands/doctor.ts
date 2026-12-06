@@ -286,7 +286,7 @@ async function embedCheck(ctx: CommandContext): Promise<CheckReport> {
       probe.state === "ok"
         ? `${probe.model}: ${probe.ms} ms`
         : `${probe.model} at ${probe.url}: ${probe.reason}; check that the server runs and that ${EMBED_ENV.url} and ${EMBED_ENV.model} are right`;
-    const held = heldVectorsText(ctx, probe.model);
+    const held = heldVectorsText(ctx, probe.model, probe.state === "ok");
     return {
       id,
       status: probe.state === "failed" || held.warn ? "warn" : "ok",
@@ -299,33 +299,34 @@ async function embedCheck(ctx: CommandContext): Promise<CheckReport> {
 
 /**
  * What the embed row says of the vectors, for a configured stage with model: the count embedded against the count
- * indexed (store.vectorStatus and store.indexStatus, read-only, neither creating a file), or what is wrong with them.
+ * indexed (store.vectorStatus and store.indexStatus, read-only, neither creating a file), or what is wrong with them,
+ * and, when the endpoint answered (answers), the command that makes them: while it is down that command cannot work.
  * The count of documents with no vector is the indexed ones less the embedded and the failed, so it also counts
  * documents the stage may never send (a tier above the one it embeds); the row names the setting that widens the tier.
  * { warn: false, text: "" } when the data directory is not a store or its index cannot be read (the store row says
  * why); a vectors.db that cannot be read is a warning with the error, which names the repair.
  */
-function heldVectorsText(ctx: CommandContext, model: string): { warn: boolean; text: string } {
+function heldVectorsText(ctx: CommandContext, model: string, answers: boolean): { warn: boolean; text: string } {
   const read = readHeld(ctx);
   if (read === null) return { warn: false, text: "" };
   if ("unreadable" in read) return { warn: true, text: `the vectors cannot be read: ${read.unreadable}` };
   const { vectors, indexed } = read;
-  const again = "agent-whisker index embed makes them";
+  const makes = (more: string) => (answers ? `; agent-whisker index embed makes them${more}` : "");
   if (!vectors.present || vectors.model === "") {
     return indexed === 0
       ? { warn: false, text: "" }
-      : { warn: true, text: `no vectors yet for ${counted(indexed, "indexed document")}; ${again}` };
+      : { warn: true, text: `no vectors yet for ${counted(indexed, "indexed document")}${makes("")}` };
   }
   if (vectors.model !== model) {
     return {
       warn: true,
-      text: `the vectors are of ${vectors.model}, not ${model}, so search ignores them; ${again} again`,
+      text: `the vectors are of ${vectors.model}, not ${model}, so search ignores them${makes(" again")}`,
     };
   }
   if (!vectors.current) {
     return {
       warn: true,
-      text: `the vectors were made by other revisions of the code, so search ignores them; ${again} again`,
+      text: `the vectors were made by other revisions of the code, so search ignores them${makes(" again")}`,
     };
   }
   const settings = embedSettings(ctx.host.env);
@@ -338,9 +339,7 @@ function heldVectorsText(ctx: CommandContext, model: string): { warn: boolean; t
     ...(vectors.failed > 0
       ? [`${counted(vectors.failed, "document")} could not be embedded (found by words alone)`]
       : []),
-    ...(missing > 0
-      ? [`${missing} of ${counted(indexed, "indexed document")} have no vector yet; ${again}${tier}`]
-      : []),
+    ...(missing > 0 ? [`${missing} of ${counted(indexed, "indexed document")} have no vector yet${makes(tier)}`] : []),
   ];
   return {
     warn: parts.length > 0,

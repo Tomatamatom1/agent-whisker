@@ -91,13 +91,13 @@ test("a refused configuration is a warning that names the setting, and sends not
   assert.equal(local.fetches.length + half.fetches.length, 0);
 });
 
-test("an endpoint that does not answer is a warning with its address, the reason and where to look", async (t) => {
+test("an endpoint that does not answer is a warning with its address, the reason and where to look, and no command that cannot work yet", async (t) => {
   const { row, endpoint } = await machine(t);
   endpoint(embedFetch({ reply: () => "refuse" }));
   assert.deepEqual(await row(), {
     id: "embed",
     status: "warn",
-    detail: `test/embed at ${URL}: the embedding endpoint is unreachable (ECONNREFUSED); check that the server runs and that AGENT_WHISKER_EMBED_URL and AGENT_WHISKER_EMBED_MODEL are right; no vectors yet for 4 indexed documents; ${AGAIN}`,
+    detail: `test/embed at ${URL}: the embedding endpoint is unreachable (ECONNREFUSED); check that the server runs and that AGENT_WHISKER_EMBED_URL and AGENT_WHISKER_EMBED_MODEL are right; no vectors yet for 4 indexed documents`,
   });
   endpoint(embedFetch({ reply: () => ({ status: 404 }) }));
   const missing = await row();
