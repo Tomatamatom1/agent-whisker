@@ -168,9 +168,9 @@
           "files": {
             "columns": ["id","path","rel","harness","size","mtime_us","parsed","unknown","bad","huge","parser_rev","collected_ms","gone_ms","rejected_size","rejected_mtime_us"],
             "rows": [
-              ["antigravity-05555fc059350f9a","<root>/.gemini/antigravity-cli/conversations/a9000000-0000-4000-8000-000000000001.db","antigravity-cli/conversations/a9000000-0000-4000-8000-000000000001.db","antigravity",20480,1777507200000000,8,1,1,0,"s4",1777593600000,null,null,null],
-              ["antigravity-59cf3981f36423c3","<root>/.gemini/antigravity-cli/conversations/a9000000-0000-4000-8000-000000000002.db","antigravity-cli/conversations/a9000000-0000-4000-8000-000000000002.db","antigravity",20480,1777507200000000,2,0,0,0,"s4",1777593600000,null,null,null],
-              ["antigravity-c00a44bbc746e29d","<root>/.gemini/antigravity-cli/conversations/a9000000-0000-4000-8000-000000000003.db","antigravity-cli/conversations/a9000000-0000-4000-8000-000000000003.db","antigravity",20480,1777507200000000,0,0,0,0,"s4",1777593600000,null,null,null],
+              ["antigravity-05555fc059350f9a","<root>/.gemini/antigravity-cli/conversations/a9000000-0000-4000-8000-000000000001.db","antigravity-cli/conversations/a9000000-0000-4000-8000-000000000001.db","antigravity",20480,1777507200000000,8,0,1,0,"s5",1777593600000,null,null,null],
+              ["antigravity-59cf3981f36423c3","<root>/.gemini/antigravity-cli/conversations/a9000000-0000-4000-8000-000000000002.db","antigravity-cli/conversations/a9000000-0000-4000-8000-000000000002.db","antigravity",20480,1777507200000000,2,0,0,0,"s5",1777593600000,null,null,null],
+              ["antigravity-c00a44bbc746e29d","<root>/.gemini/antigravity-cli/conversations/a9000000-0000-4000-8000-000000000003.db","antigravity-cli/conversations/a9000000-0000-4000-8000-000000000003.db","antigravity",20480,1777507200000000,0,0,0,0,"s5",1777593600000,null,null,null],
               ["claude-16bbd2821052492b","<root>/agents/claude/projects/-Users-me-bikes/extra/deep.jsonl","-Users-me-bikes/extra/deep.jsonl","claude",232,1777507200000000,232,0,0,0,"s4",1777593600000,null,null,null],
               ["claude-42622afff9eadc29","<root>/agents/claude/projects/-synthetic-edge/ed000000-0000-4000-8000-000000000001.jsonl","-synthetic-edge/ed000000-0000-4000-8000-000000000001.jsonl","claude",33556206,1777507200000000,33556128,1,1,1,"s4",1777593600000,null,null,null],
               ["claude-9691c42db5c7094e","<root>/agents/claude/projects/-Users-me-bikes/1f0e2d3c-0000-4000-8000-000000000001/subagents/agent-a1b2c3.jsonl","-Users-me-bikes/1f0e2d3c-0000-4000-8000-000000000001/subagents/agent-a1b2c3.jsonl","claude",659,1777507200000000,659,0,0,0,"s4",1777593600000,null,null,null],
@@ -433,7 +433,7 @@
             "sourceGone": 0,
             "entries": 8,
             "skipped": {
-              "unknown": 1,
+              "unknown": 0,
               "bad": 1,
               "huge": 0
             },
@@ -2831,9 +2831,9 @@
         "files": {
           "columns": ["id","path","rel","harness","size","mtime_us","parsed","unknown","bad","huge","parser_rev","collected_ms","gone_ms","rejected_size","rejected_mtime_us"],
           "rows": [
-            ["antigravity-05555fc059350f9a","<root>/.gemini/antigravity-cli/conversations/a9000000-0000-4000-8000-000000000001.db","antigravity-cli/conversations/a9000000-0000-4000-8000-000000000001.db","antigravity",20480,1777507200000000,8,1,1,0,"s4",1777593600000,null,null,null],
-            ["antigravity-59cf3981f36423c3","<root>/.gemini/antigravity-cli/conversations/a9000000-0000-4000-8000-000000000002.db","antigravity-cli/conversations/a9000000-0000-4000-8000-000000000002.db","antigravity",20480,1777507200000000,2,0,0,0,"s4",1777593600000,null,null,null],
-            ["antigravity-c00a44bbc746e29d","<root>/.gemini/antigravity-cli/conversations/a9000000-0000-4000-8000-000000000003.db","antigravity-cli/conversations/a9000000-0000-4000-8000-000000000003.db","antigravity",20480,1777507200000000,0,0,0,0,"s4",1777593600000,null,null,null],
+            ["antigravity-05555fc059350f9a","<root>/.gemini/antigravity-cli/conversations/a9000000-0000-4000-8000-000000000001.db","antigravity-cli/conversations/a9000000-0000-4000-8000-000000000001.db","antigravity",20480,1777507200000000,8,0,1,0,"s5",1777593600000,null,null,null],
+            ["antigravity-59cf3981f36423c3","<root>/.gemini/antigravity-cli/conversations/a9000000-0000-4000-8000-000000000002.db","antigravity-cli/conversations/a9000000-0000-4000-8000-000000000002.db","antigravity",20480,1777507200000000,2,0,0,0,"s5",1777593600000,null,null,null],
+            ["antigravity-c00a44bbc746e29d","<root>/.gemini/antigravity-cli/conversations/a9000000-0000-4000-8000-000000000003.db","antigravity-cli/conversations/a9000000-0000-4000-8000-000000000003.db","antigravity",20480,1777507200000000,0,0,0,0,"s5",1777593600000,null,null,null],
             ["claude-16bbd2821052492b","<root>/agents/claude/projects/-Users-me-bikes/extra/deep.jsonl","-Users-me-bikes/extra/deep.jsonl","claude",232,1777507200000000,232,0,0,0,"s4",1777593600000,null,null,null],
             ["claude-42622afff9eadc29","<root>/agents/claude/projects/-synthetic-edge/ed000000-0000-4000-8000-000000000001.jsonl","-synthetic-edge/ed000000-0000-4000-8000-000000000001.jsonl","claude",33556206,1777507200000000,33556128,1,1,1,"s4",1777593600000,null,null,null],
             ["claude-9691c42db5c7094e","<root>/agents/claude/projects/-Users-me-bikes/1f0e2d3c-0000-4000-8000-000000000001/subagents/agent-a1b2c3.jsonl","-Users-me-bikes/1f0e2d3c-0000-4000-8000-000000000001/subagents/agent-a1b2c3.jsonl","claude",659,1777507200000000,659,0,0,0,"s4",1777593600000,1777593600000,null,null],

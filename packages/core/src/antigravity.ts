@@ -42,8 +42,40 @@ const USER = 14;
 const ASSISTANT = 15;
 const REPEAT = 23;
 
+/**
+ * Step types with a name of their own: a message the client injected into the conversation (101) and two markers that
+ * hold no content (98, 99). A tool step type that comes without a call (5.4) is the client's own notice (17, an error it
+ * met) or its own file view (8), which no tool call made; any other type without one is a layout nobody has seen.
+ */
+const INJECTED = 101;
+const MARKERS: ReadonlySet<number> = new Set([98, 99]);
+const CALLLESS: ReadonlySet<number> = new Set([8, 17]);
+
+/**
+ * The kinds of injected message (114.3) that are kept, as the origin of the user entry each becomes: a background
+ * command's notice that it finished or is still running, and another agent's message, which is the only task prompt of
+ * a subagent. The kinds that are known and not kept: hooks' output, the client's reminder to work efficiently, and an
+ * idle notice. A step without a kind (a reduced one, or a system notice) holds none either; any other kind is unknown.
+ */
+const INJECTED_KEPT: ReadonlyMap<string, "task-notification" | "agent-message"> = new Map([
+  ["task_notification", "task-notification"],
+  ["agent_message", "agent-message"],
+]);
+const INJECTED_IGNORED: ReadonlySet<string> = new Set([
+  "hook_json_PreInvocation",
+  "hook_json_SessionStart",
+  "work_efficiently_reminder",
+  "idle_no_message",
+]);
+
+/** The revision of this reader that began keeping injected messages. */
+const INJECTED_SINCE = 5;
+
 /** Tool step types: a step's call is in its header, 5.4 (5.4.1 id, 5.4.2 name, 5.4.3 arguments as JSON), if any. */
 const TOOL_STEPS: ReadonlySet<number> = new Set([5, 7, 8, 9, 17, 21, 28, 33, 127, 132]);
+
+/** Every step type the reader maps or knows to hold nothing; any other is unknown. */
+const KNOWN_STEPS: ReadonlySet<number> = new Set([USER, ASSISTANT, REPEAT, INJECTED, ...MARKERS, ...TOOL_STEPS]);
 
 /**
  * Where a tool step type keeps its output, each path's texts joined by newlines. Type 9 lists a directory, one message
@@ -389,12 +421,16 @@ function timeOf(message: ProtoMessage): number | null {
 
 /**
  * The verdict on one step: huge (decided by the scan, before its bytes are read) for a step over MAX_STEP_BYTES;
- * unknown for a step format other than 0, a type not read (98, 101 and any other) or a tool step whose header carries
- * no call (5.4); bad for a payload that is no message, a call without its tool name, a header, user, assistant or
- * error_details field with a wrong encoding, or anything else about the step that cannot be read; else its items (none
- * for a repeated user input) and its time, reduced at status 5. A tool step gives its call and its output: a failed
- * step's (status 7) is marked as an error, with the error_details text (fields 2 and 3) where that has any, and any
- * other output is the text at its type's output paths (outputOf). Never throws.
+ * unknown for a step format other than 0, a type not known (KNOWN_STEPS), a tool step whose header carries no call (5.4)
+ * unless it is the client's own notice (CALLLESS), or an injected message (101) of a kind nobody has seen
+ * (INJECTED_KEPT, INJECTED_IGNORED); bad for a payload that is no message, a call without its tool name, a header, user,
+ * assistant or error_details field with a wrong encoding, or anything else about the step that cannot be read; else its
+ * items (none for a repeated user input, a marker, a notice and an injected message that is not kept) and its time,
+ * reduced at status 5. An injected task notification or agent message is a user item of that origin. A tool step gives
+ * its call, its arguments written with the file or command first (leadingPaths), and its output: a failed step's
+ * (status 7) is marked as an error, with the error_details text (fields 2 and 3) where that has any, and so is a
+ * run_command that reports a non-zero exit (exitCodeOf); any other output is the text at its type's output paths
+ * (outputOf). Never throws.
  */
 function verdictOf(row: Record<string, unknown>): RecordVerdict {
   try {
@@ -410,7 +446,7 @@ function verdictOf(row: Record<string, unknown>): RecordVerdict {
 function stepVerdict(row: Record<string, unknown>): RecordVerdict {
   const type = Number(row.step_type);
   if (row.step_format !== 0) return UNKNOWN;
-  if (type !== USER && type !== ASSISTANT && type !== REPEAT && !TOOL_STEPS.has(type)) return UNKNOWN;
+  if (!KNOWN_STEPS.has(type)) return UNKNOWN;
   if (!(row.step_payload instanceof Uint8Array)) return BAD;
   const message = decodeMessage(row.step_payload);
   if (message === null) return BAD;
@@ -422,7 +458,16 @@ function stepVerdict(row: Record<string, unknown>): RecordVerdict {
     tsMs,
     reduced,
   });
-  if (type === REPEAT) return ok([]);
+  if (type === REPEAT || MARKERS.has(type)) return ok([]);
+  if (type === INJECTED) {
+    const kind = textAt(message, [114, 3]);
+    const origin = kind === null ? undefined : INJECTED_KEPT.get(kind);
+    if (origin !== undefined) {
+      const text = textAt(message, [114, 1]) ?? "";
+      return ok([{ kind: "user", text, origin, arrived: true, since: INJECTED_SINCE }]);
+    }
+    return kind === null || INJECTED_IGNORED.has(kind) ? ok([]) : UNKNOWN;
+  }
   if (type === USER) {
     const typed = textAt(message, [19, 3, 1]) ?? textAt(message, [19, 2]) ?? "";
     const marks = imageMarks(message);
@@ -431,15 +476,16 @@ function stepVerdict(row: Record<string, unknown>): RecordVerdict {
   if (type === ASSISTANT) return ok([{ kind: "assistant", text: textAt(message, [20, 1]) ?? "" }]);
   const call = valuesAt(message, [5, 4]);
   if (call === null) throw MALFORMED;
-  if (call.length === 0) return UNKNOWN;
+  if (call.length === 0) return CALLLESS.has(type) ? ok([]) : UNKNOWN;
   const name = textAt(message, [5, 4, 2]);
   if (name === null) return BAD;
   const id = textAt(message, [5, 4, 1]);
-  const args = (textAt(message, [5, 4, 3]) ?? "").replace(/\s+/g, " ").trim();
-  // The status marks a failure, whether or not the client wrote error_details for it.
-  const failed = row.status === FAILED;
-  const failure = failed ? failureOf(row.error_details) : "";
+  const args = leadingPaths((textAt(message, [5, 4, 3]) ?? "").replace(/\s+/g, " ").trim());
+  // The status marks a failure, whether or not the client wrote error_details for it, and so does a command's own
+  // report of a non-zero exit, which the client leaves at status 3.
+  const failure = row.status === FAILED ? failureOf(row.error_details) : "";
   const output = failure.trim() === "" ? outputOf(message, type) : failure;
+  const failed = row.status === FAILED || (name === "run_command" && (exitCodeOf(output) ?? 0) !== 0);
   const tie = id === null ? {} : { id };
   // Rendered as every source's calls are: the tool name, then its arguments on one line.
   return ok([
@@ -516,6 +562,74 @@ function outputOf(message: ProtoMessage, type: number): string {
     }
   });
   return texts.join("\n");
+}
+
+/**
+ * The exit code a command's output states on a line of its own, `Command exited with code 2.` (the final period as the
+ * client writes it, or without), the first such line, which the client writes before the command's own output; null
+ * when there is none. Pure.
+ */
+function exitCodeOf(output: string): number | null {
+  const found = /^Command exited with code (-?\d+)\.?$/mu.exec(output);
+  return found === null ? null : Number(found[1]);
+}
+
+/**
+ * The arguments of a call (JSON on one line) as the call is rendered: the members that say what the call works on (the
+ * file, the command or the directory) first, in LEADING_ARGUMENTS' order, then the others as they were. The client writes
+ * the members of a call in alphabetical order, so a write's content came before its path, and the cut that keeps a call's
+ * first 2 KB lost the path. Members are moved as text, never parsed and written again; arguments that are not a JSON
+ * object, or already begin so, are returned as they are. Pure.
+ */
+function leadingPaths(args: string): string {
+  if (!args.startsWith("{") || !args.endsWith("}")) return args;
+  try {
+    JSON.parse(args);
+  } catch {
+    // Not JSON: there are no members to order.
+    return args;
+  }
+  const members = topLevelMembers(args);
+  const rank = ({ key }: { key: string }): number => LEADING_ARGUMENTS.indexOf(key);
+  const wanted = members.filter((member) => rank(member) >= 0).sort((a, b) => rank(a) - rank(b));
+  if (wanted.every((member, at) => members[at] === member)) return args;
+  const rest = members.filter((member) => !wanted.includes(member));
+  return `{${[...wanted, ...rest].map(({ text }) => text).join(",")}}`;
+}
+
+/** The members of a call's arguments that say what it works on, in the order they are written first. */
+const LEADING_ARGUMENTS = ["Path", "TargetFile", "AbsolutePath", "CommandLine", "DirectoryPath", "SearchPath"];
+
+/**
+ * The members of the JSON object text, each with its key and its own text, trimmed. The object is known to be valid, so
+ * a quote opens a string whose end is the next quote no backslash escapes, and a comma at the object's own depth ends a
+ * member. Pure.
+ */
+function topLevelMembers(object: string): { key: string; text: string }[] {
+  const members: { key: string; text: string }[] = [];
+  let depth = 0;
+  let quoted = false;
+  let from = 1;
+  const take = (to: number): void => {
+    const text = object.slice(from, to).trim();
+    const key = /^"(?:[^"\\]|\\.)*"/u.exec(text)?.[0];
+    if (key !== undefined) members.push({ key: JSON.parse(key) as string, text });
+  };
+  for (let at = 0; at < object.length; at++) {
+    const char = object.charAt(at);
+    if (quoted) {
+      if (char === "\\") at++;
+      else if (char === '"') quoted = false;
+    } else if (char === '"') quoted = true;
+    else if (char === "{" || char === "[") depth++;
+    else if (char === "}" || char === "]") depth--;
+    else if (char === "," && depth === 1) {
+      take(at);
+      from = at + 1;
+    }
+  }
+  take(object.length - 1);
+  return members;
 }
 
 /** A failed step's text from its error_details (fields 2, then 3, joined by a newline); empty when it has none. */

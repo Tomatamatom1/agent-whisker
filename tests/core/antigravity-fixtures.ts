@@ -194,6 +194,16 @@ export function otherStep(ms: number, type: number, text: string): Step {
   return { type, status: 3, payload: payload(ms, [[114, [[1, text]]]]) };
 }
 
+/**
+ * An injected step (type 101): the text the model is shown at 114.1 and the kind of injection at 114.3 (none for a
+ * step the client emptied or a system notice, which name no kind). A reduced step (status 5) keeps its header alone.
+ */
+export function injectedStep(ms: number, kind: string | null, text: string, status = 3): Step {
+  const body: [number, string][] = status === 5 ? [] : [[1, text]];
+  if (kind !== null) body.push([3, kind]);
+  return { type: 101, status, payload: payload(ms, [[114, body]]) };
+}
+
 /** The steps table and the other tables a conversation database has. */
 const CONVERSATION_SCHEMA = `
   CREATE TABLE steps(idx integer primary key, step_type integer, status integer, has_subtrajectory,

@@ -18,6 +18,7 @@ import {
   appendSteps,
   assistantStep,
   encode,
+  injectedStep,
   otherStep,
   type Proto,
   rawStep,
@@ -136,7 +137,7 @@ function mainSteps(): Step[] {
     toolStep(at(17), 127, { id: "c11", name: "invoke_subagent", args: '{"task": "badgers"}' }),
     toolStep(at(18), 132, { id: "c12", name: "search_web", args: '{"query": "badger care"}' }, "Badgers: two sources"),
     assistantStep(at(19), { reply: "The badger config is badger.toml." }),
-    otherStep(at(20), 101, "meaning unknown"),
+    injectedStep(at(20), "a_kind_nobody_has_seen", "meaning unknown"),
   ];
 }
 
@@ -196,12 +197,13 @@ test("antigravity steps become entries as mapped, and the rest is counted as unk
   const status = env.store.sessionStatus();
   assert.ok(status.present);
   const row = status.harnesses.find((harness) => harness.harness === "antigravity");
-  // Four databases; the main conversation skips types 98 and 101 and another step format (unknown) and a truncated
-  // payload (bad); the database of another layout is one unknown record; the empty one holds no session.
+  // Four databases; the main conversation skips another step format and an injected message of a kind nobody has seen
+  // (unknown, the marker step 98 is known and holds nothing) and a truncated payload (bad); the database of another
+  // layout is one unknown record; the empty one holds no session.
   assert.equal(row?.files, 4);
   assert.equal(row?.sessions, 2);
   assert.equal(row?.subagents, 1);
-  assert.deepEqual(row?.skipped, { unknown: 4, bad: 1, huge: 0 });
+  assert.deepEqual(row?.skipped, { unknown: 3, bad: 1, huge: 0 });
   // Each step's time from its header.
   assert.equal(env.store.readSession({ session: MAIN, at: 18, before: 0, after: 0 }).items[0]?.timeMs, at(19));
 });
@@ -418,7 +420,7 @@ test("a tool step without a call is unknown, and a call without a tool name is b
   const env = setup(t);
   writeConversation(conversation(env, MAIN), [
     userStep(at(0), "Check the otter."),
-    rawStep(at(1), 17, [[25, [[9, 1]]]]),
+    rawStep(at(1), 7, [[13, [[3, "1 match"]]]]),
     rawStep(at(2), 8, [[14, [[4, "never shown"]]]], { id: "v2", args: '{"path": "/synthetic/otter"}' }),
     assistantStep(at(3), { reply: "The otter is fine." }),
   ]);

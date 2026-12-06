@@ -204,8 +204,10 @@ export const SESSION_SOURCES = [
   {
     id: "antigravity",
     name: "Antigravity",
-    // rev 4 reads a user step's attached images (19.9) as marks.
-    rev: 4,
+    // rev 4 reads a user step's attached images (19.9) as marks. rev 5 keeps the injected task notifications and agent
+    // messages (type 101), marks a run_command that exits non-zero as failed, and renders a call's file or command
+    // first, before the cut that keeps its first 2 KB.
+    rev: 5,
     // No variable is known to move the client's directory; each install below it keeps its own conversations.
     root: { variable: null, home: [".gemini"], leaf: "" },
     reader: ANTIGRAVITY_READER,
