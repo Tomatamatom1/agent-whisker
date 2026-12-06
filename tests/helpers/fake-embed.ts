@@ -34,9 +34,9 @@ export type EmbedReply =
   | "nonsense"
   | { vectors: (texts: readonly string[]) => unknown[] };
 
-/** The words of a text as the fake counts them: lower case, one per Han character, letters and digits in runs. */
+/** The words of a text as the fake counts them: lower case, a run of Han characters one word, letters and digits in runs. */
 export function wordsOf(text: string): string[] {
-  return text.toLowerCase().match(/[\p{Script=Han}]|[\p{L}\p{N}]+/gu) ?? [];
+  return text.toLowerCase().match(/\p{Script=Han}+|[\p{L}\p{N}]+/gu) ?? [];
 }
 
 function bucket(word: string): number {
