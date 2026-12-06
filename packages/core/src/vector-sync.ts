@@ -6,7 +6,7 @@
 import { EMBED_BATCH_TIMEOUT_MS, embedSettings, embedTexts } from "./embed.ts";
 import type { Host } from "./host.ts";
 import type { Store } from "./store.ts";
-import type { VectorWork } from "./vectors.ts";
+import type { EmbeddedDocument, VectorWork } from "./vectors.ts";
 
 /** Texts one request carries while vectors are made. */
 const REQUEST_TEXTS = 16;
@@ -106,13 +106,7 @@ export async function syncVectors(
 }
 
 /** The documents of a batch that came out whole, or failed for good, and whether the endpoint's failures ended it. */
-type Batch = {
-  documents: ({ scope: string; docId: string; key: VectorWork["key"] } & (
-    | { vectors: Float32Array[] }
-    | { failed: string }
-  ))[];
-  halted: boolean;
-};
+type Batch = { documents: EmbeddedDocument[]; halted: boolean };
 
 /** The endpoint's failures in a row, kept across batches, and the last one's reason. */
 type Streak = { failures: number; reason: string };

@@ -24,7 +24,7 @@ import { invalidArgument, StoreError } from "./errors.ts";
 import { decodeStrict, parseOutline } from "./extract.ts";
 import { tiersUpTo } from "./ids.ts";
 import { headingText, readIndex } from "./index-db.ts";
-import { INDEX_SCHEMA, VECTORS_SCHEMA } from "./schema.ts";
+import { INDEX_SCHEMA, type Schema, VECTORS_SCHEMA } from "./schema.ts";
 import { KERNEL_MAX_DIMS, scoreRows, setKernelQuery } from "./vector-kernel.ts";
 
 /**
@@ -143,13 +143,9 @@ function alignedWith(meta: ReadonlyMap<string, string>, model: string, passage: 
  * afterwards. One read snapshot. Throws StoreTooNew, Corrupt (naming the repair), StorageFailed or Busy.
  */
 export function storeVectorStatus(ctx: CallContext): VectorStatus {
-  const opened = ctx.openedVectors();
   try {
-    const db = opened ?? peekVectorsDb(ctx.paths.vectors, { check: ctx.check });
-    if (db === null) return { present: false };
-    try {
-      return withReadSnapshot(db, () => {
-        requireCurrentVersion(db, VECTORS_SCHEMA);
+    return (
+      readVectorsDb(ctx, (db) => {
         const meta = readMeta(db);
         const count = (status: string) =>
           db
@@ -166,13 +162,44 @@ export function storeVectorStatus(ctx: CallContext): VectorStatus {
           chunks: Number(embedded?.chunks ?? 0),
           failed: Number(count("failed")?.n ?? 0),
         };
-      });
-    } finally {
-      if (opened === null) db.close();
-    }
+      }) ?? { present: false as const }
+    );
   } catch (error) {
     throw vectorsError(error);
   }
+}
+
+/**
+ * What read makes of a database in one read snapshot, after the file's version is checked: on the handle's open
+ * connection (opened) when it has one, otherwise on a read-only peek of the file, which is closed afterwards; null when
+ * the file is absent, empty or older, which a peek never creates. Errors propagate as they are, for the caller to word.
+ */
+function readPeeked<T extends object>(
+  opened: DatabaseSync | null,
+  peek: () => DatabaseSync | null,
+  schema: Schema,
+  read: (db: DatabaseSync) => T,
+): T | null {
+  const db = opened ?? peek();
+  if (db === null) return null;
+  try {
+    return withReadSnapshot(db, () => {
+      requireCurrentVersion(db, schema);
+      return read(db);
+    });
+  } finally {
+    if (opened === null) db.close();
+  }
+}
+
+/** readPeeked on vectors.db. */
+function readVectorsDb<T extends object>(ctx: CallContext, read: (db: DatabaseSync) => T): T | null {
+  return readPeeked(
+    ctx.openedVectors(),
+    () => peekVectorsDb(ctx.paths.vectors, { check: ctx.check }),
+    VECTORS_SCHEMA,
+    read,
+  );
 }
 
 /** A stored row without its vectors: what a plan compares with index.db. */
@@ -260,24 +287,17 @@ export function storeVectorPending(
   checkPassage(passage);
   if (maxTier !== "open" && maxTier !== "personal") throw invalidArgument('maxTier is "open" or "personal"');
   const stored = storedUnder(ctx, model, passage);
-  const opened = ctx.openedIndex();
-  let index: DatabaseSync | null;
   try {
-    index = opened ?? peekIndexDb(ctx.paths.index, { check: ctx.check });
+    return (
+      readPeeked(
+        ctx.openedIndex(),
+        () => peekIndexDb(ctx.paths.index, { check: ctx.check }),
+        INDEX_SCHEMA,
+        (index) => compareWithIndex(index, stored, tiersUpTo(maxTier), 0).pending,
+      ) ?? { documents: 0, chunks: 0 }
+    );
   } catch (error) {
     throw withRepairHint(derivedDbError(error, "index.db"));
-  }
-  if (index === null) return { documents: 0, chunks: 0 };
-  const db = index;
-  try {
-    return withReadSnapshot(db, () => {
-      requireCurrentVersion(db, INDEX_SCHEMA);
-      return compareWithIndex(db, stored, tiersUpTo(maxTier), 0).pending;
-    });
-  } catch (error) {
-    throw withRepairHint(derivedDbError(error, "index.db"));
-  } finally {
-    if (opened === null) db.close();
   }
 }
 
@@ -287,18 +307,12 @@ export function storeVectorPending(
  * handle's open connection or a read-only peek, which is closed afterwards; never creates the file.
  */
 function storedUnder(ctx: CallContext, model: string, passage: string): Map<string, StoredRow> {
-  const opened = ctx.openedVectors();
   try {
-    const db = opened ?? peekVectorsDb(ctx.paths.vectors, { check: ctx.check });
-    if (db === null) return new Map();
-    try {
-      return withReadSnapshot(db, () => {
-        requireCurrentVersion(db, VECTORS_SCHEMA);
-        return alignedWith(readMeta(db), model, passage) ? storedRows(db) : new Map();
-      });
-    } finally {
-      if (opened === null) db.close();
-    }
+    return (
+      readVectorsDb(ctx, (db) =>
+        alignedWith(readMeta(db), model, passage) ? storedRows(db) : new Map<string, StoredRow>(),
+      ) ?? new Map<string, StoredRow>()
+    );
   } catch (error) {
     throw vectorsError(error);
   }
@@ -353,7 +367,8 @@ function storedRows(db: DatabaseSync): Map<string, StoredRow> {
   );
 }
 
-function keyOf(row: Record<string, unknown>): VectorKey {
+/** The key of a docs row (index.db) or a doc_vectors row (vectors.db): they name its five fields alike. */
+export function keyOf(row: Record<string, unknown>): VectorKey {
   return {
     textHash: String(row.text_hash),
     outlineHash: String(row.outline_hash),
@@ -458,7 +473,7 @@ function chunkTexts(blobs: string, doc: Wanted, passage: string): { texts: strin
 }
 
 /** What apply keeps of one document: its vectors, one per chunk, or why none could be made. */
-type Embedded = { scope: string; docId: string; key: VectorKey } & (
+export type EmbeddedDocument = { scope: string; docId: string; key: VectorKey } & (
   | { vectors: readonly Float32Array[] }
   | { failed: string }
 );
@@ -474,7 +489,7 @@ type Embedded = { scope: string; docId: string; key: VectorKey } & (
  */
 export function storeApplyVectors(
   ctx: CallContext,
-  result: { model: string; passage: string; documents: readonly Embedded[] },
+  result: { model: string; passage: string; documents: readonly EmbeddedDocument[] },
 ): { written: number; chunks: number; failed: number; stale: number } {
   if (typeof result.model !== "string" || result.model === "") throw invalidArgument("an apply needs a model name");
   checkPassage(result.passage);
@@ -534,7 +549,7 @@ export function storeApplyVectors(
   return counts;
 }
 
-function checkEmbedded(doc: Embedded): void {
+function checkEmbedded(doc: EmbeddedDocument): void {
   if ("failed" in doc) return;
   const length = doc.vectors[0]?.length ?? 0;
   const consistent = doc.vectors.length === doc.key.chunks && doc.vectors.every((vector) => vector.length === length);
@@ -620,24 +635,10 @@ function compareScanned(a: ScannedChunk, b: ScannedChunk): number {
  * with its lexical lists. Another error propagates.
  */
 export function scanVectors(ctx: CallContext, query: VectorQuery): VectorScan {
-  const opened = ctx.openedVectors();
-  let db: DatabaseSync | null;
   try {
-    db = opened ?? peekVectorsDb(ctx.paths.vectors, { check: ctx.check });
+    return readVectorsDb(ctx, (db) => scan(db, query)) ?? { applied: false, reason: NO_VECTORS };
   } catch (error) {
     return unusable(error);
-  }
-  if (db === null) return { applied: false, reason: NO_VECTORS };
-  try {
-    return withReadSnapshot(db, () => {
-      const connection = db;
-      requireCurrentVersion(connection, VECTORS_SCHEMA);
-      return scan(connection, query);
-    });
-  } catch (error) {
-    return unusable(error);
-  } finally {
-    if (opened === null) db.close();
   }
 }
 

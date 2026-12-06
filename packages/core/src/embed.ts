@@ -47,12 +47,9 @@ export const EMBED_BATCH_TIMEOUT_MS = 120_000;
 /** Most texts one request carries. Sizes the answer bound below. */
 export const EMBED_MAX_INPUTS = 64;
 
-/** Most numbers in one vector the stage accepts: what the kernel's memory holds for a query (vector-kernel.ts). */
-export const EMBED_MAX_DIMS = KERNEL_MAX_DIMS;
-
 /**
  * Bytes of one answer's body read at most; a longer body is read no further and the request fails. The largest valid
- * answer is EMBED_MAX_INPUTS vectors of EMBED_MAX_DIMS numbers, and a number printed in full is at most 24 bytes
+ * answer is EMBED_MAX_INPUTS vectors of KERNEL_MAX_DIMS numbers, and a number printed in full is at most 24 bytes
  * (-1.2345678901234567e-07,), so 6.3 MB; 8 MiB leaves room for the envelope and a server that echoes the input.
  */
 const ANSWER_MAX_BYTES = 8 * 1024 * 1024;
@@ -186,7 +183,7 @@ type EmbedResult =
  * One request for texts.length vectors: POST { model, input: texts } to target.url, no key, and read the answer's
  * { data: [{ index, embedding }] } within deadlineMs and the optional stop signal. An answer is refused (malformed)
  * when its count differs from the request's, an index repeats or is missing, its vectors differ in length or hold
- * more than EMBED_MAX_DIMS numbers, a number is not finite, or a vector is all zeros. Texts are at most EMBED_MAX_INPUTS.
+ * more than KERNEL_MAX_DIMS numbers, a number is not finite, or a vector is all zeros. Texts are at most EMBED_MAX_INPUTS.
  * The deadline is raced with the request, so a fetch that ignores its signal still ends. Never rejects for an endpoint's
  * failure; throws only for a caller's mistake (no texts, too many).
  */
@@ -228,7 +225,7 @@ async function embeddings(
 
 /**
  * The normalized vectors of an answer in request order, or null when it is not exactly one finite, nonzero vector per
- * text of one length of at most EMBED_MAX_DIMS, each named once by its index. Pure.
+ * text of one length of at most KERNEL_MAX_DIMS, each named once by its index. Pure.
  */
 function vectorsOf(answer: unknown, count: number): { ok: true; vectors: Float32Array[]; dims: number } | null {
   if (!isPlainObject(answer) || !Array.isArray(answer.data) || answer.data.length !== count) return null;
@@ -239,7 +236,7 @@ function vectorsOf(answer: unknown, count: number): { ok: true; vectors: Float32
     const { index, embedding } = item;
     if (typeof index !== "number" || !Number.isInteger(index) || index < 0 || index >= count) return null;
     if (vectors[index] !== undefined) return null;
-    if (embedding.length === 0 || embedding.length > EMBED_MAX_DIMS) return null;
+    if (embedding.length === 0 || embedding.length > KERNEL_MAX_DIMS) return null;
     if (dims === 0) dims = embedding.length;
     if (embedding.length !== dims) return null;
     const vector = new Float32Array(dims);

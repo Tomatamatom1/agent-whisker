@@ -34,7 +34,7 @@ import { readState } from "./state.ts";
 import { buildMatch } from "./tokenize.ts";
 import { checkLimit, checkQueryObject, isPlainObject } from "./validation.ts";
 import { KERNEL_MAX_DIMS } from "./vector-kernel.ts";
-import { eligibleKey, scanVectors, type VectorKey } from "./vectors.ts";
+import { eligibleKey, keyOf, scanVectors, type VectorKey } from "./vectors.ts";
 
 export { RRF_K } from "./ranking.ts";
 
@@ -572,13 +572,7 @@ function readSemantic(
         WHERE d.status = 'indexed' AND ${sql}`,
     )
     .all(...params)) {
-    eligible.set(eligibleKey(String(row.scope), String(row.doc_id)), {
-      textHash: String(row.text_hash),
-      outlineHash: String(row.outline_hash),
-      title: String(row.title),
-      source: String(row.source),
-      chunks: Number(row.chunks),
-    });
+    eligible.set(eligibleKey(String(row.scope), String(row.doc_id)), keyOf(row));
   }
   const scanned = scanVectors(ctx, { ...semantic, limit: q.perQuery, eligible });
   if (!scanned.applied) return scanned;

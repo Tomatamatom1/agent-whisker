@@ -104,6 +104,7 @@ import {
 } from "./sources.ts";
 import { createStateReader, type StateReader } from "./state.ts";
 import {
+  type EmbeddedDocument,
   storeApplyVectors,
   storePlanVectors,
   storeVectorPending,
@@ -453,7 +454,12 @@ export type Store = {
    * could not be embedded is recorded as failed, with the reason. Idempotent. Throw InvalidArgument for vectors that
    * are not one per chunk of equal length, StoreTooNew, Corrupt, StorageFailed or Busy.
    */
-  applyVectors(result: Parameters<typeof storeApplyVectors>[1]): ReturnType<typeof storeApplyVectors>;
+  applyVectors(result: { model: string; passage: string; documents: readonly EmbeddedDocument[] }): {
+    written: number;
+    chunks: number;
+    failed: number;
+    stale: number;
+  };
   /**
    * Collect session files from every session source (one root per row) into truth/sessions.db and catch up
    * the index. Pass absolute roots. Skip missing directories and mark lost sources

@@ -8,7 +8,6 @@ import {
   DEFAULT_PASSAGE_TEMPLATE,
   DEFAULT_QUERY_TEMPLATE,
   EMBED_ENV,
-  EMBED_MAX_DIMS,
   EMBED_MAX_INPUTS,
   embedSettings,
   embedTexts,
@@ -16,6 +15,7 @@ import {
   probeEmbed,
 } from "../../packages/core/src/embed.ts";
 import type { HostFetch } from "../../packages/core/src/host.ts";
+import { KERNEL_MAX_DIMS } from "../../packages/core/src/vector-kernel.ts";
 import { embedFetch, embedRequests, FAKE_DIMS, fakeVector, TEST_EMBED_ENV } from "./../helpers/fake-embed.ts";
 import { type FakeHost, fakeHost } from "../helpers/fake-host.ts";
 import { tempDir } from "./store-helpers.ts";
@@ -195,7 +195,7 @@ test("an answer that is not one usable vector for each text is refused as malfor
     ],
     [
       "too long",
-      body({ data: [row(0, Array(EMBED_MAX_DIMS + 1).fill(1)), row(1, Array(EMBED_MAX_DIMS + 1).fill(1))] }),
+      body({ data: [row(0, Array(KERNEL_MAX_DIMS + 1).fill(1)), row(1, Array(KERNEL_MAX_DIMS + 1).fill(1))] }),
     ],
     [
       "infinite",
@@ -214,12 +214,12 @@ test("an answer that is not one usable vector for each text is refused as malfor
     assert.equal(answer.refused, false, what);
   }
   const longest = await embedTexts(
-    { fetch: body({ data: [row(0, Array(EMBED_MAX_DIMS).fill(1))] }) },
+    { fetch: body({ data: [row(0, Array(KERNEL_MAX_DIMS).fill(1))] }) },
     TARGET,
     ["a"],
     1000,
   );
-  assert.ok(longest.ok && longest.dims === EMBED_MAX_DIMS);
+  assert.ok(longest.ok && longest.dims === KERNEL_MAX_DIMS);
 });
 
 test("an answer body past the bound is refused unread, and a stop signal ends a request at once", async () => {
