@@ -18,13 +18,13 @@ core 负责本地存储：存储的身份标识、日志、blob、reducer、作�
 
 ## 评判网关
 
-网关地址（忽略结尾斜杠后，路径的最后一段不是 `rerank`，路径也不以 `/chat/completions` 结尾）只收到前 20 个 `open` 层级候选；检索的 limit 大于 20 时按 limit 取（最多 50 个）。第 20 个之后的候选另外分批发送，每批最多 20 个，判官太慢时只会丢掉这些批次；回环地址逐批发送，其他地址同时发送。limit 大于 20 的检索在融合前还会把每个查询的候选读到四倍深。检索发一个批量 `POST` 请求，带 `content-type: application/json`，设置密钥时还带 `authorization: Bearer <key>`。问题取显式给定的问题；未给时取第一个非空查询，但若它只是不带句子标点的纯 ASCII 关键词，而后面有自然语言的查询（含 CJK 字符或 `?` 等句子标点），就改用后者：`["lantern wick", "灯芯怎么修剪"]` 按 `灯芯怎么修剪` 评判。`state.passages` 的每一项对应一个 `noul` 问题；两个候选的请求如下：
+网关地址（忽略结尾斜杠后，路径的最后一段不是 `rerank`，路径也不以 `/chat/completions` 结尾）只收到前 20 个 `open` 层级候选；检索的 limit 大于 20 时按 limit 取（最多 50 个）。第 20 个之后的候选另外分批发送，每批最多 20 个（发给 Chat Completions 端点时也一样），判官太慢时只会丢掉这些批次；回环地址逐批发送，其他地址同时发送。重排服务自己逐段对照问题打分，所以整个候选池（最多 50 个）都放在它的一个请求里。limit 大于 20 的检索在融合前还会把每个查询的候选读到四倍深。检索发一个批量 `POST` 请求，带 `content-type: application/json`，设置密钥时还带 `authorization: Bearer <key>`。问题取显式给定的问题；未给时取第一个非空查询，但若它只是不带句子标点的纯 ASCII 关键词，而后面有自然语言的查询（含 CJK 字符或 `?` 等句子标点），就改用后者：`["lantern wick", "灯芯怎么修剪"]` 按 `灯芯怎么修剪` 评判。`state.passages` 的每一项对应一个 `noul` 问题；两个候选的请求如下：
 
 ```json
 {"model":"<model>","state":{"query":"<question>","passages":{"p0":{"document":"<title>","section":"<section>","passage":"<text>"},"p1":{"document":"<title>","section":"<section>","passage":"<text>"}}},"questions":{"p0":{"type":"noul","instructions":"Passage p0 in state.passages contains the information needed to answer state.query"},"p1":{"type":"noul","instructions":"Passage p1 in state.passages contains the information needed to answer state.query"}}}
 ```
 
-得分分别来自 `answers.p0.noul` 等字段。在段落模式中，若有至少两个得分达到 `AGENT_WHISKER_RERANK_THRESHOLD`（默认 0.5），网关再发一个 `choice` 问题 `questions.best`，比较最多八个入围段落，并允许选 `none`。选中 `none`，或它的概率至少为 0.5 时，所有达到阈值的候选（无论是否入围）都被压到阈值以下，回答为不确定；否则用选择及其概率排列入围段落，选中的段落排第一。文档模式跳过第二阶段。
+得分分别来自 `answers.p0.noul` 等字段。在段落模式中，等所有请求都答完后，若有至少两个得分达到 `AGENT_WHISKER_RERANK_THRESHOLD`（默认 0.5），网关再发一个 `choice` 问题 `questions.best`，从所有批次中比较最多八个入围段落，并允许选 `none`：每次检索只有一次决选，不是每 20 个一批各决选一次。选中 `none`，或它的概率至少为 0.5 时，所有达到阈值的候选（无论是否入围）都被压到阈值以下，回答为不确定；否则用选择及其概率排列入围段落，选中的段落排第一。文档模式跳过第二阶段。
 
 使用本地 llama-server 时，可将 `#choice` 加在 `AGENT_WHISKER_RERANK_URL` 地址后，例如 `http://127.0.0.1:8788/v1/systemone#choice`。片段不会发往服务器。这样会直接跳过批量请求；多问题批次返回 HTTP 400、413 或 500 时也会切换到相同流程：每个单选问题比较最多十个候选，必要时再进行一次决选；在这里，选中 `none` 且概率至少为 0.8 时，所有晋级候选（不只八个决赛候选）都降到阈值以下，而由 `AGENT_WHISKER_RERANK_CHOICE_URL` 设置的第二阶段仍会运行上面的决选。`doctor` 的单段探测仍发送 `questions.a`，类型为 `noul`。
 
@@ -48,7 +48,7 @@ AGENT_WHISKER_RERANK_CHOICE_MODEL=clef-flash-4bit AGENT_WHISKER_RERANK_LOCAL=1 a
 
 ## Chat Completions
 
-路径以 `/chat/completions` 结尾的重排地址，例如 `https://api.deepseek.com/chat/completions`，选用评判网关和重排服务之外的第三种格式：检索把问题和候选段落放进一次 Chat Completions 请求，发给 `AGENT_WHISKER_RERANK_MODEL` 指定的模型（DeepSeek 用 `deepseek-flash`），密钥作为 bearer token 发送，再从 JSON 回答里读出得分。请求不带 `user_id`，所以本机的每次检索共享服务商的前缀缓存；它把固定的说明和段落放在问题之前，所以对同一批候选追问时会复用已缓存的前缀。地址的片段设定推理强度，默认 `#high`：`#none` 关闭推理以求最快回答，`#low`、`#high` 和 `#max` 选择一个档位；片段在发送前去掉。`doctor` 的 `rerank` 一行用同样的说明探测这个端点，顺带预热缓存，并显示模型、延迟和服务商从缓存里提供的提示 token 数（`deepseek-flash (chat): 812 ms, cached 1408 tokens`）；模型名为 DeepSeek 已停用的 `deepseek-chat` 或 `deepseek-reasoner` 时，它会给出警告。其他片段一律不发送，`doctor` 会说明原因。不推理（`#none`）时每次请求限时 8 秒、一次检索总共 9 秒；推理时分别是 30 秒和 35 秒。云端地址不是回环地址，所以只发送 `open` 段落。
+路径以 `/chat/completions` 结尾的重排地址，例如 `https://api.deepseek.com/chat/completions`，选用评判网关和重排服务之外的第三种格式：检索把问题和候选段落放进一次 Chat Completions 请求（limit 大于 20 时每 20 个候选一次），发给 `AGENT_WHISKER_RERANK_MODEL` 指定的模型（DeepSeek 用 `deepseek-flash`），密钥作为 bearer token 发送，再从 JSON 回答里读出得分。请求不带 `user_id`，所以本机的每次检索共享服务商的前缀缓存；它把固定的说明和段落放在问题之前，所以对同一批候选追问时会复用已缓存的前缀。地址的片段设定推理强度，默认 `#high`：`#none` 关闭推理以求最快回答，`#low`、`#high` 和 `#max` 选择一个档位；片段在发送前去掉。`doctor` 的 `rerank` 一行用同样的说明探测这个端点，顺带预热缓存，并显示模型、延迟和服务商从缓存里提供的提示 token 数（`deepseek-flash (chat): 812 ms, cached 1408 tokens`）；模型名为 DeepSeek 已停用的 `deepseek-chat` 或 `deepseek-reasoner` 时，它会给出警告。其他片段一律不发送，`doctor` 会说明原因。不推理（`#none`）时每次请求限时 8 秒、一次检索总共 9 秒；推理时分别是 30 秒和 35 秒。云端地址不是回环地址，所以只发送 `open` 段落。
 
 从本地级联迁移过来时，在同一次安装里清掉级联的设置：之后的 `install --apply wrapper` 会保留环境里没有设置的每个携带值，而空值会把它删掉。密钥存进密钥库，从不写进启动脚本：
 

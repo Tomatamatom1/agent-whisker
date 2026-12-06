@@ -418,9 +418,10 @@ test("a limit of 50: stage 1 scores all fifty at threshold 0.21, stage 2 compare
   ingestLamps(store, dir, 50);
   const lexical = store.search({ scopes: ["user"], maxTier: "personal", queries: ["lantern"], limit: 50 }).hits;
   assert.equal(lexical.length, 50, "the list50 candidate window");
-  const sentMarkers = lexical.slice(0, 20).map((hit) => markerIn(hit.text));
-  // Twelve of the twenty pass 0.21 (rising to the last of them); the other eight score 0.2, just under it.
-  const passing = sentMarkers.slice(8);
+  const lexicalMarkers = lexical.map((hit) => markerIn(hit.text));
+  // Twelve pass 0.21, six in the first batch of twenty and three in each of the others, rising to the last of them;
+  // the other thirty-eight score 0.2, just under it.
+  const passing = [8, 9, 10, 11, 12, 13, 25, 26, 27, 44, 45, 46].map((at) => lexicalMarkers[at] ?? "");
   const score = (m: string) => {
     const at = passing.indexOf(m);
     return at < 0 ? 0.2 : 0.3 + at * 0.05;
@@ -432,7 +433,7 @@ test("a limit of 50: stage 1 scores all fifty at threshold 0.21, stage 2 compare
     score,
     choose: (keys, markers) => {
       assert.deepEqual(markers, best8, "the eight best passing candidates, best first");
-      return { choice: keys[markers.indexOf(best8[5] ?? "")] ?? "none" };
+      return { choice: keys[markers.indexOf(best8[2] ?? "")] ?? "none" };
     },
   });
   const host = cascadeHost(dir, cascadeEnv(CLEF_URL, CLEF_MODEL, { [RERANK_ENV.local]: "1" }), fake.fetch);
@@ -444,10 +445,10 @@ test("a limit of 50: stage 1 scores all fifty at threshold 0.21, stage 2 compare
     lexical.map((hit) => markerIn(hit.text)).sort(),
     "every one of the fifty the limit asks for",
   );
-  assert.equal(fake.stage2.length, 1);
+  assert.equal(fake.stage2.length, 1, "one choice over the finalists of all three batches, not one per batch");
   assert.equal(Object.keys(fake.stage2[0]?.state.passages ?? {}).length, 8);
   const order = markersOf(result);
-  assert.equal(order[0], best8[5], "the stage-2 choice leads");
+  assert.equal(order[0], best8[2], "the stage-2 choice, from the third batch, leads");
   assert.ok(result.rerank.applied);
   assert.equal(result.rerank.underThreshold, 38);
   assert.equal(result.rerank.candidates, 50);

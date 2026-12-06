@@ -15,7 +15,7 @@ agent-whisker keeps three things outside any one agent program: one verbatim rec
 - **Proof that retrieval changes outcomes.** Run real tasks with and without the store, and report cost beside success. A tool that does not raise the outcome leaves the MCP tool list.
 - **Proposed edits to your rules and skills.** A correction that recurs across sessions becomes a candidate lint or test. An instruction that no session opened becomes a candidate deletion. agent-whisker reports, and you decide.
 - **Reversed decisions marked.** When a later session reverses a decision, a hit on the old decision points to the new one.
-- **Recall past the words of the query.** For about one question in ten on the maintainer's library, no wording that was tried brings the passage that answers among the candidates. A semantic stage beside the lexical one, off by default, is the open design. Query expansion by a model was measured and is not it.
+- **Recall past the words of the query.** For about one question in ten on the maintainer's library, the exact words of the query miss the passage that answers: it uses a synonym, or another language than the query. Appending unweighted model-written subqueries to the 50-candidate pool displaced about as many found answers as it recovered. How to reach these, by fallback or weighted expansion or by an opt-in local semantic stage beside the lexical one, is the open design.
 - **A standard install.** Node 22, from 22.18, beside the 24 and 26 supported now, and the background service on Linux.
 - **One versioned JSON shape for every CLI result**, so that other programs can build on the CLI.
 
@@ -39,7 +39,6 @@ What agent-whisker leaves out defines what it is when it is finished.
 - **Sync between several writers.**
 - **More behavior inside each agent program.** New work goes into the MCP server, the session collector, the task state and the pointer, not into features of one program.
 - **A sufficiency score on search answers, or a cap on passages per document.** An answer says how many candidates the judge did not read (`unsent`), and a larger `limit` has it read them. Whether the passages are enough is the model's call, and a cap per document hid more answers than it showed.
-- **Query expansion by a model at read time.** It recovered a third of the missed answers and pushed as many found ones out.
 
 ## What this rests on
 
@@ -55,5 +54,5 @@ Measured on the maintainer's machine on 2026-12-05 and 2026-12-06:
 - **Empty answers are rare and recoverable.** In real use, 4 of 110 searches came back empty. After each one, the agent reworded the search and recovered within 8 calls.
 - **The prompt pointer was mostly noise.** Of 16 lines shown in four days, 13 paired words with no topic or answered a turn that no person typed, and agents followed 1. Replayed over 148 real turns, it added a line to 43 of 48 task notifications, all 19 worker briefs and 38 of 81 typed prompts. With the rule that requires a typed prompt and leaves out function words, the same replay adds a line to no notification, no brief and 31 of the 81 typed prompts, none of them on a pair of function words.
 - **Depth is the larger retrieval loss on a large library.** On 110 questions over the maintainer's library, the passage that answers was among the 50 lexical candidates for 93, and past the judge's first 20 for 11 of those. Reading each query four times as deep before fusing finds 98. A cap of 4 passages per document would let the judge see 72 answers instead of 80, because the document that fills the pool is usually the right one.
-- **Rewording does not reach the rest.** Queries a model added recovered 5 or 6 of the 17 missed answers and pushed 4 or 5 found ones out of the candidates. Seven of the 17 lie past rank 200 for every wording tried.
+- **Unweighted rewording trades answers for answers.** Appending unweighted model-written queries to the 50-candidate pool recovered 5 or 6 of the 17 missed answers while pushing 4 or 5 found ones out. Seven of the 17 lay past rank 200 for every wording tried. The trial told the writing model that the library held accounting and tax material, when about 38% of the questions were on AI and computing papers, so it measured unweighted expansion only, not expansion as such.
 - **A precise pointer changes outcomes.** On `personal-over-general`, Sonnet answered correctly 0 of 3 times without a hint, 1 of 3 times with the start line and 2 of 3 times with the prompt pointer. On `stale-file-in-project`, all three setups scored 0 of 3. The agent read the project's file and never checked whether a later session had replaced it.

@@ -10,6 +10,7 @@ import {
   type LibrarySearchQuery,
   type LibrarySearchResult,
   probeRerank,
+  RERANK_ENV,
   startLibrarySearch,
 } from "../../packages/core/src/rerank.ts";
 import type { SearchHit } from "../../packages/core/src/search.ts";
@@ -568,11 +569,11 @@ test("without a threshold the server's scores order every sent candidate, negati
   });
 });
 
-// Open candidates after the first 20 are not sent: they follow the reranked ones in lexical order, with no relevance
-// score, and no count includes them, so candidates − underThreshold − overLimit scored candidates are in the answer.
-test("a limit past 20 has the judge read that many, and a smaller one reports what it did not read", async (t) => {
+// A rerank server scores (query, passage) pairs on its own, so a deeper pool is one request, not batches of 20, and a
+// second stage's choice runs once over it; candidates past the pool keep out of the result and are counted in unsent.
+test("a limit past 20 sends the rerank server one request of that many, with one choice final after it", async (t) => {
   const { dir, store } = setupSearch(t);
-  ingestLamps(store, dir, 25);
+  ingestLamps(store, dir, 50);
   const before = baseline(store).map((hit) => markerIn(hit.text));
   const scores: Record<string, number> = {};
   before.forEach((name, i) => {
@@ -580,21 +581,21 @@ test("a limit past 20 has the judge read that many, and a smaller one reports wh
   });
 
   const host = rankHost(dir, scores);
-  const all = await passages(store, host, { limit: 25 });
-  // The first twenty go as they always did, the other five as a batch of their own.
+  const deeper = await passages(store, host, { limit: 25 });
   assert.deepEqual(
     rankRequests(host).map((request) => request.documents.map(markerIn)),
-    [before.slice(0, 20), before.slice(20)],
+    [before.slice(0, 25)],
   );
-  assert.deepEqual(markersOf(all), [...before].reverse());
-  assert.ok((all.more ?? []).every((item) => item.relevance !== null));
-  assert.deepEqual(all.rerank, {
+  assert.deepEqual(markersOf(deeper), before.slice(0, 25).reverse());
+  assert.ok((deeper.more ?? []).every((item) => item.relevance !== null));
+  assert.deepEqual(deeper.rerank, {
     applied: true,
     candidates: 25,
     underThreshold: 0,
     overLimit: 0,
     ms: 0,
-    inputTokens: 2 * FAKE_POOL_TOKENS,
+    inputTokens: FAKE_POOL_TOKENS,
+    unsent: 25,
   });
 
   const few = await passages(store, rankHost(dir, scores));
@@ -606,71 +607,183 @@ test("a limit past 20 has the judge read that many, and a smaller one reports wh
     overLimit: 12,
     ms: 0,
     inputTokens: FAKE_POOL_TOKENS,
-    unsent: 5,
+    unsent: 30,
   });
+
+  // With a second stage, fifty go in one request and the choice compares the eight best of all fifty once.
+  const choices: string[][] = [];
+  const ranked = rankFetch((request) => request.documents.map((doc) => scores[markerIn(doc)] ?? 0));
+  const cascade = fakeHost({
+    homeDir: dir,
+    env: { ...TEST_RANK_ENV, [RERANK_ENV.choiceUrl]: CHOICE_URL, [RERANK_ENV.choiceModel]: "test/choice" },
+    fetch: async (url, init) => {
+      if (url !== CHOICE_URL) return ranked(url, init);
+      const batch: GatewayBatch = JSON.parse(init.body);
+      const keys = Object.keys(batch.state.passages);
+      choices.push(keys.map((key) => markerIn(batch.state.passages[key]?.passage ?? "")));
+      const pick = keys.find((key) => markerIn(batch.state.passages[key]?.passage ?? "") === before[42]) ?? "none";
+      return Response.json({
+        answers: {
+          best: { choice: pick, probabilities: { ...Object.fromEntries(keys.map((key) => [key, 0.1])), none: 0 } },
+        },
+        usage: { input_tokens: 17 },
+      });
+    },
+  });
+  const all = await passages(store, cascade, { limit: 50 });
+  assert.equal(
+    rankRequests({ ...cascade, fetches: cascade.fetches.filter((sent) => sent.url !== CHOICE_URL) }).length,
+    1,
+  );
+  assert.deepEqual(choices, [before.slice(42).reverse()]);
+  assert.equal(markersOf(all)[0], before[42]);
+  assert.equal(all.rerank.applied && all.rerank.candidates, 50);
+});
+
+const CHOICE_URL = "https://choice.test/v1/judge";
+
+/**
+ * A fetch for a judge gateway: noul batches scored by score(marker), where a status fails the batch, and choice
+ * questions answered by choose(markers) with the chosen marker or "none". Records each request's URL, kind and markers.
+ */
+function judgeFetch(
+  score: (marker: string) => number | { status: number },
+  choose: (markers: string[]) => string = () => "none",
+): { fetch: HostFetch; requests: { url: string; kind: "noul" | "choice"; markers: string[] }[] } {
+  const requests: { url: string; kind: "noul" | "choice"; markers: string[] }[] = [];
+  const fetch: HostFetch = async (url, { body }) => {
+    const batch: GatewayBatch = JSON.parse(body);
+    const keys = Object.keys(batch.state.passages);
+    const markers = keys.map((key) => markerIn(batch.state.passages[key]?.passage ?? ""));
+    if (batch.questions.best) {
+      requests.push({ url, kind: "choice", markers });
+      const chosen = choose(markers);
+      const choice = keys[markers.indexOf(chosen)] ?? "none";
+      const probabilities = Object.fromEntries(keys.map((key) => [key, key === choice ? 0.9 : 0.01]));
+      return Response.json({
+        answers: { best: { choice, probabilities: { ...probabilities, none: choice === "none" ? 0.9 : 0 } } },
+        usage: { input_tokens: 17 },
+      });
+    }
+    requests.push({ url, kind: "noul", markers });
+    const scored = markers.map(score);
+    const failure = scored.find((value) => typeof value !== "number");
+    if (failure !== undefined && typeof failure !== "number") return new Response("{}", { status: failure.status });
+    return Response.json({
+      answers: Object.fromEntries(keys.map((key, index) => [key, { noul: scored[index] }])),
+      usage: { input_tokens: 41 },
+    });
+  };
+  return { fetch, requests };
+}
+
+// A judge gateway reads a deeper pool in batches of 20 and asks its choice question once, over the eight best passing
+// candidates of every batch, so an answer in the third batch can beat the first batch's best.
+test("a gateway at a limit of 50 scores batches of 20, 20 and 10 and runs one choice final over all of them", async (t) => {
+  const { dir, store } = setupSearch(t);
+  ingestLamps(store, dir, 50);
+  const before = baseline(store).map((hit) => markerIn(hit.text));
+  const stage1: Record<string, number> = Object.fromEntries([
+    ...before.slice(0, 5).map((name) => [name, 0.9]),
+    [before[25], 0.8],
+    [before[30], 0.95],
+    [before[45], 0.7],
+    [before[47], 0.85],
+  ]);
+  const finalists = [30, 0, 1, 2, 3, 4, 47, 25].map((at) => before[at]);
+
+  for (const [label, env, finalUrl] of [
+    ["one stage", TEST_RERANK_ENV, TEST_RERANK_ENV.AGENT_WHISKER_RERANK_URL],
+    [
+      "two stages",
+      { ...TEST_RERANK_ENV, [RERANK_ENV.choiceUrl]: CHOICE_URL, [RERANK_ENV.choiceModel]: "test/choice" },
+      CHOICE_URL,
+    ],
+  ] as const) {
+    const judge = judgeFetch(
+      (name) => stage1[name] ?? 0.1,
+      () => before[47] ?? "",
+    );
+    const result = await passages(store, fakeHost({ homeDir: dir, env, fetch: judge.fetch }), { limit: 50 });
+    const noul = judge.requests.filter((request) => request.kind === "noul");
+    assert.deepEqual(
+      noul.map((request) => request.markers),
+      [before.slice(0, 20), before.slice(20, 40), before.slice(40)],
+      label,
+    );
+    assert.ok(
+      noul.every((request) => request.url === TEST_RERANK_ENV.AGENT_WHISKER_RERANK_URL),
+      label,
+    );
+    const choices = judge.requests.filter((request) => request.kind === "choice");
+    assert.deepEqual(choices, [{ url: finalUrl, kind: "choice", markers: finalists }], label);
+    assert.equal(markersOf(result)[0], before[47], label);
+    assert.ok(result.rerank.applied);
+    assert.equal(result.rerank.candidates, 50, label);
+    assert.equal(result.rerank.inputTokens, 3 * 41 + 17, label);
+  }
+
+  // A none verdict of that one final puts every passing candidate, in each batch, under the threshold.
+  const none = judgeFetch((name) => stage1[name] ?? 0.1);
+  const unsure = await passages(store, fakeHost({ homeDir: dir, env: TEST_RERANK_ENV, fetch: none.fetch }), {
+    limit: 50,
+  });
+  assert.equal(none.requests.filter((request) => request.kind === "choice").length, 1);
+  assert.equal(unsure.confident, false);
+  assert.equal(unsure.rerank.applied && unsure.rerank.underThreshold, 47);
 });
 
 // A deeper pool can only add to what the pool of 20 gives: when a later batch fails, the first batch's judgment
 // stands and the candidates of the failed batch are unread, as they were before the pool followed the limit.
-test("a batch past the first that fails leaves the first batch's judgment and its own candidates unread", async (t) => {
+test("a gateway batch past the first that fails leaves the first batch's judgment and its own candidates unread", async (t) => {
   const { dir, store } = setupSearch(t);
   ingestLamps(store, dir, 45);
   const before = baseline(store).map((hit) => markerIn(hit.text));
   const scores: Record<string, number> = {};
   before.forEach((name, i) => {
-    scores[name] = i / 100;
+    scores[name] = 0.5 + i / 100;
   });
-  const remote = fakeHost({
-    homeDir: dir,
-    env: TEST_RANK_ENV,
-    fetch: rankFetch((request) =>
-      request.documents.some((doc) => markerIn(doc) === before[20])
-        ? { status: 503 }
-        : request.documents.map((doc) => scores[markerIn(doc)] ?? 0),
-    ),
-  });
-  const result = await passages(store, remote, { limit: 45 });
-  // Three batches went out: 20, 20 and 5. The second failed.
-  assert.deepEqual(
-    rankRequests(remote)
-      .map((request) => request.documents.length)
-      .sort((a, b) => b - a),
-    [20, 20, 5],
+  const remote = judgeFetch(
+    (name) => (name === before[20] ? { status: 503 } : (scores[name] ?? 0)),
+    (markers) => markers[0] ?? "",
   );
-  assert.deepEqual(result.rerank, {
-    applied: true,
-    candidates: 25,
-    underThreshold: 0,
-    overLimit: 0,
-    ms: 0,
-    inputTokens: 2 * FAKE_POOL_TOKENS,
-    unsent: 20,
+  const result = await passages(store, fakeHost({ homeDir: dir, env: TEST_RERANK_ENV, fetch: remote.fetch }), {
+    limit: 45,
   });
+  // Three batches went out: 20, 20 and 5. The second failed; the final compared candidates of the other two.
+  assert.deepEqual(
+    remote.requests.map((request) => [request.kind, request.markers.length]),
+    [
+      ["noul", 20],
+      ["noul", 20],
+      ["noul", 5],
+      ["choice", 8],
+    ],
+  );
+  assert.ok(result.rerank.applied);
+  assert.equal(result.rerank.candidates, 25);
+  assert.equal(result.rerank.unsent, 20);
   const judged = new Set([...before.slice(0, 20), ...before.slice(40)]);
-  const order = markersOf(result);
-  assert.deepEqual(new Set(order), new Set(before), "every candidate is still returned");
+  assert.deepEqual(new Set(markersOf(result)), new Set(before), "every candidate is still returned");
   for (const item of [...result.hits, ...(result.more ?? [])]) {
     const name = "text" in item ? markerIn(item.text) : markerIn(item.source);
     assert.equal(item.relevance !== null, judged.has(name), name);
   }
 
   // A loopback judge gets one batch at a time and no more once one fails: its first failing leaves the search unranked.
-  const local = fakeHost({
-    homeDir: dir,
-    env: { ...TEST_RANK_ENV, AGENT_WHISKER_RERANK_URL: "http://127.0.0.1:9/v1/rerank" },
-    fetch: rankFetch(() => ({ status: 503 })),
-  });
-  const unranked = await passages(store, local, { limit: 45 });
+  const env = { ...TEST_RERANK_ENV, AGENT_WHISKER_RERANK_URL: "http://127.0.0.1:9/v1/judge" };
+  const local = judgeFetch(() => ({ status: 503 }));
+  const unranked = await passages(store, fakeHost({ homeDir: dir, env, fetch: local.fetch }), { limit: 45 });
   assert.equal(unranked.rerank.applied, false);
-  assert.equal(local.fetches.length, 1);
-  // Its second failing after the first answered keeps the first twenty judged and sends no third.
-  const half = fakeHost({
-    homeDir: dir,
-    env: { ...TEST_RANK_ENV, AGENT_WHISKER_RERANK_URL: "http://127.0.0.1:9/v1/rerank" },
-    fetch: rankFetch((request, nth) => (nth === 0 ? request.documents.map(() => 0.9) : { status: 503 })),
-  });
-  const kept = await passages(store, half, { limit: 45 });
-  assert.equal(half.fetches.length, 2);
+  assert.equal(local.requests.length, 1);
+  // Its second failing after the first answered keeps the first twenty judged, sends no third, and runs the final.
+  let nth = 0;
+  const half = judgeFetch(() => (nth++ < 20 ? 0.9 : { status: 503 }));
+  const kept = await passages(store, fakeHost({ homeDir: dir, env, fetch: half.fetch }), { limit: 45 });
+  assert.deepEqual(
+    half.requests.map((request) => request.kind),
+    ["noul", "noul", "choice"],
+  );
   assert.equal(kept.rerank.applied && kept.rerank.candidates, 20);
   assert.equal(kept.rerank.applied && kept.rerank.unsent, 25);
 });
