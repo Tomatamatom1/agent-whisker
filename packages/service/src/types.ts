@@ -27,14 +27,15 @@ export type ServiceSessionsReport =
 
 /**
  * What the vector half of a round did (the semantic stage, core's syncVectors), atMs being host.now() when it ended:
- * core's VectorSyncResult without its duration. state is done (nothing pending), paused (the 30 s budget or a stop
+ * core's VectorSyncResult without its duration. The vector half writes it as lastVectors and stateFields reads it
+ * back, field by field, as this type. state is done (nothing pending), paused (the 30 s budget or a stop
  * ended it with work left, so the next round starts on the next tick) or failed (the endpoint failed three requests in
  * a row, or a store step threw: reason says which). model is the model the half embedded for; embedded and failed are
  * what this half alone embedded and recorded as failed (documents the endpoint would not take, which are not tried
  * again until their text or the model changes); pending is what was left when it ended. After a store step's error,
  * embedded and failed are zero (what the half wrote before it is not counted) and pending is the last plan's.
  */
-export type ServiceVectorsReport = {
+export type RecordedVectors = {
   atMs: number;
   state: "done" | "paused" | "failed";
   model: string;
@@ -70,7 +71,7 @@ export type ServiceState = {
   version?: string;
   lastRoundMs?: number;
   lastSessions?: ServiceSessionsReport;
-  lastVectors?: ServiceVectorsReport;
+  lastVectors?: RecordedVectors;
 };
 
 /**

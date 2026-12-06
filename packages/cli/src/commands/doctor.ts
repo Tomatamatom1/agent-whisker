@@ -150,6 +150,7 @@ import { clientStepId, NOT_VERIFIED_ON_WINDOWS, PROGRAMS, piTwiceText, ruleStepI
 import {
   foreignLauncher,
   keptCredentialText,
+  LAUNCHER_URLS,
   launcherNode,
   notWrittenText,
   plainHttpText,
@@ -894,11 +895,7 @@ function launcherWithKey(
     };
   }
   const part = launcherPart(host, wrapper, read);
-  const credential = [
-    keptCredentialText(wrapper, read.values[RERANK_ENV.url]),
-    keptCredentialText(wrapper, read.values[RERANK_ENV.choiceUrl], RERANK_ENV.choiceUrl),
-    keptCredentialText(wrapper, read.values[EMBED_ENV.url], EMBED_ENV.url),
-  ]
+  const credential = LAUNCHER_URLS.map((carried) => keptCredentialText(wrapper, read.values[carried.name], carried))
     .filter((part) => part !== "")
     .join("; ");
   if (credential === "") return part;

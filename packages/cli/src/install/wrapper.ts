@@ -226,7 +226,7 @@ function queryCredential(url: string | undefined): string | null {
  * tail of install's refusal and doctor's warning, after "set <name> to the address without ..."). The rerank URLs have a
  * key, which install keeps in the key store; the semantic stage sends none, so its URL needs an address that needs none.
  */
-type LauncherUrl = { name: string; what: string; instead: string; queryNote?: string };
+export type LauncherUrl = { name: string; what: string; instead: string; queryNote?: string };
 
 const RERANK_KEY_INSTEAD = `, and give the key in ${RERANK_ENV.key}, which install keeps in the key store (by default the Keychain)`;
 
@@ -234,7 +234,7 @@ const RERANK_KEY_INSTEAD = `, and give the key in ${RERANK_ENV.key}, which insta
 const RERANK_KEY_SENT = " and which is sent as a bearer token";
 
 /** The URLs the launcher may carry, each with what its texts call it, in the order they are looked at. */
-const LAUNCHER_URLS: readonly LauncherUrl[] = [
+export const LAUNCHER_URLS: readonly LauncherUrl[] = [
   { name: RERANK_ENV.url, what: "a rerank URL", instead: RERANK_KEY_INSTEAD, queryNote: RERANK_KEY_SENT },
   { name: RERANK_ENV.choiceUrl, what: "a rerank choice URL", instead: RERANK_KEY_INSTEAD, queryNote: RERANK_KEY_SENT },
   {
@@ -290,16 +290,14 @@ export function launcherUrlRefusal(
 }
 
 /**
- * The warning doctor's wrapper row adds when the launcher at wrapper carries url (its kept rerank URL, or with name
- * RERANK_ENV.choiceUrl its kept choice URL, or with EMBED_ENV.url its kept embedding URL) with a credential in its
- * query (queryCredential), naming the parameter and the fix, never its value; "" otherwise. Such a launcher is left as
- * it is: install refuses only a URL given to it (launcherUrlRefusal). Pure.
+ * The warning doctor's wrapper row adds when the launcher at wrapper carries url, its kept value of the variable carried
+ * names (an entry of LAUNCHER_URLS), with a credential in its query (queryCredential), naming the parameter and the fix,
+ * never its value; "" otherwise. Such a launcher is left as it is: install refuses only a URL given to it
+ * (launcherUrlRefusal). Pure.
  */
-export function keptCredentialText(wrapper: string, url: string | undefined, name: string = RERANK_ENV.url): string {
+export function keptCredentialText(wrapper: string, url: string | undefined, carried: LauncherUrl): string {
   const param = queryCredential(url);
   if (param === null) return "";
-  const carried = LAUNCHER_URLS.find((entry) => entry.name === name) ?? LAUNCHER_URLS[0];
-  if (carried === undefined) return "";
   return `${wrapper} carries ${carried.what} with a credential in its query (the parameter ${param}), which every local user can read; ${queryCredentialFix(carried)}, when you run ${LAUNCHER_NAME} install --apply wrapper`;
 }
 

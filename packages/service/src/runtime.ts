@@ -37,12 +37,12 @@ import {
   writeState,
 } from "./files.ts";
 import type {
+  RecordedVectors,
   RunServiceOptions,
   RunServiceOutcome,
   ServiceSessionsReport,
   ServiceState,
   ServiceStatus,
-  ServiceVectorsReport,
 } from "./types.ts";
 
 /** Work-check interval in milliseconds: 2000. */
@@ -325,7 +325,7 @@ async function vectorHalf(
     }
   };
   let pending = { documents: 0, chunks: 0 };
-  let report: Omit<ServiceVectorsReport, "atMs">;
+  let report: Omit<RecordedVectors, "atMs">;
   try {
     const result = await syncVectors(host, settings, withStore, {
       budgetMs: VECTOR_BUDGET_MS,

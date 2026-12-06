@@ -14,7 +14,7 @@ import {
   sqliteErrcode,
   writeFileAtomic,
 } from "@agent-whisker/core";
-import type { ServiceState } from "./types.ts";
+import type { RecordedVectors, ServiceState } from "./types.ts";
 
 /** Service paths for a store, all absolute when home is absolute. */
 export type ServicePaths = {
@@ -205,17 +205,6 @@ export type RecordedSessions =
       off: string[];
     }
   | { atMs: number | undefined; failure: RecordedFailure };
-
-/** What the vector half last did, as stateFields reads lastVectors (types.ts's ServiceVectorsReport, checked). */
-export type RecordedVectors = {
-  atMs: number;
-  state: "done" | "paused" | "failed";
-  model: string;
-  embedded: { documents: number; chunks: number };
-  failed: number;
-  pending: { documents: number; chunks: number };
-  reason?: string;
-};
 
 /** The fields of service.json beyond the process's own that status and doctor show, as stateFields gives them. */
 type StateFields = {
