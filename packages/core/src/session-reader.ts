@@ -20,6 +20,13 @@ export type LineReader = {
   /** Prefix a session file's name must have besides the `.jsonl` extension; "" accepts every `.jsonl` file. */
   readonly fileNamePrefix: string;
   /**
+   * `zstd`: the program also compresses a session file it has finished with, replacing `<name>.jsonl` by `<name>.jsonl.zst`
+   * whole, so a `.jsonl.zst` file is the same session as the `.jsonl` one of its name, read through a decompressing stream
+   * and never written out. Its positions are those of the decompressed lines. A listing holds one of the two for a name:
+   * the plain file when both exist.
+   */
+  readonly compression?: "zstd";
+  /**
    * Interprets one line already parsed as a JSON object: recognized lines give items and facts, anything else is
    * unknown or bad and is counted as skipped. Pure and non-throwing; part of what rev covers.
    */

@@ -5,7 +5,9 @@
 // goes through the row's reader (the interface in session-reader.ts); sessions.ts owns retention and search and opens
 // no source file itself.
 // This module does not write files. A line reader skips unknown, invalid, and oversized lines, defers an unfinished
-// final line, and reads bounded chunks because tool results can make files hundreds of megabytes.
+// final line, and reads bounded chunks because tool results can make files hundreds of megabytes. A file its program
+// compressed (LineReader.compression) is read the same way through a stream of its decompressed bytes (zstd-stream.ts),
+// never unpacked to a file.
 //
 // Emit user and assistant text, tool calls and the agent program's own summaries for indexing, and the titles a source
 // gives a session; user text includes what the program delivered to a session at work (a prompt typed while the agent
@@ -49,6 +51,7 @@ import type {
   SourceVersion,
 } from "./session-reader.ts";
 import { isPlainObject as isRecord } from "./validation.ts";
+import { openZstd, ZstdError, type ZstdStream } from "./zstd-stream.ts";
 
 /** One agent program whose session files are read: one row of SESSION_SOURCES. */
 export type SessionSource = {
@@ -169,9 +172,16 @@ export const SESSION_SOURCES = [
   {
     id: "codex",
     name: "Codex",
-    rev: 3,
+    // rev 4 reads the rollouts Codex compressed to .jsonl.zst, and knows magpie_reasoning and tool_search_call items.
+    rev: 4,
     root: { variable: "CODEX_HOME", reading: codexReading, home: [".codex"], leaf: "sessions" },
-    reader: { kind: "lines", fileNamePrefix: "rollout-", line: codexLine, links: codexLinks },
+    reader: {
+      kind: "lines",
+      fileNamePrefix: "rollout-",
+      compression: "zstd",
+      line: codexLine,
+      links: codexLinks,
+    },
     mainDepth: null,
     backfill: "source",
     childAlias: { nativeId: true, agentId: [] },
@@ -508,6 +518,18 @@ const MAX_DEPTH = 6;
 /** File read chunk size in bytes. */
 const CHUNK_BYTES = 1024 * 1024;
 
+/**
+ * What a program that compresses its session files (LineReader.compression) adds to the name of a finished one:
+ * `<name>.jsonl` becomes `<name>.jsonl.zst`.
+ */
+const ZSTD_EXTENSION = ".zst";
+const COMPRESSED_SUFFIX = `.jsonl${ZSTD_EXTENSION}`;
+
+/** Whether path names a compressed session file (LineReader.compression). */
+function compressedPath(path: string): boolean {
+  return path.endsWith(COMPRESSED_SUFFIX);
+}
+
 // ---------------------------------------------------------------------------
 // Directories
 // ---------------------------------------------------------------------------
@@ -662,7 +684,9 @@ export function isDirectory(path: string): boolean {
 
 /**
  * List the session files under a harness root by path, as its row's reader finds them: for a line reader, regular
- * .jsonl files whose names start with its fileNamePrefix, at most six levels deep; for a record reader, the regular
+ * .jsonl files whose names start with its fileNamePrefix, at most six levels deep, and for a row whose program compresses
+ * them (compression) the .jsonl.zst files too, whose rel is that of the .jsonl file they replaced (without `.zst`),
+ * so that the session keeps its id, and which are left out where the .jsonl file is there too; for a record reader, the regular
  * files of its directories whose names have its suffix, with the version its stamp gives. Do not follow symlinks.
  * Inspect at most 200,000 entries. Return an empty list for an absent root. Ignore entries that disappear during
  * listing (ENOENT or ENOTDIR); propagate other filesystem errors. Read-only.
@@ -684,6 +708,7 @@ export function listSessionFiles(harness: Harness, root: string): SessionFile[] 
       if (isErrno(error, "ENOENT") || isErrno(error, "ENOTDIR")) continue;
       throw error;
     }
+    const names = new Set(entries.map((entry) => entry.name));
     for (const entry of entries) {
       if (++visited > MAX_DIR_ENTRIES) break;
       const path = join(dir, entry.name);
@@ -691,12 +716,17 @@ export function listSessionFiles(harness: Harness, root: string): SessionFile[] 
         if (depth + 1 < MAX_DEPTH) stack.push({ dir: path, depth: depth + 1 });
         continue;
       }
-      if (!entry.isFile() || !entry.name.endsWith(".jsonl") || !entry.name.startsWith(prefix)) continue;
+      const packed = reader.compression === "zstd" && entry.name.endsWith(COMPRESSED_SUFFIX);
+      if (!entry.isFile() || !(packed || entry.name.endsWith(".jsonl")) || !entry.name.startsWith(prefix)) continue;
+      // A name is one session: its plain file when both exist, which is the one the program is still writing, or whose
+      // compression is not finished.
+      if (packed && names.has(entry.name.slice(0, -ZSTD_EXTENSION.length))) continue;
       try {
         const stats = statSync(path);
+        const rel = relative(root, path).split(sep).join("/");
         files.push({
           path,
-          rel: relative(root, path).split(sep).join("/"),
+          rel: packed ? rel.slice(0, -ZSTD_EXTENSION.length) : rel,
           size: stats.size,
           mtimeUs: mtimeUs(stats.mtimeMs),
         });
@@ -796,7 +826,47 @@ export function sessionIdOf(harness: Harness, rel: string): string {
 // ---------------------------------------------------------------------------
 
 /**
- * Read [start, end) from fd and call onLine for every newline-terminated line
+ * Where a line file's bytes come from: read up to length bytes at position into buffer and return how many, 0 at the
+ * end of the file. A file on disk (fileBytes) takes any position; a compressed one (zstdBytes) is read forward.
+ */
+type ByteSource = (buffer: Buffer, position: number, length: number) => number;
+
+/** The bytes of the open file fd, read by position. */
+const fileBytes =
+  (fd: number): ByteSource =>
+  (buffer, position, length) =>
+    readSync(fd, buffer, 0, length, position);
+
+/**
+ * The decompressed bytes of the open Zstandard file fd, whose first size bytes are the version read, and the reader
+ * that stops its stream. The stream starts with the first read and goes forward only (a read at the position after the
+ * last one it gave, as a scan reads); a read at another position starts it again and decompresses up to there. Reading
+ * throws ZstdError for a file that is damaged or cut short.
+ */
+function zstdBytes(fd: number, size: number): { source: ByteSource; close(): void } {
+  let stream: ZstdStream | null = null;
+  let at = 0;
+  const skipped = Buffer.allocUnsafe(CHUNK_BYTES);
+  return {
+    source(buffer, position, length) {
+      if (stream === null || position < at) {
+        stream?.close();
+        stream = openZstd(fd, size);
+        at = 0;
+      }
+      for (let n = 1; at < position && n > 0; at += n)
+        n = stream.read(skipped.subarray(0, Math.min(CHUNK_BYTES, position - at)));
+      if (at < position) return 0;
+      const read = stream.read(buffer.subarray(0, length));
+      at += read;
+      return read;
+    },
+    close: () => stream?.close(),
+  };
+}
+
+/**
+ * Read [start, end) from source and call onLine for every newline-terminated line
  * with its bytes (null if oversized), offset, and length excluding the newline.
  * Do not buffer oversized lines or emit an unfinished final line. Stop if
  * onLine returns true or the file shrinks. Return the end offset after the last
@@ -807,7 +877,7 @@ export function sessionIdOf(harness: Harness, rel: string): string {
  * Read-only; work is bounded by end - start.
  */
 function forEachLine(
-  fd: number,
+  source: ByteSource,
   start: number,
   end: number,
   onLine: (line: Buffer | null, offset: number, bytes: number) => boolean | undefined,
@@ -824,7 +894,7 @@ function forEachLine(
   let pending = 0;
   let huge = false;
   while (position < end) {
-    const read = readSync(fd, buffer, 0, Math.min(CHUNK_BYTES, end - position), position);
+    const read = source(buffer, position, Math.min(CHUNK_BYTES, end - position));
     if (read <= 0) break;
     let from = 0;
     while (from < read) {
@@ -869,15 +939,15 @@ function forEachLine(
 }
 
 /**
- * Return the undigested SHA-256 Hash of the first bytes bytes of fd, or null if
+ * Return the undigested SHA-256 Hash of the first bytes bytes of source, or null if
  * the file is shorter. Read-only; work is bounded by the requested length.
  */
-function hashHead(fd: number, bytes: number): Hash | null {
+function hashHead(source: ByteSource, bytes: number): Hash | null {
   const hash = createHash("sha256");
   const buffer = Buffer.allocUnsafe(CHUNK_BYTES);
   let position = 0;
   while (position < bytes) {
-    const read = readSync(fd, buffer, 0, Math.min(CHUNK_BYTES, bytes - position), position);
+    const read = source(buffer, position, Math.min(CHUNK_BYTES, bytes - position));
     if (read <= 0) return null;
     hash.update(buffer.subarray(0, read));
     position += read;
@@ -1052,7 +1122,9 @@ function openRecords(reader: RecordReader, path: string, rel: string, now: numbe
 
 /**
  * A line file open as a Reading, at the version fstat gives at open; null when it is gone (ENOENT). A blank line is
- * no record; a line that is not a JSON object is bad. Propagates other filesystem errors.
+ * no record; a line that is not a JSON object is bad. A compressed file (compressedPath) is read as its decompressed
+ * lines are, by their positions and to the end of the stream, and one that is damaged or cut short (ZstdError) makes
+ * matches and settled false, as a record file whose read failed does. Propagates other filesystem errors.
  */
 function openLines(reader: LineReader, path: string, rel: string): Reading | null {
   let fd: number;
@@ -1071,6 +1143,11 @@ function openLines(reader: LineReader, path: string, rel: string): Reading | nul
   }
   const size = stats.size;
   const links = { found: reader.links(rel) };
+  // The size of a compressed file is its version, not a bound on the positions of its lines.
+  const packed = compressedPath(path) ? zstdBytes(fd, size) : null;
+  const source = packed?.source ?? fileBytes(fd);
+  const limit = packed === null ? size : Number.POSITIVE_INFINITY;
+  let failed = false;
   // The undigested hash of the bytes before hashed; hashed is -1 while no hash is held.
   let hash: Hash | null = null;
   let hashed = -1;
@@ -1080,24 +1157,37 @@ function openLines(reader: LineReader, path: string, rel: string): Reading | nul
     facts: NO_FACTS,
     prefix(end) {
       if (end !== hashed) {
-        hash = hashHead(fd, end);
+        try {
+          hash = hashHead(source, end);
+        } catch (error) {
+          if (!(error instanceof ZstdError)) throw error;
+          failed = true;
+          hash = null;
+        }
         hashed = hash === null ? -1 : end;
       }
       return hash === null ? "" : hash.copy().digest("hex");
     },
     records(start, end, each) {
       const running = hash !== null && hashed === start ? { hash } : undefined;
-      const next = forEachLine(
-        fd,
-        start,
-        Math.min(end, size),
-        (line, offset, bytes) => {
-          if (line === null) return each(offset, bytes, HUGE, false);
-          const verdict = lineVerdict(reader, rel, line, links);
-          return verdict === null ? undefined : each(offset, bytes, verdict, false);
-        },
-        running,
-      );
+      let next: number;
+      try {
+        next = forEachLine(
+          source,
+          start,
+          Math.min(end, limit),
+          (line, offset, bytes) => {
+            if (line === null) return each(offset, bytes, HUGE, false);
+            const verdict = lineVerdict(reader, rel, line, links);
+            return verdict === null ? undefined : each(offset, bytes, verdict, false);
+          },
+          running,
+        );
+      } catch (error) {
+        if (!(error instanceof ZstdError)) throw error;
+        failed = true;
+        return start;
+      }
       if (running !== undefined) {
         hash = running.hash;
         hashed = next;
@@ -1107,10 +1197,16 @@ function openLines(reader: LineReader, path: string, rel: string): Reading | nul
     links: () => links.found,
     matches(version) {
       const now = fstatSync(fd);
-      return now.isFile() && now.size === version.size && mtimeUs(now.mtimeMs) === version.mtimeUs;
+      return !failed && now.isFile() && now.size === version.size && mtimeUs(now.mtimeMs) === version.mtimeUs;
     },
-    settled: () => true,
-    close: () => closeSync(fd),
+    settled: () => !failed,
+    close: () => {
+      try {
+        packed?.close();
+      } finally {
+        closeSync(fd);
+      }
+    },
   };
 }
 
@@ -1315,9 +1411,11 @@ const CODEX_IGNORED: ReadonlySet<string> = new Set([
 ]);
 const CODEX_IGNORED_ITEMS: ReadonlySet<string> = new Set([
   "reasoning",
+  "magpie_reasoning",
   "additional_tools",
   "agent_message",
   "configuration_update",
+  "tool_search_call",
 ]);
 
 /**
@@ -1977,8 +2075,8 @@ export type ParsedTail = {
  *
  * Title by titleOf, from the source's titles (a record source's index gives a generated one) and the entries.
  * Detect subagents from metadata or from a path deeper than the row's mainDepth; links come from the reader's links.
- * Return null for a missing file, and for a record file that cannot be read this round or changed while it was read;
- * propagate other filesystem errors.
+ * Return null for a missing file, for a record file that cannot be read this round or changed while it was read, and
+ * for a compressed file that is damaged or cut short (a program still writing it); propagate other filesystem errors.
  */
 export function parseSessionFile(
   harness: Harness,
@@ -2044,7 +2142,8 @@ export function parseSessionFile(
  * Resume a session file at the saved position under the same rules as full parsing, through its row's reader: require
  * a matching fingerprint of what lies before it and, for a line file, which only grows, growth; return changed if
  * verification fails so the caller reparses. Hashing the prefix still avoids parsing its records again and rebuilding
- * their entries. A database can get smaller without losing a record, so a record file needs no growth. Read-only.
+ * their entries. A database can get smaller without losing a record, so a record file needs no growth. A compressed file
+ * is replaced whole, never appended to, so it is always changed. Read-only.
  * Return null for a missing file and for a record file that cannot be read this round or changed while it was read;
  * propagate other filesystem errors.
  */
@@ -2059,7 +2158,11 @@ export function resumeSessionFile(
   const reading = openReading(source, path, rel, now);
   if (reading === null) return null;
   try {
-    if (source.reader.kind === "lines" && (reading.version.size <= from.size || from.parsed > from.size))
+    // A compressed file is replaced whole, never appended to: its size says nothing of how far the retained copy reaches.
+    if (
+      source.reader.kind === "lines" &&
+      (compressedPath(path) || reading.version.size <= from.size || from.parsed > from.size)
+    )
       return "changed";
     const fingerprint = reading.prefix(from.parsed);
     if (!reading.settled()) return null;
@@ -2334,13 +2437,15 @@ export function keptTextOf(source: SessionSource, item: LineItem): string | null
 /**
  * For link backfill: the links of the complete lines in the first MiB of harness's session file at path (its line
  * reader's links, merged in order), stopping at the first that gives a parent. Do not replace dialogue. Return null
- * when the file is gone or is not the one identity names (sourceIdentity), before or after reading. Read-only;
+ * when the file is gone or is not the one identity names (sourceIdentity), before or after reading, and for a
+ * compressed file, whose links come from its full parse. Read-only;
  * propagates other filesystem errors.
  */
 export function sourceLinks(harness: Harness, path: string, rel: string, identity: string): SessionLinks | null {
   const reader = sessionSource(harness).reader;
-  // A record source's links are facts, read again at every sync; its row backfills nothing.
-  if (reader.kind !== "lines") return null;
+  // A record source's links are facts, read again at every sync; its row backfills nothing. A compressed file's links
+  // come from its full parse: it is replaced whole, never read for the first MiB alone.
+  if (reader.kind !== "lines" || compressedPath(path)) return null;
   let fd: number;
   try {
     fd = openSync(path, "r");
@@ -2353,7 +2458,7 @@ export function sourceLinks(harness: Harness, path: string, rel: string, identit
     if (!stats.isFile() || identity !== identityOf(stats)) return null;
     let links: SessionLinks = {};
     // Math.min on the bigint size would throw; Number() of a size past 2^53 rounds, but never below the cap.
-    forEachLine(fd, 0, Math.min(Number(stats.size), 1024 * 1024), (line) => {
+    forEachLine(fileBytes(fd), 0, Math.min(Number(stats.size), 1024 * 1024), (line) => {
       if (line === null) return;
       const value = parseObject(line);
       if (value !== null) links = { ...links, ...reader.links(rel, value) };
