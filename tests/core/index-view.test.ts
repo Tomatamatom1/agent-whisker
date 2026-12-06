@@ -1,4 +1,4 @@
-// Tests the index view: the document profile, the two repair operators, and the insert-only driver.
+// Tests the index view: the document profile, the three repair operators, and the insert-only driver.
 // Fixtures are made-up sentences carrying the extraction defects; expected views are written literally.
 // The token checks query a real in-memory FTS5 table built from schema.ts's CHUNK_FTS_DDL, because only the
 // tokenizer can prove that the view keeps every stored token and makes the repaired word searchable.
@@ -23,6 +23,9 @@ import { buildMatch, tokenizeForIndex } from "../../packages/core/src/tokenize.t
 const FOUR_HITS = "The coe¢ cient is su¢ cient, and di¤erent e¤ects follow.";
 // One more hit, o¤e, reaches the threshold of five.
 const FIVE_HITS = `${FOUR_HITS} We o¤er more.`;
+
+/** The small-caps part of the profile of a document without letter-spaced pairs. */
+const NO_SMALL_CAPS = { smallCapsPairs: 0, smallCaps: false };
 
 /** A document that passes the tex-ligatures guard. */
 const GUARDED: ViewProfile = profileText(FIVE_HITS);
@@ -149,15 +152,15 @@ function isSubsequence(part: readonly string[], whole: readonly string[]): boole
 // ---------------------------------------------------------------------------
 
 test("a document with five ligature signature hits passes the guard and one with four does not", () => {
-  // Pinning v1 makes a rule change without a revision bump visible here.
-  assert.equal(INDEX_VIEW_REV, "v1");
-  assert.deepEqual(profileText(FOUR_HITS), { texSignatureHits: 4, texLigatures: false });
-  assert.deepEqual(profileText(FIVE_HITS), { texSignatureHits: 5, texLigatures: true });
+  // Pinning v2 makes a rule change without a revision bump visible here.
+  assert.equal(INDEX_VIEW_REV, "v2");
+  assert.deepEqual(profileText(FOUR_HITS), { ...NO_SMALL_CAPS, texSignatureHits: 4, texLigatures: false });
+  assert.deepEqual(profileText(FIVE_HITS), { ...NO_SMALL_CAPS, texSignatureHits: 5, texLigatures: true });
   // Not hits, even repeated: ¤ between math-italic letters (U+1D44E, U+1D44F) or other non-ASCII letters, ¢ after a
   // digit, an uppercase letter after the character, two spaces, and the two characters that are not signatures.
   const clean = "\u{1D44E}¤\u{1D44F} é¤à 5¢ each A¢B x¤  y the …rst cash‡ow ";
-  assert.deepEqual(profileText(clean.repeat(5)), { texSignatureHits: 0, texLigatures: false });
-  assert.deepEqual(profileText(""), { texSignatureHits: 0, texLigatures: false });
+  assert.deepEqual(profileText(clean.repeat(5)), { ...NO_SMALL_CAPS, texSignatureHits: 0, texLigatures: false });
+  assert.deepEqual(profileText(""), { ...NO_SMALL_CAPS, texSignatureHits: 0, texLigatures: false });
 });
 
 // ---------------------------------------------------------------------------
@@ -270,6 +273,131 @@ test("a query for the repaired word matches the row indexed through the view and
 });
 
 // ---------------------------------------------------------------------------
+// small-caps
+// ---------------------------------------------------------------------------
+
+// Five pairs: W ILD, G UARD, T EST, R ELATED and W ORK.
+const SMALL_CAPS_DOC = "W ILD G UARD T EST. R ELATED W ORK.";
+/** A document that passes the small-caps guard. */
+const SMALL: ViewProfile = profileText(SMALL_CAPS_DOC);
+
+/** The words a chunk gains in a small-caps document, in insertion order, with the chunk text up to the insertion. */
+function smallCapsWords(chunk: string, profile: ViewProfile = SMALL): { at: string; words: string[] }[] {
+  const grouped: { at: string; words: string[] }[] = [];
+  for (const insertion of viewInsertions(chunk, profile)) {
+    assert.equal(insertion.operator, "small-caps");
+    const at = chunk.slice(0, insertion.position);
+    const last = grouped[grouped.length - 1];
+    if (last?.at === at) last.words.push(insertion.word);
+    else grouped.push({ at, words: [insertion.word] });
+  }
+  return grouped;
+}
+
+test("a document with three letter-spaced pairs passes the small-caps guard and one with two does not", () => {
+  assert.deepEqual(profileText(SMALL_CAPS_DOC), {
+    texSignatureHits: 0,
+    texLigatures: false,
+    smallCapsPairs: 5,
+    smallCaps: true,
+  });
+  assert.equal(profileText("W ILD G UARD").smallCaps, false);
+  assert.equal(profileText("W ILD G UARD T EST").smallCapsPairs, 3);
+  assert.equal(profileText("W ILD G UARD T EST").smallCaps, true);
+  // Not pairs: a lone small capital, two capitals before the space, a letter or digit on either side, lowercase after
+  // the capitals, two spaces, a line break, and a capital that is part of a longer word.
+  const notPairs = ["A B", "AB CD", "xA BC", "A BCd", "A BC1", "1A BC", "A  BC", "A\nBC", "A bc", "éA BC", "A BCé"];
+  for (const text of notPairs) {
+    assert.equal(profileText(`${text}\n`.repeat(5)).smallCapsPairs, 0, JSON.stringify(text));
+  }
+  // A pair after a punctuation mark or at a line start counts.
+  assert.equal(profileText('(A BC) "D EF"\nG HI, J KL').smallCapsPairs, 4);
+});
+
+test("small-caps joins each pair and every window of two to four words of a run, once, at the run's end", () => {
+  assert.deepEqual(smallCapsWords("the W ILD G UARD T EST set"), [
+    {
+      at: "the W ILD G UARD T EST",
+      words: ["WILD", "GUARD", "TEST", "WILDGUARD", "GUARDTEST", "WILDGUARDTEST"],
+    },
+  ]);
+  assert.equal(indexView("a R ELATED W ORK b", SMALL), "a R ELATED W ORK RELATED  WORK  RELATEDWORK  b");
+  // A single pair is one word and has no window.
+  assert.deepEqual(smallCapsWords("see R ELATED here"), [{ at: "see R ELATED", words: ["RELATED"] }]);
+  // The all-caps word before the run joins the windows, but is not a word of its own.
+  assert.deepEqual(smallCapsWords("the AGENT B ENCH suite"), [
+    { at: "the AGENT B ENCH", words: ["BENCH", "AGENTBENCH"] },
+  ]);
+  // A window spans at most four words, and a repeated word gives each joined word once.
+  assert.deepEqual(smallCapsWords("A BB C DD E FF G HH I JJ."), [
+    {
+      at: "A BB C DD E FF G HH I JJ",
+      words: [
+        "ABB",
+        "CDD",
+        "EFF",
+        "GHH",
+        "IJJ",
+        "ABBCDD",
+        "CDDEFF",
+        "EFFGHH",
+        "GHHIJJ",
+        "ABBCDDEFF",
+        "CDDEFFGHH",
+        "EFFGHHIJJ",
+        "ABBCDDEFFGHH",
+        "CDDEFFGHHIJJ",
+      ],
+    },
+  ]);
+  assert.deepEqual(smallCapsWords("W ILD W ILD W ILD"), [
+    { at: "W ILD W ILD W ILD", words: ["WILD", "WILDWILD", "WILDWILDWILD"] },
+  ]);
+  // Two runs in one chunk each get their own words.
+  assert.deepEqual(
+    smallCapsWords("W ILD G UARD and T EST").map((group) => group.at),
+    ["W ILD G UARD", "W ILD G UARD and T EST"],
+  );
+});
+
+test("small-caps leaves all-caps prose and unguarded documents alone", () => {
+  // Words of two or more capitals are not pairs: only the single capital before "COPY" is one.
+  assert.deepEqual(smallCapsWords("MAKE A COPY OF THE FILE"), [{ at: "MAKE A COPY", words: ["ACOPY", "MAKEACOPY"] }]);
+  assert.deepEqual(smallCapsWords("A COPY OF THE FILE"), [{ at: "A COPY", words: ["ACOPY"] }]);
+  for (const chunk of ["THE FILE OF AB CD", "W ild g uard", "W-ILD G-UARD", "WILD GUARD TEST"]) {
+    assert.deepEqual(smallCapsWords(chunk), [], JSON.stringify(chunk));
+  }
+  // The guard reads the whole document: the same chunk gains nothing in a document with fewer than three pairs.
+  const two = profileText("W ILD G UARD");
+  assert.deepEqual(viewInsertions("W ILD G UARD T EST", two), []);
+  assert.equal(indexView("W ILD G UARD T EST", two), "W ILD G UARD T EST");
+  assert.equal(indexView("W ILD G UARD T EST", UNGUARDED), "W ILD G UARD T EST");
+});
+
+test("small-caps drops an insertion that would land inside a stored token", () => {
+  // The run ends before a combining mark, which belongs to the token of the capital before it.
+  assert.deepEqual(viewInsertions("W ILD\u0301 here", SMALL), []);
+  assert.equal(indexView("W ILD\u0301 here", SMALL), "W ILD\u0301 here");
+});
+
+test("a query for the joined word matches the row indexed through the view and not the stored text", () => {
+  const fts = ftsTable();
+  try {
+    const chunk = "the W ILD G UARD T EST set and the AGENT B ENCH suite";
+    const viewed = fts.add(indexView(chunk, SMALL));
+    const control = fts.add(chunk);
+    for (const word of ["WildGuard", "WildGuardTest", "GuardTest", "AgentBench", "Bench", "Test"]) {
+      assert.deepEqual(fts.match(word), [viewed], word);
+    }
+    // The stored pieces still match both rows, and the stored tokens are a subsequence of the view's.
+    assert.deepEqual(fts.match("ILD"), [viewed, control]);
+    assert.ok(isSubsequence(fts.tokens(control).terms, fts.tokens(viewed).terms));
+  } finally {
+    fts.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
 // Cost
 // ---------------------------------------------------------------------------
 
@@ -279,7 +407,23 @@ test("a two-megabyte document is profiled and viewed in linear time", () => {
   // dangling soft hyphen), chains that do join, and ligature characters that qualify always or never. Damaged prose
   // fills the rest up to 2 MiB.
   const fill = (unit: string, size: number): string => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
-  const units = ["a", "ä", `${"a".repeat(4095)}\u00AD`, "a\u00AD", "a\u200B", "a¤", "x¢ ", "¢ ", "5¤ "];
+  // The small-caps patterns face a long capital run that fails its closing lookahead, pairs chained up to a digit,
+  // and a leading all-caps word retried at every position.
+  const units = [
+    "a",
+    "ä",
+    `${"a".repeat(4095)}\u00AD`,
+    "a\u00AD",
+    "a\u200B",
+    "a¤",
+    "x¢ ",
+    "¢ ",
+    "5¤ ",
+    `A ${"B".repeat(4095)}1 `,
+    "A BC ",
+    `${"A BC ".repeat(1000)}1 `,
+    "AB ".repeat(100),
+  ];
   const blocks = units.map((unit) => fill(unit, 64 * 1024));
   const prose = "The coe¢ cient of di¤erent cash‡ow …rst inter\u00AD\nnational e\u200Bx\u200Ba\u200Bmple. ";
   const text = [...blocks, fill(prose, 2 * 1024 * 1024 - blocks.length * (64 * 1024 + 1))].join("\n");

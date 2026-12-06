@@ -1,5 +1,6 @@
 // Builds the index view of a stored chunk: the chunk plus inserted words that repair extraction defects of converted
-// text layers (TeX ligature glyphs, invisible line breaks), so a search for the correctly spelled word finds it.
+// text layers (TeX ligature glyphs, invisible line breaks, letter-spaced small capitals), so a search for the correctly
+// spelled word finds it.
 // The view only inserts: no stored character is removed or replaced and no insertion may land inside a stored token,
 // so every query that matched the stored chunk still matches its view. Pure functions without I/O or dependencies;
 // every scan is linear in the input, because a converted document can hold megabytes of adversarial text.
@@ -8,19 +9,27 @@
  * Revision of the view rules, stored in index.db's index_meta as view_rev; a different value rebuilds the index.
  * Bump it whenever an operator, a guard, a threshold or the driver changes.
  * - v1: the operators tex-ligatures and invisible-breaks.
+ * - v2: adds the operator small-caps.
  */
-export const INDEX_VIEW_REV = "v1";
+export const INDEX_VIEW_REV = "v2";
 
 /** The repair operators, in the order their insertions are collected. */
-type ViewOperator = "tex-ligatures" | "invisible-breaks";
+type ViewOperator = "tex-ligatures" | "invisible-breaks" | "small-caps";
 
 /**
  * Evidence about one document, read once from its whole extracted text by profileText.
  * - texSignatureHits: places where an ASCII letter is followed by `¤` or `¢`, an optional single space and a
  *   lowercase ASCII letter (the trace old TeX fonts leave of the ff and ffi ligatures).
  * - texLigatures: whether the tex-ligatures operator may repair this document (at least five signature hits).
+ * - smallCapsPairs: letter-spaced pairs (SMALL_CAPS_PAIR): one capital, a space, then two or more capitals.
+ * - smallCaps: whether the small-caps operator may repair this document (at least three pairs).
  */
-export type ViewProfile = { texSignatureHits: number; texLigatures: boolean };
+export type ViewProfile = {
+  texSignatureHits: number;
+  texLigatures: boolean;
+  smallCapsPairs: number;
+  smallCaps: boolean;
+};
 
 /**
  * One repair: write word, surrounded by single spaces, at position. position is a UTF-16 index into the chunk
@@ -40,6 +49,16 @@ const TEX_SIGNATURE_MIN_HITS = 5;
 // because ¤ also stands between math-italic letters. The lookahead keeps hits from consuming each other's letters.
 const TEX_SIGNATURE = /[A-Za-z](?=[¤¢] ?[a-z])/g;
 
+// Pairs needed before small-caps may fire: one stray "A COPY" in all-caps prose repairs nothing, while a document
+// that sets words in small capitals holds hundreds.
+const SMALL_CAPS_MIN_PAIRS = 3;
+
+// pdftotext writes a word set in small capitals as its full-size capital, a space and the small capitals: "W ILD G UARD
+// T EST" for WildGuardTest, "R ELATED W ORK" for Related Work. A pair is one capital, a space and two or more capitals,
+// with no letter or digit on either side. The scans are linear: a pair starts only where no letter or digit precedes,
+// and the capitals it reads never hold another start.
+const SMALL_CAPS_PAIR = /(?<![\p{L}\p{N}])[A-Z] [A-Z]{2,}(?![\p{L}\p{N}])/gu;
+
 /**
  * Reads the whole extracted text of one document and returns the evidence the operator guards need (ViewProfile).
  * Call it once per document, on the stored text, not per chunk: the guard must see the whole document. Pure; linear
@@ -48,7 +67,14 @@ const TEX_SIGNATURE = /[A-Za-z](?=[¤¢] ?[a-z])/g;
 export function profileText(text: string): ViewProfile {
   let hits = 0;
   for (const _ of text.matchAll(TEX_SIGNATURE)) hits++;
-  return { texSignatureHits: hits, texLigatures: hits >= TEX_SIGNATURE_MIN_HITS };
+  let pairs = 0;
+  for (const _ of text.matchAll(SMALL_CAPS_PAIR)) pairs++;
+  return {
+    texSignatureHits: hits,
+    texLigatures: hits >= TEX_SIGNATURE_MIN_HITS,
+    smallCapsPairs: pairs,
+    smallCaps: pairs >= SMALL_CAPS_MIN_PAIRS,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -62,7 +88,7 @@ export function profileText(text: string): ViewProfile {
  * profile is profileText of the whole document the chunk belongs to. Pure.
  */
 export function viewInsertions(chunk: string, profile: ViewProfile): ViewInsertion[] {
-  return [...texLigatures(chunk, profile), ...invisibleBreaks(chunk)]
+  return [...texLigatures(chunk, profile), ...invisibleBreaks(chunk), ...smallCaps(chunk, profile)]
     .filter((insertion) => !insideToken(chunk, insertion.position))
     .sort((a, b) => a.position - b.position);
 }
@@ -196,6 +222,38 @@ function invisibleBreaks(chunk: string): ViewInsertion[] {
       word: match[0].replace(BREAK, ""),
       operator: "invisible-breaks",
     });
+  }
+  return insertions;
+}
+
+// ---------------------------------------------------------------------------
+// small-caps
+// ---------------------------------------------------------------------------
+
+// A run: an optional all-caps word just before the first pair (AGENT B ENCH), then pairs separated by single spaces.
+const SMALL_CAPS_RUN = /(?<![\p{L}\p{N}])(?:([A-Z]{2,}) )?([A-Z] [A-Z]{2,}(?: [A-Z] [A-Z]{2,})*)(?![\p{L}\p{N}])/gu;
+// The most consecutive words of a run that one joined window spans.
+const SMALL_CAPS_WINDOW = 4;
+
+/**
+ * Inserts, at the end of each run of small-caps pairs, every pair joined (WILD, GUARD, TEST) and every joined window of
+ * two to four consecutive words of the run, the leading all-caps word included (WILDGUARD, GUARDTEST, WILDGUARDTEST,
+ * AGENTBENCH), each word once. Fires only when the profile passes the guard.
+ */
+function smallCaps(chunk: string, profile: ViewProfile): ViewInsertion[] {
+  if (!profile.smallCaps) return [];
+  const insertions: ViewInsertion[] = [];
+  for (const match of chunk.matchAll(SMALL_CAPS_RUN)) {
+    const [, leading, pairs = ""] = match;
+    const letters = pairs.split(" ");
+    const words: string[] = leading === undefined ? [] : [leading];
+    for (let i = 0; i < letters.length; i += 2) words.push(`${letters[i]}${letters[i + 1]}`);
+    const joined = new Set(leading === undefined ? words : words.slice(1));
+    for (let size = 2; size <= SMALL_CAPS_WINDOW; size++) {
+      for (let i = 0; i + size <= words.length; i++) joined.add(words.slice(i, i + size).join(""));
+    }
+    const position = match.index + match[0].length;
+    for (const word of joined) insertions.push({ position, word, operator: "small-caps" });
   }
   return insertions;
 }
