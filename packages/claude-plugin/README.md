@@ -144,6 +144,11 @@ expectation was recorded after the conclusion, or the conclusion is `met` and th
 `selfReview` (every run its basis names was recorded by the writer of the conclusion itself, the same session and agent, so no other writer's run stands behind it). Without `--json`, what the
 commands print is unchanged.
 
+`taskstate show [--json] --session <id>` is for a program outside the session: it prints what `show <T>` prints for the open task
+that session's file attaches it to, else for the task of the last entry the session wrote, and exits 1 when the session has
+no task, when `<id>` is not a safe id, or when a task id or `--task` is given too. It writes nothing, ignores the session of
+the shell that runs it, and never falls back to the only open task. Only `show` takes `--session`.
+
 ## Review
 
 A review runs once after a round of changes is merged (a round is the changes recorded under one task), not

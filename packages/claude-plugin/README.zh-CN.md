@@ -41,6 +41,8 @@ Claude Code 插件 `agent-whisker`。它让 agent 看到自己手上任务的状
 
 `taskstate list` 列出所有任务，连同各自的状态（`open`、`held`、`parked` 或 `closed`）和目标；`taskstate where` 打印存放任务状态的目录。`list`、`show [<T>]`、`facts [<T>]` 和 `where` 接受 `--json`，打印一行 JSON，其中含 `"schema": 1`，供 `agent-whisker tui` 这样的程序读取。`facts --json` 对每条预期给出 `facts` 打印的那个判定：`runs`、`passing`、`usable`、`seenRed`、`changed`、`failed`、`reasons` 和 `canBeMet`。`show --json` 给出同样的内容，外加每条预期最新的结论，带 `stale`（结论之后又记录了这条预期的运行，或者结论是 `met` 而这条预期现在已不能判为达成）和 `selfReview`（它依据中的每一次运行都由写结论者本身记录，即同一会话、同一 Agent，没有其他写入者的运行作为支撑）。不带 `--json` 时，这些命令打印的内容不变。
 
+`taskstate show [--json] --session <id>` 供会话之外的程序使用：它打印 `show <T>` 对下面这个任务所打印的内容，即该会话的会话文件所附着的未关闭任务，否则是该会话最后写入的那条条目所属的任务；会话没有任务、`<id>` 不是安全的 id、或同时给出任务 id 或 `--task` 时退出码为 1。它不写入任何内容，忽略运行它的 shell 自己的会话，也绝不退回到“唯一的未关闭任务”。只有 `show` 接受 `--session`。
+
 ## 评审
 
 评审在一轮改动合并之后运行一次（一轮就是记在同一个任务下的改动），而不是每个 pull request 或每次提交都运行。启动 `agent-whisker:review` 的 agent 交给它任务 id 和已合并的范围，并且在另一个模型上启动它，而不是完成工作的那个模型，因为模型评审自己的工作时往往会认同它。代理文件没有设置 `model`：作为子代理启动时，评审在 `CLAUDE_CODE_SUBAGENT_MODEL` 指定的模型或调用方的模型上运行，`CLAUDE_CODE_SUBAGENT_MODEL_FORCE` 和 mod 可以覆盖它（[选择模型](https://code.claude.com/docs/en/sub-agents#choose-a-model)），所以同一个程序里的评审只算同一模型系列的第二遍阅读。算数的评审要通过另一个程序、在另一个模型系列上运行：在 Claude Code 里用 `codex exec`，在 Codex、Antigravity 或 pi 里用 `claude -p`；启动时去掉父会话的 `AGENT_WHISKER_TASK_SESSION` 和 `AGENT_WHISKER_TASK_AGENT`，也不加 `--ephemeral` 或 `--no-session`，这样它的会话会被记录下来，`agent-whisker sessions wait` 也能跟上它。评审的回答最后会写明它运行在哪个模型上。

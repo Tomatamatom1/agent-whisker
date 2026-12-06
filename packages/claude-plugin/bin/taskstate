@@ -392,6 +392,14 @@ function resolveTask(st, given, { write = false } = {}) {
     `this session is not attached to an open task and ${open.length} tasks are open; pass --task <T> or run taskstate attach <T>.\nOpen tasks:\n${listOpen(st)}`,
   );
 }
+// The task session sid belongs to, as a program outside the session asks: the open task its session file attaches it
+// to, else the task of the last entry it wrote, else a failure. Never this shell's own session, never the only open task.
+function taskOfSession(st, sid) {
+  if (!SAFE_ID.test(sid)) fail(`${sid === "" ? "an empty id" : JSON.stringify(sid)} is not a safe session id`);
+  const T = attachedTask(st, readSession(sid)) ?? st.entries.findLast((e) => e.session === sid)?.task;
+  if (!T) fail(`session ${sid} has no task`);
+  return T;
+}
 // Whether this process runs in the directory task t was opened in (its task entry's cwd) or inside it, both resolved
 // through links; the home directory and the root lie above every project, so as a task's directory each counts only
 // as itself. On Windows in any case and with either separator (task-dirs.mjs). A task entry without a directory counts
@@ -969,6 +977,7 @@ const USAGE = `taskstate: the task state of agent sessions (state in ${HOME})
   taskstate park <T> | unpark <T>                 exclude or restore an open task for automatic selection
   taskstate hold [<T>]                            attach and offer this task for cross-directory handoff
   taskstate show [<T>] | log [<T>] | facts [<T>]
+  taskstate show --session <id>                   the task that session belongs to (read only; for programs outside it)
   taskstate list | where                         every task and its state; where the state is kept
   (list, show, facts and where take --json: one line of JSON with "schema": 1)
   taskstate conclude <E> met|not-met|not-verified --basis <id,id...> [--not-covered "<text>"]
@@ -988,6 +997,7 @@ const OPTIONS = {
   json: { type: "boolean" },
   reason: { type: "string" },
   by: { type: "string" },
+  session: { type: "string" },
 };
 const ALLOWED = {
   open: [],
@@ -1000,7 +1010,7 @@ const ALLOWED = {
   unpark: ["task"],
   hold: ["task"],
   close: [],
-  show: ["task", "json"],
+  show: ["task", "json", "session"],
   log: ["task"],
   facts: ["task", "json"],
   list: ["json"],
@@ -1172,7 +1182,8 @@ function cli(argv) {
     case "log":
     case "facts": {
       const st = load();
-      const T = p[0] || resolveTask(st, o.task);
+      if (o.session !== undefined && (p.length || o.task)) fail("--session takes no task id and no --task");
+      const T = o.session !== undefined ? taskOfSession(st, o.session) : p[0] || resolveTask(st, o.task);
       if (!isTask(st, T)) fail(`no task ${T}`);
       if (cmd === "show") return o.json ? outJson(showJson(st, T)) : out(viewText(st, T));
       if (cmd === "facts")
