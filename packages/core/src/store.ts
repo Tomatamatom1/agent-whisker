@@ -420,9 +420,10 @@ export type Store = {
    */
   indexStatus(): IndexStatus;
   /**
-   * Read what derived/vectors.db holds (the model, the vectors' length, how many documents and chunks, how many of
-   * them embedded from shortened text, how many failed, whether it was made by this code's revisions) without opening a write transaction or creating the file:
-   * { present: false } for a store that never embedded. Throw StoreTooNew, Corrupt, StorageFailed or Busy.
+   * Read what derived/vectors.db holds (the model, the vectors' length, how many documents and chunks, how many of them
+   * embedded from shortened text, how many failed, whether it was made by this code's revisions) without opening a
+   * write transaction or creating the file: { present: false } for a store that never embedded. Throw StoreTooNew,
+   * Corrupt, StorageFailed or Busy.
    */
   vectorStatus(): VectorStatus;
   /**

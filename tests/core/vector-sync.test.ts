@@ -117,7 +117,10 @@ test("a signal that aborts ends the sync with what was embedded kept, and a sign
   assert.deepEqual([rest.state, rest.embedded.documents], ["done", 2]);
 });
 
-/** Requests of a sync of the four notes against an endpoint that answers 500 to everything: their one request, then each text alone and at each of its halves, until three texts have failed. */
+/**
+ * Requests of a sync of the four notes against an endpoint that answers 500 to everything: their one request, then each
+ * text alone and at each of its halves, until three texts have failed.
+ */
 const ALL_500_REQUESTS = 1 + FAILURES_IN_A_ROW * (1 + HALVINGS);
 
 test("an endpoint that fails three times in a row ends the sync as failed with its reason, and nothing is lost", async (t) => {

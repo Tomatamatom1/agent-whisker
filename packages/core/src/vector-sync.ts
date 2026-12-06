@@ -34,9 +34,9 @@ const REFUSED_FOR_GOOD: ReadonlySet<number> = new Set([400, 413, 422]);
 
 /**
  * What a sync did: done (nothing pending), paused (the budget or the signal ended it with work left) or failed (the
- * endpoint failed FAILURES_IN_A_ROW times in a row; reason is its last failure), with the model, what this call embedded,
- * how many of those documents were embedded from shortened text, how many it recorded as failed, what is pending when it
- * returned, and its duration.
+ * endpoint failed FAILURES_IN_A_ROW times in a row; reason is its last failure), with the model, what this call
+ * embedded, how many of those documents were embedded from shortened text, how many it recorded as failed, what is
+ * pending when it returned, and its duration.
  */
 export type VectorSyncResult = {
   state: "done" | "paused" | "failed";
@@ -54,9 +54,9 @@ export type VectorSyncResult = {
  * on. withStore opens the store for one synchronous step and closes it; no handle is held while the endpoint works.
  * Stops when nothing is pending, when budgetMs has passed (checked between plans, so a batch under way finishes and a
  * plan is read before it is dropped), when signal aborts (a request under way is abandoned, and what was embedded of
- * whole documents is kept), or when the endpoint fails three times in a row. A plan asks for about 256 chunks; its texts
- * go out in requests of 16, four at a time. retry is passed to the first plan only, which then makes the failed and
- * shortened documents pending again: passed to every plan, it would try a document that fails each time for ever.
+ * whole documents is kept), or when the endpoint fails three times in a row. A plan asks for about 256 chunks; its
+ * texts go out in requests of 16, four at a time. retry is passed to the first plan only, which then makes the failed
+ * and shortened documents pending again: passed to every plan, it would try a document that fails each time for ever.
  *
  * Refusals: a request of several texts answered with any status but 200 is sent again one text at a time, which alone
  * is no failure of the endpoint. A text answered alone with any status but 200 is sent again at half its length (cut on
@@ -147,8 +147,8 @@ type Slot = {
 /**
  * Embed the texts of work in requests of REQUEST_TEXTS, REQUESTS_AT_ONCE at a time, by the rules syncVectors states. A
  * document with every vector comes back with them, marked shortened when any was made from a cut text; one refused for
- * good comes back failed; one left incomplete (a stop, the endpoint's failures, a text it would not answer at any length)
- * is left out of the batch, so it stays pending. Never rejects.
+ * good comes back failed; one left incomplete (a stop, the endpoint's failures, a text it would not answer at any
+ * length) is left out of the batch, so it stays pending. Never rejects.
  */
 async function embedBatch(
   host: Pick<Host, "fetch" | "embedTimeouts">,

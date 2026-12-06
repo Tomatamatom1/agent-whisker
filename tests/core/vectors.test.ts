@@ -1,8 +1,8 @@
 // Tests the document vectors (core/src/vectors.ts) through the store: what a plan asks for and deletes (with retry, the
 // failed and shortened documents too; a stale row only while it is the row the plan read), what apply keeps (the
 // shortened mark included), and what each change (a document, a file name, the model, a revision, a tier, a lexical
-// rebuild) drops, with vectors.db read independently. The endpoint is a fake (tests/helpers/fake-embed.ts) behind syncVectors; nothing
-// reaches the network.
+// rebuild) drops, with vectors.db read independently. The endpoint is a fake (tests/helpers/fake-embed.ts) behind
+// syncVectors; nothing reaches the network.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

@@ -317,24 +317,23 @@ function runRound(
 }
 
 /**
- * The vector half of a round: when the semantic stage is configured (embedSettings on; not configured and refused
- * cost nothing and leave the state as it was, with no lastVectors), embed what the index holds and vectors.db lacks
- * through core's syncVectors for at most VECTOR_BUDGET_MS, then record the result in lastVectors, written as soon as the
- * half ends. The store opens for each step (plan, apply) and closes before the endpoint is asked again, so no shared
- * lock is held while it works; timing.signal ends the half under way, keeping what was embedded (paused). Return the
- * new state and whether the next round should start on the next tick: only when the half ended paused with work left.
- * First the half asks whether the stored vectors fit its settings (vectorFit): vectors of another model or passage
- * template, in a file that holds any row, were made by a person's command with other settings, and only such a command
- * replaces them, so the half embeds and deletes nothing and records failed, saying so and naming `agent-whisker index
- * embed`, with what its settings would embed as pending. Vectors of other revisions of the code it replaces: an upgrade
- * is no disagreement. The service never retries what failed or was shortened.
- * Nothing here ends the service: an endpoint that is down ends the half failed with core's reason, and a store step that
- * throws (maintenance, a damaged or newer vectors.db), whatever it throws, is recorded as failed with its code and
- * message, no counts (what the half wrote before it is not counted) and the last plan's pending. A failure is logged
- * once while its reason stays the same (failedAgain), and serve starts the next half no sooner than vectorRetryMs later;
- * the first half after failures says it succeeded (succeededAgain). Paused and done write no line. A request that does
- * not answer holds the next round up to its deadline (Host.embedTimeouts.batchMs, 120 s), as the round's own work holds
- * it.
+ * The vector half of a round: when the semantic stage is configured (embedSettings on; not configured and refused cost
+ * nothing and leave the state as it was, with no lastVectors), embed what the index holds and vectors.db lacks through
+ * core's syncVectors for at most VECTOR_BUDGET_MS, then record the result in lastVectors, written as soon as the half
+ * ends. The store opens for each step (plan, apply) and closes before the endpoint is asked again, so no shared lock is
+ * held while it works; timing.signal ends the half under way, keeping what was embedded (paused). Return the new state
+ * and whether the next round should start on the next tick: only when the half ended paused with work left. First the
+ * half asks whether the stored vectors fit its settings (vectorFit): vectors of another model or passage template, in a
+ * file that holds any row, were made by a person's command with other settings, and only such a command replaces them,
+ * so the half embeds and deletes nothing and records failed, saying so and naming `agent-whisker index embed`, with
+ * what its settings would embed as pending. Vectors of other revisions of the code it replaces: an upgrade is no
+ * disagreement. The service never retries what failed or was shortened. Nothing here ends the service: an endpoint that
+ * is down ends the half failed with core's reason, and a store step that throws (maintenance, a damaged or newer
+ * vectors.db), whatever it throws, is recorded as failed with its code and message, no counts (what the half wrote
+ * before it is not counted) and the last plan's pending. A failure is logged once while its reason stays the same
+ * (failedAgain), and serve starts the next half no sooner than vectorRetryMs later; the first half after failures says
+ * it succeeded (succeededAgain). Paused and done write no line. A request that does not answer holds the next round up
+ * to its deadline (Host.embedTimeouts.batchMs, 120 s), as the round's own work holds it.
  */
 async function vectorHalf(
   host: Host,

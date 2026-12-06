@@ -117,8 +117,8 @@ function heldVectors(store: Store): VectorStatus | { unreadable: string } {
  * again first. Prints the result (the sync's own object with --json) and exits 0 when done. Not configured and refused
  * are usage errors with the reason; failed (the endpoint failed three times in a row) prints what was embedded and what
  * is pending and exits 1; an interrupt (SIGINT or SIGTERM) ends it between two documents, prints the same and exits 130
- * or 143. What was embedded stays whatever happens, so the next run goes on from there. The store is opened first, so an
- * uninitialised data directory is NotAStore before anything else is looked at.
+ * or 143. What was embedded stays whatever happens, so the next run goes on from there. The store is opened first, so
+ * an uninitialised data directory is NotAStore before anything else is looked at.
  */
 async function embed(ctx: CommandContext, retry: boolean): Promise<number> {
   const settings = embedSettings(ctx.host.env);
@@ -142,9 +142,10 @@ type Interrupt = keyof typeof SIGNAL_EXIT | null;
 
 /**
  * syncVectors to the end for settings that are on, one store step at a time (withStore), so no lock is held while the
- * endpoint works, passing retry on. Progress goes to stderr when the terminal is interactive. A SIGINT or SIGTERM aborts the sync, which
- * ends it between two documents with what it embedded kept (state paused); the handlers go once one has come, so a
- * second signal stops the process at once. interrupted names that signal. Throws what a store step throws.
+ * endpoint works, passing retry on. Progress goes to stderr when the terminal is interactive. A SIGINT or SIGTERM
+ * aborts the sync, which ends it between two documents with what it embedded kept (state paused); the handlers go once
+ * one has come, so a second signal stops the process at once. interrupted names that signal. Throws what a store step
+ * throws.
  */
 async function syncWithProgress(
   ctx: CommandContext,
@@ -192,7 +193,8 @@ function syncExit(result: VectorSyncResult, interrupted: Interrupt): number {
 
 /**
  * The lines of a finished or stopped sync: what was embedded (and how much of it from shortened text, with the fix) and
- * failed (with the command that tries again), how long it took, why it stopped when it did not finish, and what is left.
+ * failed (with the command that tries again), how long it took, why it stopped when it did not finish, and what is
+ * left.
  */
 function embedText(result: VectorSyncResult, interrupted: Interrupt): string[] {
   const seconds = (result.ms / 1000).toFixed(1);

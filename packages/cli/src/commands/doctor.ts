@@ -275,12 +275,12 @@ const WHOLE_CHUNKS = "give the server a larger batch and context, then run agent
 
 /**
  * The embed row: the semantic stage's endpoint (probeEmbed: one short text embedded, then one chunk-sized) and what
- * vectors.db holds against what the stage would embed. Not configured is ok. Each of these is warn, with the one command
- * or setting that fixes it: a refused configuration, an endpoint that does not answer, an endpoint that refuses a
- * chunk-sized text (long chunks are then embedded from their first part: WHOLE_CHUNKS), an embedding URL that is plain
- * http to another machine (plainHttpText), vectors of another model or made with another passage template than the
- * configured ones, vectors made by other revisions of the code, documents embedded from shortened text, documents the
- * endpoint refused for good, and documents the stage would send that have no vector (the exact count,
+ * vectors.db holds against what the stage would embed. Not configured is ok. Each of these is warn, with the one
+ * command or setting that fixes it: a refused configuration, an endpoint that does not answer, an endpoint that refuses
+ * a chunk-sized text (long chunks are then embedded from their first part: WHOLE_CHUNKS), an embedding URL that is
+ * plain http to another machine (plainHttpText), vectors of another model or made with another passage template than
+ * the configured ones, vectors made by other revisions of the code, documents embedded from shortened text, documents
+ * the endpoint refused for good, and documents the stage would send that have no vector (the exact count,
  * store.vectorPending: documents of a tier it never sends are not among them). The vectors part is left out when the
  * store cannot be read (the store row says why).
  */

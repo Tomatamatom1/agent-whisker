@@ -1,7 +1,8 @@
 // Tests the CLI side of the semantic stage: `index embed` (to completion, with --json, against an endpoint that is
 // down, configured wrongly or not configured, or refuses some texts; --retry), the vectors line of `index status`, and
-// `search` with the stage on, off for the call (--no-semantic), unreachable and unconfigured. A fake endpoint answers every request
-// (tests/helpers/fake-embed.ts); nothing reaches the network, and every store is in the temporary directory.
+// `search` with the stage on, off for the call (--no-semantic), unreachable and unconfigured. A fake endpoint answers
+// every request (tests/helpers/fake-embed.ts); nothing reaches the network, and every store is in the temporary
+// directory.
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

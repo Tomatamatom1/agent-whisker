@@ -1,11 +1,11 @@
 // Tests the service's vector half (the semantic stage kept current in the background): a configured service embeds what
 // the index holds and what arrives later, without any other command; a library larger than one half's budget is
 // embedded in pieces, each round following the last on the next tick; an endpoint that is down leaves the service
-// running, logged once, and no half follows a failed one for ten minutes; vectors another model or passage template made
-// are left alone, those of other revisions replaced; a stop aborts a half under way and keeps what it embedded; a stage
-// that is not configured or is refused leaves no trace; and `service status` shows lastVectors in both forms. The endpoint is a fake HostFetch
-// (tests/helpers/fake-embed.ts); the stores are in the temporary directory, and nothing reaches the network. Every
-// service is stopped and awaited before cleanup.
+// running, logged once, and no half follows a failed one for ten minutes; vectors another model or passage template
+// made are left alone, those of other revisions replaced; a stop aborts a half under way and keeps what it embedded; a
+// stage that is not configured or is refused leaves no trace; and `service status` shows lastVectors in both forms. The
+// endpoint is a fake HostFetch (tests/helpers/fake-embed.ts); the stores are in the temporary directory, and nothing
+// reaches the network. Every service is stopped and awaited before cleanup.
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
