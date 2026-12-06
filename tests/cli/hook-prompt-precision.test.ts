@@ -117,3 +117,23 @@ test("specific Chinese, English and mixed technical pairs point to the earlier e
   const { pair } = history(t, [...pairs.map((words) => words.join(" ")), ...Array<string>(40).fill("copper kettle")]);
   for (const words of pairs) assert.deepEqual(new Set(pair(`请问 ${words.join(" ")} 呢`)), new Set(words));
 });
+
+test("Chinese fillers rare in a mostly English history make no topic pair, while technical pairs still do", (t) => {
+  const fillers = "特别 比较 一定 基本 无法 全部 一共 有点 不太 老是 问下 感觉";
+  const english = Array.from(
+    { length: 58 },
+    (_, i) => `review the ${["parser", "migration", "fixture", "launcher"][i % 4]} step ${i}`,
+  );
+  // The fillers occur together only in two earlier entries, so each one is as rare as a topic word here.
+  const { pair } = history(t, [...english, fillers, `${fillers} 说明`, "缓存 索引", "并发 死锁"]);
+  for (const prompt of [
+    "这个方案特别比较有点麻烦",
+    "我觉得无法一定全部基本",
+    "这个有点不太对劲 基本无法感觉",
+    "老是问下一共特别",
+  ]) {
+    assert.equal(pair(prompt), null, prompt);
+  }
+  assert.deepEqual(new Set(pair("请问 缓存 索引 呢")), new Set(["缓存", "索引"]));
+  assert.deepEqual(new Set(pair("并发 死锁 怎么查")), new Set(["并发", "死锁"]));
+});

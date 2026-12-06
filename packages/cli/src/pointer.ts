@@ -94,6 +94,8 @@ export const PROMPT_LINES = 3;
 const STOPWORDS = new Set(
   (
     "我们 你们 他们 她们 自己 这个 那个 这些 那些 今天 明天 昨天 现在 刚才 晚上 早上 天气 什么 怎么 怎么样 好呢 看看 试试 帮我 帮忙 请问 觉得 可以 需要 应该 多少 一下 能不能 还是 然后 现在是 " +
+    // Degree words, fillers and generic verbs the dictionary tags as content, rare where Chinese is rare.
+    "特别 比较 一定 基本 无法 全部 一共 有点 不太 老是 问下 感觉 " +
     "the and for with what how this that these those who when where why which any some you your yours they them their our ours she her him his its are was were been being have has had can could will would should may might must shall does did not but from into about please help tell want need think today tomorrow tonight now weather morning evening yesterday"
   ).split(" "),
 );
