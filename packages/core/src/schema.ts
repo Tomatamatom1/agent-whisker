@@ -290,7 +290,7 @@ CREATE TABLE doc_vectors(
   title        TEXT NOT NULL,
   source       TEXT NOT NULL,
   status       TEXT NOT NULL CHECK(status IN ('embedded','failed')),
-  note         TEXT,            -- why, when status is 'failed'
+  note         TEXT,            -- why, when status is 'failed'; 'shortened' or NULL when 'embedded' (vectors.ts)
   chunks       INTEGER NOT NULL,
   vectors      BLOB,            -- chunks * dims signed bytes in ordinal order, then chunks float32 inverse norms; NULL when failed
   UNIQUE(scope, doc_id)

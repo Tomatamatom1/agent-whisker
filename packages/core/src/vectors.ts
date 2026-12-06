@@ -62,9 +62,17 @@ export type VectorStatus =
       /** Rows with status embedded, and their chunks. */
       documents: number;
       chunks: number;
+      /** Rows with status embedded whose text was cut before the endpoint answered it (SHORTENED). */
+      shortened: number;
       /** Rows with status failed. */
       failed: number;
     };
+
+/**
+ * The note of an embedded row a chunk of which was embedded from its first part, because the endpoint would not answer
+ * its whole text: a failed row's note is its reason, an embedded row's is this or NULL.
+ */
+const SHORTENED = "shortened";
 
 /** The vectors.db error for a failure of the file: a StoreError as is, SQLite's mapped, Corrupt naming the repair. */
 function vectorsError(error: unknown): unknown {
@@ -170,6 +178,9 @@ export function storeVectorStatus(ctx: CallContext): VectorStatus {
             .prepare("SELECT count(*) AS n, coalesce(sum(chunks), 0) AS chunks FROM doc_vectors WHERE status = ?")
             .get(status);
         const embedded = count("embedded");
+        const shortened = db
+          .prepare("SELECT count(*) AS n FROM doc_vectors WHERE status = 'embedded' AND note = ?")
+          .get(SHORTENED);
         const { model, passage, current } = madeOf(meta);
         return {
           present: true,
@@ -179,6 +190,7 @@ export function storeVectorStatus(ctx: CallContext): VectorStatus {
           current,
           documents: Number(embedded?.n ?? 0),
           chunks: Number(embedded?.chunks ?? 0),
+          shortened: Number(shortened?.n ?? 0),
           failed: Number(count("failed")?.n ?? 0),
         };
       }) ?? { present: false }
@@ -222,13 +234,15 @@ function readVectorsDb<T extends object>(ctx: CallContext, read: (db: DatabaseSy
 }
 
 /** A stored row without its vectors: what a plan compares with index.db. */
-type StoredRow = { rowid: number; key: VectorKey };
+type StoredRow = { scope: string; docId: string; key: VectorKey };
 
 /**
  * One planning step, synchronous: bring meta to (model, passage, EMBED_REV, CHUNKER_REV), deleting every row when any
  * differs; delete the rows whose document is no longer indexed, is past maxTier, has no chunks or no longer matches its
- * key; then return the next documents to embed, whole documents only, about maxChunks chunks (default 256; at least one
- * document), with the text of each chunk: the passage template filled with its heading line and its text. A document
+ * key, each only if it still has the key the plan read (the rowid alone could be another writer's new row); then return
+ * the next documents to embed, whole documents only, about maxChunks chunks (default 256; at least one document), with
+ * the text of each chunk: the passage template filled with its heading line and its text. retry first deletes the
+ * failed rows and the embedded rows marked shortened, so their documents are pending again. A document
  * whose blobs cannot be read or chunked into the count index.db holds is recorded as failed (it is tried again when its
  * key changes) and left out. pending counts every document and chunk still to embed after this call's deletions, this
  * batch included.
@@ -240,7 +254,7 @@ type StoredRow = { rowid: number; key: VectorKey };
  */
 export function storePlanVectors(
   ctx: CallContext,
-  options: { model: string; passage: string; maxTier: "open" | "personal"; maxChunks?: number },
+  options: { model: string; passage: string; maxTier: "open" | "personal"; maxChunks?: number; retry?: boolean },
 ): { work: VectorWork[]; pending: { documents: number; chunks: number } } {
   const { model, passage, maxTier } = options;
   const maxChunks = options.maxChunks ?? PLAN_CHUNKS;
@@ -248,10 +262,13 @@ export function storePlanVectors(
   checkPassage(passage);
   if (maxTier !== "open" && maxTier !== "personal") throw invalidArgument('a plan\'s maxTier is "open" or "personal"');
   if (!Number.isSafeInteger(maxChunks) || maxChunks < 1) throw invalidArgument("maxChunks must be a positive integer");
+  if (options.retry !== undefined && typeof options.retry !== "boolean")
+    throw invalidArgument("retry must be true or false");
   const db = ctx.vectors();
   let stored: Map<string, StoredRow>;
   try {
     alignMeta(db, model, passage);
+    if (options.retry === true) forgetUnfinished(db);
     stored = readStored(db);
   } catch (error) {
     throw vectorsError(error);
@@ -271,8 +288,13 @@ export function storePlanVectors(
       db,
       () => {
         requireCurrentVersion(db, VECTORS_SCHEMA);
-        const remove = db.prepare("DELETE FROM doc_vectors WHERE rowid = ?");
-        for (const rowid of drop) remove.run(rowid);
+        const remove = db.prepare(
+          `DELETE FROM doc_vectors WHERE scope = ? AND doc_id = ? AND text_hash = ? AND outline_hash = ? AND title = ?
+             AND source = ? AND chunks = ?`,
+        );
+        for (const { scope, docId, key } of drop) {
+          remove.run(scope, docId, key.textHash, key.outlineHash, key.title, key.source, key.chunks);
+        }
         for (const { doc, note } of unreadable) writeRow(db, doc, { failed: note });
       },
       vectorsError,
@@ -365,7 +387,21 @@ function alignMeta(db: DatabaseSync, model: string, passage: string): void {
   );
 }
 
-/** Every row's key and rowid, without the vectors, in one read snapshot. */
+/** Delete the failed rows and the embedded rows marked shortened, so that the next comparison finds them pending. */
+function forgetUnfinished(db: DatabaseSync): void {
+  withImmediateTransaction(
+    db,
+    () => {
+      requireCurrentVersion(db, VECTORS_SCHEMA);
+      db.prepare("DELETE FROM doc_vectors WHERE status = 'failed' OR (status = 'embedded' AND note = ?)").run(
+        SHORTENED,
+      );
+    },
+    vectorsError,
+  );
+}
+
+/** Every row's scope, id and key, without the vectors, in one read snapshot. */
 function readStored(db: DatabaseSync): Map<string, StoredRow> {
   return withReadSnapshot(db, () => {
     requireCurrentVersion(db, VECTORS_SCHEMA);
@@ -373,16 +409,16 @@ function readStored(db: DatabaseSync): Map<string, StoredRow> {
   });
 }
 
-/** Every row's key and rowid, without the vectors, inside a read snapshot the caller holds. */
+/** Every row's scope, id and key, without the vectors, inside a read snapshot the caller holds. */
 function storedRows(db: DatabaseSync): Map<string, StoredRow> {
   const rows = db
-    .prepare("SELECT rowid, scope, doc_id, text_hash, outline_hash, title, source, chunks FROM doc_vectors")
+    .prepare("SELECT scope, doc_id, text_hash, outline_hash, title, source, chunks FROM doc_vectors")
     .all();
   return new Map(
-    rows.map((row) => [
-      eligibleKey(String(row.scope), String(row.doc_id)),
-      { rowid: Number(row.rowid), key: keyOf(row) },
-    ]),
+    rows.map((row) => {
+      const stored = { scope: String(row.scope), docId: String(row.doc_id), key: keyOf(row) };
+      return [eligibleKey(stored.scope, stored.docId), stored];
+    }),
   );
 }
 
@@ -411,7 +447,7 @@ function compareWithIndex(
   stored: ReadonlyMap<string, StoredRow>,
   tiers: readonly string[],
   maxChunks: number,
-): { drop: number[]; wanted: Wanted[]; pending: { documents: number; chunks: number } } {
+): { drop: StoredRow[]; wanted: Wanted[]; pending: { documents: number; chunks: number } } {
   const claimed = new Set<string>();
   const wanted: Wanted[] = [];
   const pending = { documents: 0, chunks: 0 };
@@ -439,7 +475,7 @@ function compareWithIndex(
       taken += key.chunks;
     }
   }
-  const drop = [...stored].filter(([id]) => !claimed.has(id)).map(([, row]) => row.rowid);
+  const drop = [...stored].filter(([id]) => !claimed.has(id)).map(([, row]) => row);
   return { drop, wanted, pending };
 }
 
@@ -491,9 +527,12 @@ function chunkTexts(blobs: string, doc: Wanted, passage: string): { texts: strin
   }
 }
 
-/** What apply keeps of one document: its vectors, one per chunk, or why none could be made. */
+/**
+ * What apply keeps of one document: its vectors, one per chunk, and whether any of them was made from the first part of
+ * its chunk's text (shortened); or why none could be made.
+ */
 export type EmbeddedDocument = { scope: string; docId: string; key: VectorKey } & (
-  | { vectors: readonly Float32Array[] }
+  | { vectors: readonly Float32Array[]; shortened: boolean }
   | { failed: string }
 );
 
@@ -502,18 +541,18 @@ export type EmbeddedDocument = { scope: string; docId: string; key: VectorKey } 
  * code's revisions and index.db still holds the document under the same key; otherwise it is skipped and counted in
  * stale. A document that comes with a failure, or whose vectors do not have the length the stored ones have (the model
  * changed under its name), is written as failed with the reason: written counts rows with vectors (chunks, their
- * chunks), failed the rows without.
+ * chunks; shortened, those of them marked SHORTENED), failed the rows without.
  * Idempotent: applying the same result twice leaves one row per document. vectors must hold one vector per chunk of its
  * key, all of one length of at most KERNEL_MAX_DIMS, which is a caller's mistake otherwise (InvalidArgument).
  */
 export function storeApplyVectors(
   ctx: CallContext,
   result: { model: string; passage: string; documents: readonly EmbeddedDocument[] },
-): { written: number; chunks: number; failed: number; stale: number } {
+): { written: number; chunks: number; shortened: number; failed: number; stale: number } {
   if (typeof result.model !== "string" || result.model === "") throw invalidArgument("an apply needs a model name");
   checkPassage(result.passage);
   for (const doc of result.documents) checkEmbedded(doc);
-  if (result.documents.length === 0) return { written: 0, chunks: 0, failed: 0, stale: 0 };
+  if (result.documents.length === 0) return { written: 0, chunks: 0, shortened: 0, failed: 0, stale: 0 };
   const db = ctx.vectors();
   const held = readIndex(ctx, (index) => {
     const row = index.prepare(
@@ -524,7 +563,7 @@ export function storeApplyVectors(
       return found !== undefined && sameKey(keyOf(found), doc.key);
     });
   }).found;
-  const counts = { written: 0, chunks: 0, failed: 0, stale: 0 };
+  const counts = { written: 0, chunks: 0, shortened: 0, failed: 0, stale: 0 };
   try {
     withImmediateTransaction(
       db,
@@ -555,9 +594,10 @@ export function storeApplyVectors(
             counts.failed++;
             return;
           }
-          writeRow(db, { scope: doc.scope, docId: doc.docId, key: doc.key }, { blob });
+          writeRow(db, { scope: doc.scope, docId: doc.docId, key: doc.key }, { blob, shortened: doc.shortened });
           counts.written++;
           counts.chunks += doc.key.chunks;
+          if (doc.shortened) counts.shortened++;
         });
       },
       vectorsError,
@@ -570,6 +610,8 @@ export function storeApplyVectors(
 
 function checkEmbedded(doc: EmbeddedDocument): void {
   if ("failed" in doc) return;
+  if (typeof doc.shortened !== "boolean")
+    throw invalidArgument(`the vectors of ${doc.docId} need shortened, true or false`);
   const length = doc.vectors[0]?.length ?? 0;
   const consistent = doc.vectors.length === doc.key.chunks && doc.vectors.every((vector) => vector.length === length);
   if (!consistent || length === 0 || length > KERNEL_MAX_DIMS) {
@@ -595,11 +637,11 @@ function vectorBlob(vectors: readonly Float32Array[], dims: number): Uint8Array 
   return blob;
 }
 
-/** Write one document's row, replacing any: vectors, or a failure with its reason. */
+/** Write one document's row, replacing any: vectors, marked SHORTENED or not, or a failure with its reason. */
 function writeRow(
   db: DatabaseSync,
   doc: { scope: string; docId: string; key: VectorKey },
-  body: { blob: Uint8Array } | { failed: string },
+  body: { blob: Uint8Array; shortened: boolean } | { failed: string },
 ): void {
   const { key } = doc;
   db.prepare(
@@ -613,7 +655,7 @@ function writeRow(
     key.title,
     key.source,
     "blob" in body ? "embedded" : "failed",
-    "blob" in body ? null : body.failed,
+    "blob" in body ? (body.shortened ? SHORTENED : null) : body.failed,
     key.chunks,
     "blob" in body ? body.blob : null,
   );

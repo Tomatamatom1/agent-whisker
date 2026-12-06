@@ -310,10 +310,12 @@ test("an apply made for another passage template is stale, and a scan for one do
     docId: doc.docId,
     key: doc.key,
     vectors: doc.texts.map((text) => Float32Array.from(fakeVector(text))),
+    shortened: false,
   }));
   assert.deepEqual(store.applyVectors({ model: MODEL, passage: "passage: {text}", documents }), {
     written: 0,
     chunks: 0,
+    shortened: 0,
     failed: 0,
     stale: 5,
   });

@@ -15,25 +15,35 @@ export const REQUEST_TEXTS = 16;
 const REQUESTS_AT_ONCE = 4;
 
 /**
- * Requests the endpoint may fail in a row, across batches, before the sync stops: it is down or too slow for this to
- * go on. The same number of batches in a row that finish no document (a document too long for the endpoint to take
- * whole in one try, say, while it fails every other request) stops it too, so it never goes round for ever.
+ * Failures of the endpoint in a row, across batches, before the sync stops: it is down or too slow for this to go on.
+ * The same number of batches in a row that finish no document (a document too long for the endpoint to take whole in
+ * one try, say, while it fails every other request) stops it too, so it never goes round for ever.
  */
-const FAILURES_IN_A_ROW = 3;
+export const FAILURES_IN_A_ROW = 3;
 
-/** How many times a text the endpoint refuses alone is sent again at half its length before its document is given up. */
-const HALVINGS = 3;
+/** How many times a text the endpoint does not answer alone is sent again at half its length. */
+export const HALVINGS = 3;
+
+/**
+ * The statuses with which an endpoint refuses an input itself (too long, say): a text refused so at every length fails
+ * its document for good. Any other status that is not 200 (a 500 from a server whose batch is smaller than the text,
+ * a 404 for a wrong address) never does: a server that answers 500 to everything must not turn a library into failed
+ * rows.
+ */
+const REFUSED_FOR_GOOD: ReadonlySet<number> = new Set([400, 413, 422]);
 
 /**
  * What a sync did: done (nothing pending), paused (the budget or the signal ended it with work left) or failed (the
- * endpoint failed FAILURES_IN_A_ROW requests in a row; reason is its last failure), with the model, what this call
- * embedded and recorded as failed, what is pending when it returned, and its duration.
+ * endpoint failed FAILURES_IN_A_ROW times in a row; reason is its last failure), with the model, what this call embedded,
+ * how many of those documents were embedded from shortened text, how many it recorded as failed, what is pending when it
+ * returned, and its duration.
  */
 export type VectorSyncResult = {
   state: "done" | "paused" | "failed";
   reason?: string;
   model: string;
   embedded: { documents: number; chunks: number };
+  shortened: number;
   failed: number;
   pending: { documents: number; chunks: number };
   ms: number;
@@ -44,13 +54,19 @@ export type VectorSyncResult = {
  * on. withStore opens the store for one synchronous step and closes it; no handle is held while the endpoint works.
  * Stops when nothing is pending, when budgetMs has passed (checked between plans, so a batch under way finishes and a
  * plan is read before it is dropped), when signal aborts (a request under way is abandoned, and what was embedded of
- * whole documents is kept), or when the endpoint fails three requests in a row. A plan asks for about 256 chunks; its
- * texts go out in requests of 16, four at a time. A request the endpoint refuses (HTTP 400, 413 or 422) is sent again
- * one text at a time; a text refused alone is sent again at half its length (cut on a character boundary), at most
- * three times, and then its document is recorded as failed with the endpoint's reason, so it is not tried on every
- * round and is tried again when its key, the model or the passage template changes. A server that is down or slow is
- * not a refusal: it counts toward the three failures in a row, and the documents it left incomplete stay pending. Never
- * rejects for an endpoint's failure; a store step's error propagates.
+ * whole documents is kept), or when the endpoint fails three times in a row. A plan asks for about 256 chunks; its texts
+ * go out in requests of 16, four at a time. retry is passed to the first plan only, which then makes the failed and
+ * shortened documents pending again: passed to every plan, it would try a document that fails each time for ever.
+ *
+ * Refusals: a request of several texts answered with any status but 200 is sent again one text at a time, which alone
+ * is no failure of the endpoint. A text answered alone with any status but 200 is sent again at half its length (cut on
+ * a character boundary), at most three times; a shorter text answered gives the chunk's vector, and its document is
+ * kept marked shortened. When the last half is not answered either: with 400, 413 or 422 the document is recorded as
+ * failed with the endpoint's reason, so it is not tried on every round (it is tried again when its key, the model or
+ * the passage template changes, or with retry); with any other status the endpoint has failed once and the document
+ * stays pending, its other texts unsent. No usable answer (unreachable, too slow, malformed) is a failure of the
+ * endpoint, and the documents it left incomplete stay pending. Never rejects for an endpoint's failure; a store step's
+ * error propagates.
  */
 export async function syncVectors(
   host: Pick<Host, "fetch" | "now" | "embedTimeouts">,
@@ -60,11 +76,13 @@ export async function syncVectors(
     budgetMs?: number;
     signal?: AbortSignal;
     onProgress?: (pending: { documents: number; chunks: number }) => void;
+    retry?: boolean;
   } = {},
 ): Promise<VectorSyncResult> {
   const { model, maxTier, passageTemplate: passage } = settings;
   const started = host.now();
   const embedded = { documents: 0, chunks: 0 };
+  let shortened = 0;
   let failed = 0;
   const streak = { failures: 0, reason: "" };
   let stalled = 0;
@@ -77,20 +95,25 @@ export async function syncVectors(
     ...(reason === undefined ? {} : { reason }),
     model,
     embedded,
+    shortened,
     failed,
     pending,
     ms: host.now() - started,
   });
-  for (;;) {
-    const plan = withStore((store) => store.planVectors({ model, passage, maxTier }));
+  for (let first = true; ; first = false) {
+    const retry = first && options.retry === true;
+    const plan = withStore((store) => store.planVectors({ model, passage, maxTier, retry }));
     options.onProgress?.(plan.pending);
-    if (plan.work.length === 0) return finish("done", plan.pending);
+    if (plan.pending.documents === 0) return finish("done", plan.pending);
     const over = options.budgetMs !== undefined && host.now() - started >= options.budgetMs;
     if (over || options.signal?.aborted) return finish("paused", plan.pending);
+    // Every document the plan took was unreadable and is now recorded as failed: the next plan takes the next ones.
+    if (plan.work.length === 0) continue;
     const batch = await embedBatch(host, { url: settings.url, model }, plan.work, options.signal, streak);
     const applied = withStore((store) => store.applyVectors({ model, passage, documents: batch.documents }));
     embedded.documents += applied.written;
     embedded.chunks += applied.chunks;
+    shortened += applied.shortened;
     failed += applied.failed;
     stalled = applied.written + applied.failed > 0 || options.signal?.aborted ? 0 : stalled + 1;
     if (batch.halted || stalled >= FAILURES_IN_A_ROW) {
@@ -110,9 +133,22 @@ type Streak = { failures: number; reason: string };
 type Job = { slot: number; at: number; text: string };
 
 /**
- * Embed the texts of work in requests of REQUEST_TEXTS, REQUESTS_AT_ONCE at a time. A document with every vector
- * comes back with them; one the endpoint refused for good comes back failed; one left incomplete by a stop or by the
- * endpoint's failures is left out of the batch, so it stays pending. Never rejects.
+ * A document of a batch: its vectors as they come back, whether any of its texts was cut before the endpoint answered
+ * it, and how it ended early: null while its texts may still come back; failed, refused for good with the endpoint's
+ * reason (a failed row); pending, a text of it got no vector at any length, so it is left for a later sync (no row).
+ */
+type Slot = {
+  doc: VectorWork;
+  vectors: (Float32Array | undefined)[];
+  shortened: boolean;
+  end: null | "pending" | { failed: string };
+};
+
+/**
+ * Embed the texts of work in requests of REQUEST_TEXTS, REQUESTS_AT_ONCE at a time, by the rules syncVectors states. A
+ * document with every vector comes back with them, marked shortened when any was made from a cut text; one refused for
+ * good comes back failed; one left incomplete (a stop, the endpoint's failures, a text it would not answer at any length)
+ * is left out of the batch, so it stays pending. Never rejects.
  */
 async function embedBatch(
   host: Pick<Host, "fetch" | "embedTimeouts">,
@@ -122,10 +158,11 @@ async function embedBatch(
   streak: Streak,
 ): Promise<Batch> {
   const deadlineMs = host.embedTimeouts?.batchMs ?? EMBED_BATCH_TIMEOUT_MS;
-  const slots = work.map((doc) => ({
+  const slots: Slot[] = work.map((doc) => ({
     doc,
     vectors: Array.from({ length: doc.texts.length }, (): Float32Array | undefined => undefined),
-    failed: undefined as string | undefined,
+    shortened: false,
+    end: null,
   }));
   const jobs: Job[] = slots.flatMap(({ doc }, slot) => doc.texts.map((text, at) => ({ slot, at, text })));
   const requests: Job[][] = [];
@@ -141,37 +178,47 @@ async function embedBatch(
     streak.reason = why;
     if (++streak.failures >= FAILURES_IN_A_ROW) halt.abort();
   };
-  const place = (job: Job, vector: Float32Array | undefined): void => {
+  const place = (job: Job, vector: Float32Array | undefined, cut: boolean): void => {
     const slot = slots[job.slot];
-    if (slot !== undefined) slot.vectors[job.at] = vector;
+    if (slot === undefined) return;
+    slot.vectors[job.at] = vector;
+    if (cut) slot.shortened = true;
   };
-  const alive = (job: Job): boolean => slots[job.slot]?.failed === undefined;
+  const end = (job: Job, how: NonNullable<Slot["end"]>): void => {
+    const slot = slots[job.slot];
+    if (slot !== undefined && slot.end === null) slot.end = how;
+  };
+  const alive = (job: Job): boolean => slots[job.slot]?.end === null;
 
-  /** One text alone, sent again at half its length while the endpoint refuses it. */
+  /** One text alone, sent again at half its length while the endpoint answers it with a status other than 200. */
   const single = async (job: Job): Promise<void> => {
     let text = job.text;
-    for (let halvings = 0; ; halvings++) {
+    for (let cuts = 0; ; cuts++) {
       const answer = await embedTexts(host, target, [text], deadlineMs, stop);
       if (answer.ok) {
-        place(job, answer.vectors[0]);
+        place(job, answer.vectors[0], cuts > 0);
         answered();
         return;
       }
-      if (!answer.refused) return fail(answer.reason);
-      answered();
+      if (answer.status === undefined) return fail(answer.reason);
+      const refused = REFUSED_FOR_GOOD.has(answer.status);
+      if (refused) answered();
       const half = [...text].slice(0, Math.floor([...text].length / 2)).join("");
-      const slot = slots[job.slot];
-      if (halvings === HALVINGS || half === "") {
-        if (slot !== undefined) slot.failed ??= answer.reason;
-        return;
+      if (cuts === HALVINGS || half === "") {
+        if (refused) return end(job, { failed: answer.reason });
+        end(job, "pending");
+        return fail(answer.reason);
       }
+      if (!alive(job)) return;
       text = half;
     }
   };
 
   const send = async (request: Job[]): Promise<void> => {
     const live = request.filter(alive);
-    if (live.length === 0) return;
+    const [only] = live;
+    if (only === undefined) return;
+    if (live.length === 1) return single(only);
     const answer = await embedTexts(
       host,
       target,
@@ -181,13 +228,13 @@ async function embedBatch(
     );
     if (answer.ok) {
       live.forEach((job, i) => {
-        place(job, answer.vectors[i]);
+        place(job, answer.vectors[i], false);
       });
       answered();
       return;
     }
-    if (!answer.refused) return fail(answer.reason);
-    answered();
+    if (answer.status === undefined) return fail(answer.reason);
+    if (REFUSED_FOR_GOOD.has(answer.status)) answered();
     for (const job of live) {
       if (stop.aborted) return;
       if (alive(job)) await single(job);
@@ -205,11 +252,12 @@ async function embedBatch(
   await Promise.all(Array.from({ length: Math.min(REQUESTS_AT_ONCE, requests.length) }, worker));
 
   const documents: Batch["documents"] = [];
-  for (const { doc, vectors, failed } of slots) {
+  for (const { doc, vectors, shortened, end: how } of slots) {
     const { scope, docId, key } = doc;
-    if (failed !== undefined) documents.push({ scope, docId, key, failed });
+    if (how === "pending") continue;
+    if (how !== null) documents.push({ scope, docId, key, failed: how.failed });
     else if (vectors.every((vector): vector is Float32Array => vector !== undefined)) {
-      documents.push({ scope, docId, key, vectors });
+      documents.push({ scope, docId, key, vectors, shortened });
     }
   }
   return { documents, halted: halt.signal.aborted };

@@ -420,8 +420,8 @@ export type Store = {
    */
   indexStatus(): IndexStatus;
   /**
-   * Read what derived/vectors.db holds (the model, the vectors' length, how many documents and chunks, how many
-   * failed, whether it was made by this code's revisions) without opening a write transaction or creating the file:
+   * Read what derived/vectors.db holds (the model, the vectors' length, how many documents and chunks, how many of
+   * them embedded from shortened text, how many failed, whether it was made by this code's revisions) without opening a write transaction or creating the file:
    * { present: false } for a store that never embedded. Throw StoreTooNew, Corrupt, StorageFailed or Busy.
    */
   vectorStatus(): VectorStatus;
@@ -440,23 +440,32 @@ export type Store = {
    * One planning step of the semantic stage (storePlanVectors in vectors.ts): bring vectors.db to the model, the
    * passage template and this code's revisions, delete the vectors that are no longer right, and return the next whole
    * documents to embed, about maxChunks chunks of them (default 256) with the text of each chunk (the passage template
-   * filled), and what is still pending. Opens or creates vectors.db and reads index.db, which must be usable (it is not
-   * made so: an unusable one gives no work). Throw InvalidArgument for bad options, StoreTooNew, Corrupt,
-   * StorageFailed or Busy. No journal writes.
+   * filled), and what is still pending. retry first makes the failed documents and those embedded from shortened text
+   * pending again. Opens or creates vectors.db and reads index.db, which must be usable (it is not made so: an unusable
+   * one gives no work). Throw InvalidArgument for bad options, StoreTooNew, Corrupt, StorageFailed or Busy. No journal
+   * writes.
    */
-  planVectors(options: { model: string; passage: string; maxTier: "open" | "personal"; maxChunks?: number }): {
+  planVectors(options: {
+    model: string;
+    passage: string;
+    maxTier: "open" | "personal";
+    maxChunks?: number;
+    retry?: boolean;
+  }): {
     work: VectorWork[];
     pending: { documents: number; chunks: number };
   };
   /**
    * Keep the vectors of documents a plan asked for and the endpoint answered (storeApplyVectors): only those whose
    * model, passage template, revisions and key still stand are written, the rest counted in stale; a document that
-   * could not be embedded is recorded as failed, with the reason. Idempotent. Throw InvalidArgument for vectors that
-   * are not one per chunk of equal length, StoreTooNew, Corrupt, StorageFailed or Busy.
+   * could not be embedded is recorded as failed, with the reason, and one embedded from shortened text is marked so
+   * (shortened counts those written). Idempotent. Throw InvalidArgument for vectors that are not one per chunk of equal
+   * length, StoreTooNew, Corrupt, StorageFailed or Busy.
    */
   applyVectors(result: { model: string; passage: string; documents: readonly EmbeddedDocument[] }): {
     written: number;
     chunks: number;
+    shortened: number;
     failed: number;
     stale: number;
   };

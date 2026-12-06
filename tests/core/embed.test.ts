@@ -131,35 +131,30 @@ test("an answer in another order is put back by its indexes", async () => {
     assert.ok(Math.abs((answer.vectors[0]?.[j] ?? 0) - (alpha[j] ?? 0) / length) < 1e-6);
 });
 
-test("an endpoint that is down, slow or answers HTTP errors fails the request with a reason and never throws", async () => {
-  const failures: [string, HostFetch, RegExp, boolean][] = [
-    ["down", embedFetch({ reply: () => "refuse" }), /unreachable \(ECONNREFUSED\)/, false],
-    ["500", embedFetch({ reply: () => ({ status: 500 }) }), /answered HTTP 500/, false],
-    ["503", embedFetch({ reply: () => ({ status: 503 }) }), /answered HTTP 503/, false],
+test("an endpoint that is down, slow or answers HTTP errors fails the request with a reason, the status it answered, and never throws", async () => {
+  const failures: [string, HostFetch, RegExp, number | undefined][] = [
+    ["down", embedFetch({ reply: () => "refuse" }), /unreachable \(ECONNREFUSED\)/, undefined],
+    ["500", embedFetch({ reply: () => ({ status: 500 }) }), /answered HTTP 500/, 500],
+    ["503", embedFetch({ reply: () => ({ status: 503 }) }), /answered HTTP 503/, 503],
     [
       "401",
       embedFetch({ reply: () => ({ status: 401 }) }),
       /wants a key \(HTTP 401\), which the semantic stage does not send/,
-      false,
+      401,
     ],
-    ["404", embedFetch({ reply: () => ({ status: 404 }) }), /no such model or path \(HTTP 404\)/, false],
-    ["429", embedFetch({ reply: () => ({ status: 429 }) }), /answered HTTP 429/, false],
-    [
-      "redirect",
-      embedFetch({ reply: () => ({ status: 302 }) }),
-      /redirect \(HTTP 302\).*AGENT_WHISKER_EMBED_URL/,
-      false,
-    ],
-    ["400", embedFetch({ reply: () => ({ status: 400 }) }), /answered HTTP 400/, true],
-    ["413", embedFetch({ reply: () => ({ status: 413 }) }), /answered HTTP 413/, true],
-    ["422", embedFetch({ reply: () => ({ status: 422 }) }), /answered HTTP 422/, true],
-    ["slow", embedFetch({ reply: () => "hang" }), /did not answer within 25 ms/, false],
+    ["404", embedFetch({ reply: () => ({ status: 404 }) }), /no such model or path \(HTTP 404\)/, 404],
+    ["429", embedFetch({ reply: () => ({ status: 429 }) }), /answered HTTP 429/, 429],
+    ["redirect", embedFetch({ reply: () => ({ status: 302 }) }), /redirect \(HTTP 302\).*AGENT_WHISKER_EMBED_URL/, 302],
+    ["400", embedFetch({ reply: () => ({ status: 400 }) }), /answered HTTP 400/, 400],
+    ["413", embedFetch({ reply: () => ({ status: 413 }) }), /answered HTTP 413/, 413],
+    ["422", embedFetch({ reply: () => ({ status: 422 }) }), /answered HTTP 422/, 422],
+    ["slow", embedFetch({ reply: () => "hang" }), /did not answer within 25 ms/, undefined],
   ];
-  for (const [what, fetch, reason, refused] of failures) {
+  for (const [what, fetch, reason, status] of failures) {
     const answer = await embedTexts({ fetch }, TARGET, ["x"], 25);
     assert.ok(!answer.ok, what);
     assert.match(answer.reason, reason, what);
-    assert.equal(answer.refused, refused, what);
+    assert.equal(answer.status, status, what);
   }
 });
 
@@ -211,7 +206,7 @@ test("an answer that is not one usable vector for each text is refused as malfor
     const answer = await embedTexts({ fetch }, TARGET, ["a", "b"], 1000);
     assert.ok(!answer.ok, what);
     assert.match(answer.reason, /was not one usable vector for each text/, what);
-    assert.equal(answer.refused, false, what);
+    assert.equal(answer.status, undefined, what);
   }
   const longest = await embedTexts(
     { fetch: body({ data: [row(0, Array(KERNEL_MAX_DIMS).fill(1))] }) },
@@ -232,7 +227,7 @@ test("an answer body past the bound is refused unread, and a stop signal ends a 
   const pending = embedTexts({ fetch: embedFetch({ reply: () => "hang" }) }, TARGET, ["a"], 60_000, controller.signal);
   controller.abort();
   const stopped = await pending;
-  assert.deepEqual(stopped, { ok: false, reason: "stopped", refused: false });
+  assert.deepEqual(stopped, { ok: false, reason: "stopped" });
   assert.deepEqual(await embedTexts({ fetch: embedFetch() }, TARGET, ["a"], 1000, controller.signal), stopped);
 });
 

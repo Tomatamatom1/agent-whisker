@@ -202,6 +202,7 @@ test("index repair --json adds the sync's own object as vectors, only with the s
     state: "done",
     model: "test/embed",
     embedded: { documents: 4, chunks: 4 },
+    shortened: 0,
     failed: 0,
     pending: { documents: 0, chunks: 0 },
     ms: 0,

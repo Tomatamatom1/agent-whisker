@@ -54,6 +54,7 @@ test("index embed makes the vectors of what the index holds, catching the index 
     state: "done",
     model: "test/embed",
     embedded: { documents: 0, chunks: 0 },
+    shortened: 0,
     failed: 0,
     pending: { documents: 0, chunks: 0 },
     ms: 0,
@@ -145,6 +146,7 @@ test("index status shows the vectors only once there are some, and its JSON gain
     current: true,
     documents: 4,
     chunks: 4,
+    shortened: 0,
     failed: 0,
   });
   hosts.assertAll();

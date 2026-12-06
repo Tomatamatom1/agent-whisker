@@ -99,6 +99,7 @@ test("after index embed, a vectors row follows the index row, and --json has the
     current: true,
     documents: 4,
     chunks: 4,
+    shortened: 0,
     failed: 0,
   });
   const same = jsonOf(await run(["index", "status", "--json"])) as { vectors: unknown };

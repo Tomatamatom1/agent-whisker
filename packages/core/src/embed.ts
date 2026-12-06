@@ -175,12 +175,10 @@ export function fillTemplate(template: string, parts: { title?: string; text: st
 
 /**
  * One request's outcome: the vectors, one per text in the text's order, each L2-normalized, all of length dims; or
- * why not. refused: the endpoint answered 400, 413 or 422, so it will not take this input (too long, say), as against
- * being down, slow, or wrong about its address or its answer. A failure never throws.
+ * why not. status is the HTTP status the endpoint answered when it was not 200; it is absent when the endpoint gave
+ * no usable answer (unreachable, too slow, stopped, too large, malformed). A failure never throws.
  */
-type EmbedResult =
-  | { ok: true; vectors: Float32Array[]; dims: number }
-  | { ok: false; reason: string; refused: boolean };
+type EmbedResult = { ok: true; vectors: Float32Array[]; dims: number } | { ok: false; reason: string; status?: number };
 
 /**
  * One request for texts.length vectors: POST { model, input: texts } to target.url, no key, and read the answer's
@@ -202,12 +200,8 @@ export async function embedTexts(
   }
   const outcome = await withDeadline((signal) => embeddings(host, target, texts, signal), stop, deadlineMs);
   if (outcome.ok) return outcome;
-  return { ok: false, reason: describeFailure(outcome, deadlineMs), refused: refusal(outcome) };
-}
-
-/** Whether the endpoint refused the input itself: HTTP 400, 413 or 422. */
-function refusal(outcome: Failure): boolean {
-  return outcome.kind === "status" && (outcome.status === 400 || outcome.status === 413 || outcome.status === 422);
+  const reason = describeFailure(outcome, deadlineMs);
+  return outcome.kind === "status" ? { ok: false, reason, status: outcome.status } : { ok: false, reason };
 }
 
 async function embeddings(

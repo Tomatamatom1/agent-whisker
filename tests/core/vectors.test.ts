@@ -1,6 +1,7 @@
-// Tests the document vectors (core/src/vectors.ts) through the store: what a plan asks for and deletes, what apply
-// keeps, and what each change (a document, a file name, the model, a revision, a tier, a lexical rebuild) drops, with
-// vectors.db read independently. The endpoint is a fake (tests/helpers/fake-embed.ts) behind syncVectors; nothing
+// Tests the document vectors (core/src/vectors.ts) through the store: what a plan asks for and deletes (with retry, the
+// failed and shortened documents too; a stale row only while it is the row the plan read), what apply keeps (the
+// shortened mark included), and what each change (a document, a file name, the model, a revision, a tier, a lexical
+// rebuild) drops, with vectors.db read independently. The endpoint is a fake (tests/helpers/fake-embed.ts) behind syncVectors; nothing
 // reaches the network.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -26,6 +27,7 @@ import {
   vectorMeta,
   vectorRows,
   vectorsPath,
+  withVectorsDb,
 } from "./vector-helpers.ts";
 
 const MODEL = TEST_EMBED_ENV.AGENT_WHISKER_EMBED_MODEL;
@@ -48,6 +50,7 @@ test("a store that never embedded has no vectors file, and a plan makes it with 
     current: true,
     documents: 0,
     chunks: 0,
+    shortened: 0,
     failed: 0,
   });
 });
@@ -61,7 +64,7 @@ test("a vectors file no plan has touched holds nothing: its status is not presen
       passage: PASSAGE,
       documents: [{ scope: "user", docId: "made-up", key, failed: "made up" }],
     }),
-    { written: 0, chunks: 0, failed: 0, stale: 1 },
+    { written: 0, chunks: 0, shortened: 0, failed: 0, stale: 1 },
   );
   assert.equal(existsSync(vectorsPath(home)), true, "the apply made the file");
   assert.deepEqual(vectorMeta(home), {});
@@ -122,16 +125,19 @@ test("plan and apply are idempotent: the same result twice leaves one row each, 
     docId: doc.docId,
     key: doc.key,
     vectors: doc.texts.map((text) => Float32Array.from(fakeVector(text))),
+    shortened: false,
   }));
   assert.deepEqual(store.applyVectors({ model: "other", passage: PASSAGE, documents }), {
     written: 4,
     chunks: 4,
+    shortened: 0,
     failed: 0,
     stale: 0,
   });
   assert.deepEqual(store.applyVectors({ model: "other", passage: PASSAGE, documents }), {
     written: 4,
     chunks: 4,
+    shortened: 0,
     failed: 0,
     stale: 0,
   });
@@ -294,11 +300,13 @@ test("a document the endpoint cannot embed is kept as failed and not tried again
           docId: doc.docId,
           key: doc.key,
           vectors: doc.texts.map((x) => Float32Array.from(fakeVector(x))),
+          shortened: false,
         },
   );
   assert.deepEqual(store.applyVectors({ model: MODEL, passage: PASSAGE, documents }), {
     written: 3,
     chunks: 3,
+    shortened: 0,
     failed: 1,
     stale: 0,
   });
@@ -313,6 +321,7 @@ test("a document the endpoint cannot embed is kept as failed and not tried again
     current: true,
     documents: 3,
     chunks: 3,
+    shortened: 0,
     failed: 1,
   });
   ingestScoped(store, dir, "cooking", "# Cooking\n\nSimmer the onions slowly in butter, then add the stock.\n");
@@ -327,6 +336,112 @@ test("a document the endpoint cannot embed is kept as failed and not tried again
   );
 });
 
+test("apply keeps a shortened document marked, status counts it, and only a plan with retry makes it and a failed one pending again", (t) => {
+  const { home, store, ids } = notes(t);
+  const plan = store.planVectors(OPEN);
+  const documents = plan.work.map((doc) =>
+    doc.docId === ids.compost
+      ? { scope: doc.scope, docId: doc.docId, key: doc.key, failed: "the endpoint answered HTTP 400" }
+      : {
+          scope: doc.scope,
+          docId: doc.docId,
+          key: doc.key,
+          vectors: doc.texts.map((x) => Float32Array.from(fakeVector(x))),
+          shortened: doc.docId === ids.bicycle,
+        },
+  );
+  assert.deepEqual(store.applyVectors({ model: MODEL, passage: PASSAGE, documents }), {
+    written: 3,
+    chunks: 3,
+    shortened: 1,
+    failed: 1,
+    stale: 0,
+  });
+  const notesOf = () => new Map(vectorRows(home).map((row) => [row.doc_id, [row.status, row.note]]));
+  assert.deepEqual(
+    notesOf(),
+    new Map([
+      [ids.bicycle, ["embedded", "shortened"]],
+      [ids.compost, ["failed", "the endpoint answered HTTP 400"]],
+      [ids.cooking, ["embedded", null]],
+      [ids.lantern, ["embedded", null]],
+    ]),
+  );
+  const status = store.vectorStatus();
+  assert.ok(status.present);
+  assert.deepEqual([status.documents, status.shortened, status.failed], [3, 1, 1]);
+  assert.deepEqual(store.planVectors(OPEN), { work: [], pending: { documents: 0, chunks: 0 } }, "both count as done");
+  assert.deepEqual(store.vectorPending(OPEN), { documents: 0, chunks: 0 });
+
+  const again = store.planVectors({ ...OPEN, retry: true });
+  assert.deepEqual(new Set(again.work.map((doc) => doc.docId)), new Set([ids.bicycle, ids.compost]));
+  assert.deepEqual(again.pending, { documents: 2, chunks: 2 });
+  assert.deepEqual([...notesOf().keys()].sort(), [ids.lantern, ids.cooking].sort());
+  throwsStoreError(() => store.planVectors({ ...OPEN, retry: "yes" as unknown as boolean }), "InvalidArgument");
+  const [lantern] = store.planVectors({ ...OPEN, maxChunks: 1 }).work;
+  assert.ok(lantern);
+  const unsaid = { scope: lantern.scope, docId: lantern.docId, key: lantern.key, vectors: [new Float32Array(32)] };
+  throwsStoreError(
+    () =>
+      store.applyVectors({ model: MODEL, passage: PASSAGE, documents: [unsaid as unknown as (typeof documents)[0]] }),
+    "InvalidArgument",
+  );
+});
+
+test("a plan deletes a stale row only while it still has the key the plan read, not another writer's new row in its place", async (t) => {
+  const { dir, home, store, ids } = notes(t);
+  await embedAll(store, embedHost(dir));
+  const lastRow = withVectorsDb(home, (db) =>
+    db.prepare("SELECT doc_id, vectors FROM doc_vectors ORDER BY rowid DESC LIMIT 1").get(),
+  );
+  const name = Object.keys(ids).find((key) => ids[key] === lastRow?.doc_id) ?? "";
+  ingestScoped(store, dir, name, `${NOTES[name]}One more line.\n`);
+  store.syncIndex();
+  const index = new DatabaseSync(join(home, "derived", "index.db"), { readOnly: true });
+  const fresh = index
+    .prepare("SELECT scope, doc_id, text_hash, outline_hash, title, source, chunks FROM docs WHERE doc_id = ?")
+    .get(ids[name] ?? "");
+  index.close();
+  assert.ok(fresh !== undefined && fresh.chunks === 1);
+
+  // Another writer, after the plan read the stale row and before it deletes it: its own plan drops the row and its
+  // apply writes the document's new one, which takes the freed rowid again.
+  const exec = DatabaseSync.prototype.exec;
+  let interleaved = false;
+  t.after(() => {
+    DatabaseSync.prototype.exec = exec;
+  });
+  DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string) {
+    if (!interleaved && sql === "BEGIN IMMEDIATE" && this.location()?.endsWith("vectors.db")) {
+      interleaved = true;
+      const other = new DatabaseSync(vectorsPath(home));
+      other.prepare("DELETE FROM doc_vectors WHERE doc_id = ?").run(String(fresh.doc_id));
+      other
+        .prepare(
+          `INSERT INTO doc_vectors(scope, doc_id, text_hash, outline_hash, title, source, status, note, chunks, vectors)
+           VALUES (?, ?, ?, ?, ?, ?, 'embedded', NULL, ?, ?)`,
+        )
+        .run(
+          String(fresh.scope),
+          String(fresh.doc_id),
+          String(fresh.text_hash),
+          String(fresh.outline_hash),
+          String(fresh.title),
+          String(fresh.source),
+          1,
+          lastRow?.vectors as Uint8Array,
+        );
+      other.close();
+    }
+    return exec.call(this, sql);
+  };
+  store.planVectors(OPEN);
+  DatabaseSync.prototype.exec = exec;
+  assert.ok(interleaved, "the other writer ran before the plan's delete");
+  const row = vectorRows(home).find((r) => r.doc_id === fresh.doc_id);
+  assert.equal(row?.text_hash, fresh.text_hash, "the other writer's new row is still there");
+});
+
 test("apply skips what the index no longer holds as embedded, what another model made, and vectors of another length", async (t) => {
   const { dir, home, store, ids } = notes(t);
   const plan = store.planVectors(OPEN);
@@ -335,12 +450,14 @@ test("apply skips what the index no longer holds as embedded, what another model
     docId: doc.docId,
     key: doc.key,
     vectors: doc.texts.map((x) => Float32Array.from(fakeVector(x))),
+    shortened: false,
   }));
   ingestScoped(store, dir, "lantern", "# Lantern\n\nA brand new lantern note.\n");
   store.syncIndex();
   assert.deepEqual(store.applyVectors({ model: MODEL, passage: PASSAGE, documents }), {
     written: 3,
     chunks: 3,
+    shortened: 0,
     failed: 0,
     stale: 1,
   });
@@ -352,6 +469,7 @@ test("apply skips what the index no longer holds as embedded, what another model
   assert.deepEqual(store.applyVectors({ model: "other", passage: PASSAGE, documents }), {
     written: 0,
     chunks: 0,
+    shortened: 0,
     failed: 0,
     stale: 4,
   });
@@ -364,9 +482,9 @@ test("apply skips what the index no longer holds as embedded, what another model
     store.applyVectors({
       model: MODEL,
       passage: PASSAGE,
-      documents: [{ scope: "user", docId: lantern.docId, key: lantern.key, vectors: wide }],
+      documents: [{ scope: "user", docId: lantern.docId, key: lantern.key, vectors: wide, shortened: false }],
     }),
-    { written: 0, chunks: 0, failed: 1, stale: 0 },
+    { written: 0, chunks: 0, shortened: 0, failed: 1, stale: 0 },
   );
   assert.match(
     String(vectorRows(home).find((row) => row.doc_id === ids.lantern)?.note),
@@ -378,7 +496,7 @@ test("apply skips what the index no longer holds as embedded, what another model
       store.applyVectors({
         model: MODEL,
         passage: PASSAGE,
-        documents: [{ scope: "user", docId: lantern.docId, key: lantern.key, vectors: [] }],
+        documents: [{ scope: "user", docId: lantern.docId, key: lantern.key, vectors: [], shortened: false }],
       }),
     "InvalidArgument",
   );
