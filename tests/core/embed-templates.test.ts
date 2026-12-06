@@ -22,7 +22,15 @@ import { embedRequests, fakeVector, TEST_EMBED_ENV } from "../helpers/fake-embed
 import { indexPath } from "./index-helpers.ts";
 import { ingestScoped, setupSearch } from "./search-helpers.ts";
 import { throwsStoreError } from "./store-helpers.ts";
-import { embedAll, embedHost, NOTES, vectorMeta, vectorRows, vectorsPath } from "./vector-helpers.ts";
+import {
+  embedAll,
+  embedHost,
+  notes as fourNotes,
+  NOTES,
+  vectorMeta,
+  vectorRows,
+  vectorsPath,
+} from "./vector-helpers.ts";
 
 const MODEL = TEST_EMBED_ENV.AGENT_WHISKER_EMBED_MODEL;
 const QUERY_T = "task: search result | query: {text}";
@@ -176,12 +184,9 @@ test("a refused template makes the search say so and send nothing", async (t) =>
   assert.equal(host.fetches.length, 0);
 });
 
-/** A store with the four notes and a fifth that says placeholder words, indexed. */
+/** The four notes and a fifth that says placeholder words, indexed. */
 function notes(t: TestContext) {
-  const setup = setupSearch(t);
-  const ids = Object.fromEntries(
-    Object.entries(NOTES).map(([name, text]) => [name, ingestScoped(setup.store, setup.dir, name, text).docId]),
-  );
+  const setup = fourNotes(t);
   const braces = ingestScoped(
     setup.store,
     setup.dir,
@@ -189,7 +194,7 @@ function notes(t: TestContext) {
     "# Template Words\n\nA note that says {title} and {text} and $& in its body.\n",
   );
   setup.store.syncIndex();
-  return { ...setup, ids: { ...ids, braces: braces.docId } };
+  return { ...setup, ids: { ...setup.ids, braces: braces.docId } };
 }
 
 const textsOf = (plan: { work: { docId: string; texts: string[] }[] }, docId: string | undefined) =>

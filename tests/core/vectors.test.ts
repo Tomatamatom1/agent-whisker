@@ -12,13 +12,14 @@ import { CHUNKER_REV } from "../../packages/core/src/chunk.ts";
 import { DEFAULT_PASSAGE_TEMPLATE } from "../../packages/core/src/embed.ts";
 import { EMBED_REV, vectorFit } from "../../packages/core/src/vectors.ts";
 import { fakeVector, TEST_EMBED_ENV } from "../helpers/fake-embed.ts";
-import { ingestScoped, setupSearch } from "./search-helpers.ts";
+import { ingestScoped } from "./search-helpers.ts";
 import { throwsStoreError } from "./store-helpers.ts";
 import {
   CONCEPTS,
   embedAll,
   embedHost,
   NOTES,
+  notes,
   plainScore,
   quantized,
   vectorBlob,
@@ -30,16 +31,6 @@ import {
 const MODEL = TEST_EMBED_ENV.AGENT_WHISKER_EMBED_MODEL;
 const PASSAGE = DEFAULT_PASSAGE_TEMPLATE;
 const OPEN = { model: MODEL, passage: PASSAGE, maxTier: "open" } as const;
-
-/** A store with the four notes ingested and indexed. */
-function notes(t: Parameters<typeof setupSearch>[0]) {
-  const setup = setupSearch(t);
-  const ids = Object.fromEntries(
-    Object.entries(NOTES).map(([name, text]) => [name, ingestScoped(setup.store, setup.dir, name, text).docId]),
-  );
-  setup.store.syncIndex();
-  return { ...setup, ids };
-}
 
 test("a store that never embedded has no vectors file, and a plan makes it with the model and the code's revisions", (t) => {
   const { home, store } = notes(t);

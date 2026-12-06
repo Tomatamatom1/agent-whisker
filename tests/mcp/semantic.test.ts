@@ -7,12 +7,12 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
 import { EMBED_ENV, initStore, syncVectors } from "../../packages/core/src/index.ts";
 import { dirAt, fileAt, tempRoot } from "../cli/cli-helpers.ts";
 import { CONCEPTS, NOTES, vectorMeta, vectorRows, vectorsPath } from "../core/vector-helpers.ts";
 import {
+  assertNoHandleHeld,
   type EmbedReply,
   type EmbedRequest,
   embedFetch,
@@ -81,17 +81,6 @@ async function semanticLibrary(t: TestContext, options: { embedded?: boolean } =
 function answer<T>(outcome: ToolOutcome): T {
   assert.equal(outcome.isError, false, outcome.text);
   return outcome.value as T;
-}
-
-/** Fails the test when another process could not take the store's exclusive lock now, as maintenance must. */
-function assertNoHandleHeld(home: string): void {
-  const probe = new DatabaseSync(join(home, "store.lock"), { timeout: 0 });
-  try {
-    probe.exec("BEGIN EXCLUSIVE");
-    probe.exec("ROLLBACK");
-  } finally {
-    probe.close();
-  }
 }
 
 test("a library_search with the stage on says it applied, and finds by meaning a note that shares no word with the query", async (t) => {

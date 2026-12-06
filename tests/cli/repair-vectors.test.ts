@@ -15,7 +15,15 @@ import { type TestContext, test } from "node:test";
 import type { HostFetch, HostTty } from "../../packages/core/src/host.ts";
 import { fixtures } from "../core/store-helpers.ts";
 import { CONCEPTS, NOTES, vectorMeta, vectorRows, withVectorsDb } from "../core/vector-helpers.ts";
-import { type EmbedReply, embedFetch, embedRequests, TEST_EMBED_ENV } from "../helpers/fake-embed.ts";
+import {
+  BIG_NOTE_CHUNKS,
+  BIG_PLAN_REQUESTS,
+  type EmbedReply,
+  embedFetch,
+  embedRequests,
+  sections,
+  TEST_EMBED_ENV,
+} from "../helpers/fake-embed.ts";
 import { assertExit, cli, dirAt, fileAt, hostTracker, jsonOf, memoryKeyStore, tempRoot } from "./cli-helpers.ts";
 
 const BASE_ENV = { AGENT_WHISKER_RERANK: "off" };
@@ -31,15 +39,13 @@ const LEXICAL = [
   "no retained sessions, so there is no session index to rebuild",
 ];
 
-/** A note of count sections of about 1.5 KB each, which the chunker makes one chunk apiece. */
-function sections(name: string, count: number): string {
-  return Array.from({ length: count }, (_, i) => `# ${name} part ${i}\n\n${`${name} word${i} `.repeat(120)}\n`).join(
-    "\n",
-  );
-}
-
 /** Four notes of 150 chunks: a plan takes two of them (300 chunks), so a sync goes through two plans. */
-const BIG_NOTES = Object.fromEntries(Array.from({ length: 4 }, (_, i) => [`big${i}`, sections(`big${i}`, 150)]));
+const BIG_NOTES = Object.fromEntries(
+  Array.from({ length: 4 }, (_, i) => [`big${i}`, sections(`big${i}`, BIG_NOTE_CHUNKS)]),
+);
+
+/** The request of the second plan at which a signal comes: after the first plan's documents are kept. */
+const SECOND_PLAN_REQUEST = 5;
 
 /** A fake terminal: its signal listeners are kept so a test can send a signal, and counted so it can see none is left. */
 function fakeTty(isTTY: boolean) {
@@ -242,7 +248,7 @@ test("a refused configuration is one line, and the repair still succeeds without
 
 test("an endpoint that fails part-way leaves what it embedded, says the vectors are incomplete, and exits 1", async (t) => {
   const { home, run, endpoint, hosts } = await setup(t, { notes: BIG_NOTES });
-  endpoint(endpointReplying((nth) => (nth < 19 ? "vectors" : "refuse")));
+  endpoint(endpointReplying((nth) => (nth < BIG_PLAN_REQUESTS ? "vectors" : "refuse")));
   const failed = await run(["index", "repair"]);
   assertExit(failed, 1, "index repair with the endpoint failing part-way");
   assert.equal(failed.stderr, "");
@@ -281,7 +287,7 @@ test("a SIGINT or SIGTERM ends the repair, and index embed, between two document
     const terminal = fakeTty(false);
     host.tty = terminal.tty;
     let sent = 0;
-    let fireAt = 24;
+    let fireAt = BIG_PLAN_REQUESTS + SECOND_PLAN_REQUEST;
     const inner = embedFetch({ concepts: CONCEPTS });
     endpoint((url, init) => {
       if (++sent === fireAt) terminal.send(signal);

@@ -3,10 +3,16 @@
 // group makes its words one word, which is how a test gives two languages or two phrasings one meaning. embedFetch
 // parses each request, asserting its shape (exactly model and input, a JSON body, no key), and answers with vectors,
 // an HTTP status, a refusal, a hang or an answer that is not embeddings. embedRequests parses a fake host's recorded
-// fetches. Shapes match the exchange in core's embed.ts. Not a test file.
+// fetches. Shapes match the exchange in core's embed.ts. Also what the tests of the stage's sync share: the notes that
+// make it go through several plans, the requests such a sync makes, and the check that it holds no store lock while
+// the endpoint works. Not a test file.
 import assert from "node:assert/strict";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { type EmbedOn, embedSettings } from "../../packages/core/src/embed.ts";
 import type { HostFetch } from "../../packages/core/src/host.ts";
+import { REQUEST_TEXTS } from "../../packages/core/src/vector-sync.ts";
+import { PLAN_CHUNKS } from "../../packages/core/src/vectors.ts";
 import { type FakeHost, refusedFetch } from "./fake-host.ts";
 
 /** Synthetic configuration of the semantic stage for fake-endpoint tests only; no real connection. */
@@ -109,4 +115,31 @@ export function embedFetch(
 /** Parses fakeHost's recorded fetches into EmbedRequests in send order. */
 export function embedRequests(host: FakeHost): EmbedRequest[] {
   return host.fetches.map((fetch) => JSON.parse(fetch.body) as EmbedRequest);
+}
+
+/** A note of count sections of about 1.5 KB each, which the chunker makes one chunk apiece. */
+export function sections(name: string, count: number): string {
+  return Array.from({ length: count }, (_, i) => `# ${name} part ${i}\n\n${`${name} word${i} `.repeat(120)}\n`).join(
+    "\n",
+  );
+}
+
+/** Chunks in each big note, a note made by sections(name, BIG_NOTE_CHUNKS), which the tests that stop a sync part-way use. */
+export const BIG_NOTE_CHUNKS = 150;
+
+/** Whole big notes a plan takes: it goes on until it holds PLAN_CHUNKS chunks. */
+export const BIG_PLAN_DOCUMENTS = Math.ceil(PLAN_CHUNKS / BIG_NOTE_CHUNKS);
+
+/** Requests the texts of a plan of big notes take, REQUEST_TEXTS texts to a request: the first plan's, as a sync sends them. */
+export const BIG_PLAN_REQUESTS = Math.ceil((BIG_PLAN_DOCUMENTS * BIG_NOTE_CHUNKS) / REQUEST_TEXTS);
+
+/** Fails the test when another process could not take the store's exclusive lock now, as maintenance must. */
+export function assertNoHandleHeld(home: string): void {
+  const probe = new DatabaseSync(join(home, "store.lock"), { timeout: 0 });
+  try {
+    probe.exec("BEGIN EXCLUSIVE");
+    probe.exec("ROLLBACK");
+  } finally {
+    probe.close();
+  }
 }

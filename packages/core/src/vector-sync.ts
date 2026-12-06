@@ -9,7 +9,7 @@ import type { Store } from "./store.ts";
 import type { EmbeddedDocument, VectorWork } from "./vectors.ts";
 
 /** Texts one request carries while vectors are made. */
-const REQUEST_TEXTS = 16;
+export const REQUEST_TEXTS = 16;
 
 /** Requests in flight at once: measured on llama-server with Metal, 75 chunks/s with one and 116 with four. */
 const REQUESTS_AT_ONCE = 4;

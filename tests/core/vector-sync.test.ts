@@ -8,32 +8,20 @@ import { DEFAULT_PASSAGE_TEMPLATE } from "../../packages/core/src/embed.ts";
 import type { HostFetch } from "../../packages/core/src/host.ts";
 import { syncVectors } from "../../packages/core/src/vector-sync.ts";
 import {
+  BIG_NOTE_CHUNKS,
+  BIG_PLAN_REQUESTS,
   type EmbedReply,
   type EmbedRequest,
   embedFetch,
   embedOn,
   embedRequests,
+  sections,
   TEST_EMBED_ENV,
 } from "../helpers/fake-embed.ts";
 import { ingestScoped, setupSearch } from "./search-helpers.ts";
-import { CONCEPTS, embedAll, embedHost, NOTES, vectorRows } from "./vector-helpers.ts";
+import { CONCEPTS, embedAll, embedHost, notes, vectorRows } from "./vector-helpers.ts";
 
 const MODEL = TEST_EMBED_ENV.AGENT_WHISKER_EMBED_MODEL;
-
-/** A store with the four notes ingested and indexed. */
-function notes(t: Parameters<typeof setupSearch>[0]) {
-  const setup = setupSearch(t);
-  for (const [name, text] of Object.entries(NOTES)) ingestScoped(setup.store, setup.dir, name, text);
-  setup.store.syncIndex();
-  return setup;
-}
-
-/** A note of count sections of about 1.5 KB each, which the chunker makes one chunk apiece. */
-function sections(name: string, count: number): string {
-  return Array.from({ length: count }, (_, i) => `# ${name} part ${i}\n\n${`${name} word${i} `.repeat(120)}\n`).join(
-    "\n",
-  );
-}
 
 test("a sync embeds everything in requests of at most 16 texts, four at a time, and a second one has nothing to do", async (t) => {
   const { dir, home, store } = setupSearch(t);
@@ -75,7 +63,7 @@ test("a sync embeds everything in requests of at most 16 texts, four at a time, 
 
 test("a budget that has passed ends the sync between two plans with the rest pending, and the next run goes on", async (t) => {
   const { dir, home, store } = setupSearch(t);
-  for (let i = 0; i < 4; i++) ingestScoped(store, dir, `big${i}`, sections(`big${i}`, 150));
+  for (let i = 0; i < 4; i++) ingestScoped(store, dir, `big${i}`, sections(`big${i}`, BIG_NOTE_CHUNKS));
   store.syncIndex();
   let clock = 0;
   const inner = embedFetch({ concepts: CONCEPTS });
@@ -95,9 +83,12 @@ test("a budget that has passed ends the sync between two plans with the rest pen
   assert.equal(vectorRows(home).length, 4);
 });
 
+/** The request of the second plan at which the signal comes: after the first plan's documents are kept. */
+const SECOND_PLAN_REQUEST = 5;
+
 test("a signal that aborts ends the sync with what was embedded kept, and a signal already aborted sends nothing", async (t) => {
   const { dir, home, store } = setupSearch(t);
-  for (let i = 0; i < 4; i++) ingestScoped(store, dir, `big${i}`, sections(`big${i}`, 150));
+  for (let i = 0; i < 4; i++) ingestScoped(store, dir, `big${i}`, sections(`big${i}`, BIG_NOTE_CHUNKS));
   store.syncIndex();
   const early = new AbortController();
   early.abort();
@@ -111,7 +102,7 @@ test("a signal that aborts ends the sync with what was embedded kept, and a sign
   const inner = embedFetch({ concepts: CONCEPTS });
   let sent = 0;
   const fetch: HostFetch = (url, init) => {
-    if (++sent === 24) controller.abort();
+    if (++sent === BIG_PLAN_REQUESTS + SECOND_PLAN_REQUEST) controller.abort();
     return inner(url, init);
   };
   const stopped = await embedAll(store, embedHost(dir, { fetch }), { signal: controller.signal });

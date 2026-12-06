@@ -6,11 +6,13 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import type { TestContext } from "node:test";
 import type { HostFetch } from "../../packages/core/src/host.ts";
 import type { Store } from "../../packages/core/src/store.ts";
 import { syncVectors, type VectorSyncResult } from "../../packages/core/src/vector-sync.ts";
 import { embedFetch, embedOn, TEST_EMBED_ENV } from "../helpers/fake-embed.ts";
 import { type FakeHost, fakeHost } from "../helpers/fake-host.ts";
+import { ingestScoped, setupSearch } from "./search-helpers.ts";
 import type { Row } from "./state-helpers.ts";
 
 /** Words of one meaning for the fake endpoint: the first is what the others count as. */
@@ -27,6 +29,16 @@ export const NOTES: Readonly<Record<string, string>> = {
   lantern: "# Lantern\n\nTrim the lantern wick before every use so the flame burns clean.\n",
   cooking: "# Cooking\n\nSimmer the onions slowly in butter until golden.\n",
 };
+
+/** A store with the four notes (NOTES) ingested and indexed; their document ids by note name. */
+export function notes(t: TestContext) {
+  const setup = setupSearch(t);
+  const ids = Object.fromEntries(
+    Object.entries(NOTES).map(([name, text]) => [name, ingestScoped(setup.store, setup.dir, name, text).docId]),
+  );
+  setup.store.syncIndex();
+  return { ...setup, ids };
+}
 
 /** The path of derived/vectors.db. */
 export function vectorsPath(home: string): string {

@@ -37,7 +37,7 @@ import { KERNEL_MAX_DIMS, scoreRows, setKernelQuery } from "./vector-kernel.ts";
 export const EMBED_REV = "e1";
 
 /** Chunks a plan asks for by default: about 256, taken as whole documents (a plan holds at least one). */
-const PLAN_CHUNKS = 256;
+export const PLAN_CHUNKS = 256;
 
 /** Everything the embedded text of a document was built from, and what a stored row must equal to stand for it. */
 export type VectorKey = { textHash: string; outlineHash: string; title: string; source: string; chunks: number };

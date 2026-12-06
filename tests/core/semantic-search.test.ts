@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { test } from "node:test";
+import { type TestContext, test } from "node:test";
 import { DEFAULT_PASSAGE_TEMPLATE, EMBED_ENV, prepareSemantic } from "../../packages/core/src/embed.ts";
 import { newProjectId } from "../../packages/core/src/ids.ts";
 import { finishLibrarySearch, type LibrarySearchResult, startLibrarySearch } from "../../packages/core/src/rerank.ts";
@@ -22,6 +22,7 @@ import {
   embedAll,
   embedHost,
   NOTES,
+  notes,
   plainScore,
   quantized,
   vectorBlob,
@@ -35,15 +36,11 @@ const USER_OPEN = { scopes: ["user"], maxTier: "open" } as const;
 const rrf = (...ranks: number[]) => ranks.reduce((sum, rank) => sum + 1 / (60 + rank), 0);
 
 /** A store with the four notes, indexed and embedded; ids by note name, and a host that has the stage configured. */
-async function embeddedNotes(t: Parameters<typeof setupSearch>[0]) {
-  const setup = setupSearch(t);
-  const ids = Object.fromEntries(
-    Object.entries(NOTES).map(([name, text]) => [name, ingestScoped(setup.store, setup.dir, name, text).docId]),
-  );
-  setup.store.syncIndex();
+async function embeddedNotes(t: TestContext) {
+  const setup = notes(t);
   const host = embedHost(setup.dir);
   await embedAll(setup.store, host);
-  return { ...setup, ids, host };
+  return { ...setup, host };
 }
 
 /** The semantic part of a query, as the CLI makes it. */

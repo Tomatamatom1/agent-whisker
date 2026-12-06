@@ -8,13 +8,20 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
 import { EMBED_ENV } from "../../packages/core/src/index.ts";
 import * as service from "../../packages/service/src/index.ts";
 import { assertExit, cli, jsonOf } from "../cli/cli-helpers.ts";
 import { CONCEPTS, vectorRows, vectorsPath } from "../core/vector-helpers.ts";
-import { type EmbedReply, embedFetch, TEST_EMBED_ENV } from "../helpers/fake-embed.ts";
+import {
+  assertNoHandleHeld,
+  BIG_NOTE_CHUNKS,
+  BIG_PLAN_REQUESTS,
+  type EmbedReply,
+  embedFetch,
+  sections,
+  TEST_EMBED_ENV,
+} from "../helpers/fake-embed.ts";
 import type { FakeHost } from "../helpers/fake-host.ts";
 import { indexed, ingest, pause, setup, until, withStore } from "./helpers.ts";
 
@@ -36,13 +43,6 @@ function raw(home: string): { lastRunMs: number | null; lastError: unknown; last
   return JSON.parse(readFileSync(join(home, "run", "service.json"), "utf8"));
 }
 
-/** A note of count sections of about 1.5 KB each, which the chunker makes one chunk apiece. */
-function sections(name: string, count: number): string {
-  return Array.from({ length: count }, (_, i) => `# ${name} part ${i}\n\n${`${name} word${i} `.repeat(120)}\n`).join(
-    "\n",
-  );
-}
-
 /** Ingests text as <name>.md in the user scope beside the store. */
 function ingestText(home: string, name: string, text: string): void {
   const path = join(home, "..", `${name}.md`);
@@ -53,17 +53,6 @@ function ingestText(home: string, name: string, text: string): void {
       { homeDir: join(home, "..") },
     );
   });
-}
-
-/** Fails when another process could not take the store's exclusive lock now, as maintenance must. */
-function assertNoHandleHeld(home: string): void {
-  const probe = new DatabaseSync(join(home, "store.lock"), { timeout: 0 });
-  try {
-    probe.exec("BEGIN EXCLUSIVE");
-    probe.exec("ROLLBACK");
-  } finally {
-    probe.close();
-  }
 }
 
 /** The log lines (host.err) that mention the vector half. */
@@ -130,7 +119,7 @@ test("a library larger than one half is embedded in pieces, the next round start
   timeout: 40_000,
 }, async (t: TestContext) => {
   const env = setup(t);
-  for (let i = 0; i < 4; i++) ingestText(env.home, `big${i}`, sections(`big${i}`, 150));
+  for (let i = 0; i < 4; i++) ingestText(env.home, `big${i}`, sections(`big${i}`, BIG_NOTE_CHUNKS));
   let clock = Date.now();
   const inner = embedFetch({ concepts: CONCEPTS });
   const seen: ReturnType<typeof raw>[] = [];
@@ -207,13 +196,13 @@ test("a stop aborts a half under way promptly, and what it embedded stays", {
   timeout: 40_000,
 }, async (t: TestContext) => {
   const env = setup(t);
-  for (let i = 0; i < 4; i++) ingestText(env.home, `big${i}`, sections(`big${i}`, 150));
+  for (let i = 0; i < 4; i++) ingestText(env.home, `big${i}`, sections(`big${i}`, BIG_NOTE_CHUNKS));
   const host = env.host({
     env: TEST_EMBED_ENV,
-    fetch: embedFetch({ concepts: CONCEPTS, reply: (_, nth) => (nth < 19 ? "vectors" : "hang") }),
+    fetch: embedFetch({ concepts: CONCEPTS, reply: (_, nth) => (nth < BIG_PLAN_REQUESTS ? "vectors" : "hang") }),
   });
   const running = env.start(host);
-  await until(() => host.fetches.length > 19, "a request the endpoint never answers");
+  await until(() => host.fetches.length > BIG_PLAN_REQUESTS, "a request the endpoint never answers");
   const started = Date.now();
   assert.equal(await running.stop(), "stopped");
   assert.ok(Date.now() - started < 3_000, `the stop took ${Date.now() - started} ms`);
