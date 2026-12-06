@@ -5,6 +5,7 @@
 // an HTTP status, a refusal, a hang or an answer that is not embeddings. embedRequests parses a fake host's recorded
 // fetches. Shapes match the exchange in core's embed.ts. Not a test file.
 import assert from "node:assert/strict";
+import { type EmbedOn, embedSettings } from "../../packages/core/src/embed.ts";
 import type { HostFetch } from "../../packages/core/src/host.ts";
 import { type FakeHost, refusedFetch } from "./fake-host.ts";
 
@@ -13,6 +14,13 @@ export const TEST_EMBED_ENV = {
   AGENT_WHISKER_EMBED_URL: "http://127.0.0.1:18400/v1/embeddings",
   AGENT_WHISKER_EMBED_MODEL: "test/embed",
 };
+
+/** The settings of a host that has the stage on, as the callers of core's syncVectors and probeEmbed read them first. */
+export function embedOn(host: Pick<FakeHost, "env">): EmbedOn {
+  const settings = embedSettings(host.env);
+  assert.ok(settings.state === "on", JSON.stringify(settings));
+  return settings;
+}
 
 /** Numbers in each fake vector: a multiple of 16, as the kernel reads. */
 export const FAKE_DIMS = 32;

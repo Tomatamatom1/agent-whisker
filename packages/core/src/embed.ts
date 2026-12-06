@@ -83,6 +83,9 @@ export type EmbedSettings =
       passageTemplate: string;
     };
 
+/** The settings of a stage that is on: what everything that talks to the endpoint takes once its caller has read them. */
+export type EmbedOn = Extract<EmbedSettings, { state: "on" }>;
+
 /** The stage's settings from env (EMBED_ENV). Pure; reads no file and sends nothing. */
 export function embedSettings(env: Env): EmbedSettings {
   const url = (env[EMBED_ENV.url] ?? "").trim();
@@ -329,19 +332,17 @@ export async function prepareSemantic(
 }
 
 /**
- * doctor's probe of the stage: one short text embedded under the query deadline. not-configured and refused as
- * embedSettings says; ok with the time, the display address, the model and the vector's length; failed with the
- * reason, address and model. Never rejects.
+ * doctor's probe of a stage that is on: one short text embedded under the query deadline. ok with the time, the display
+ * address, the model and the vector's length; failed with the reason, address and model. Never rejects.
  */
 export type EmbedProbe =
-  | { state: "not-configured" }
-  | { state: "refused"; reason: string }
   | { state: "ok"; ms: number; url: string; model: string; dims: number }
   | { state: "failed"; reason: string; url: string; model: string };
 
-export async function probeEmbed(host: Pick<Host, "env" | "fetch" | "now" | "embedTimeouts">): Promise<EmbedProbe> {
-  const settings = embedSettings(host.env);
-  if (settings.state !== "on") return settings;
+export async function probeEmbed(
+  host: Pick<Host, "fetch" | "now" | "embedTimeouts">,
+  settings: EmbedOn,
+): Promise<EmbedProbe> {
   const shown = { url: displayUrl(settings.url), model: settings.model };
   const started = host.now();
   const answer = await embedTexts(

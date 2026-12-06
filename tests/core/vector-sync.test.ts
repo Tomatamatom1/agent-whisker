@@ -4,17 +4,17 @@
 // a real one in a temporary directory; the endpoint never touches the network.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DEFAULT_PASSAGE_TEMPLATE, EMBED_ENV } from "../../packages/core/src/embed.ts";
+import { DEFAULT_PASSAGE_TEMPLATE } from "../../packages/core/src/embed.ts";
 import type { HostFetch } from "../../packages/core/src/host.ts";
-import { syncVectors, type VectorSyncResult } from "../../packages/core/src/vector-sync.ts";
+import { syncVectors } from "../../packages/core/src/vector-sync.ts";
 import {
   type EmbedReply,
   type EmbedRequest,
   embedFetch,
+  embedOn,
   embedRequests,
   TEST_EMBED_ENV,
 } from "../helpers/fake-embed.ts";
-import { fakeHost } from "../helpers/fake-host.ts";
 import { ingestScoped, setupSearch } from "./search-helpers.ts";
 import { CONCEPTS, embedAll, embedHost, NOTES, vectorRows } from "./vector-helpers.ts";
 
@@ -35,29 +35,6 @@ function sections(name: string, count: number): string {
   );
 }
 
-const done = (result: VectorSyncResult) => {
-  assert.ok(result.state !== "not-configured" && result.state !== "refused", JSON.stringify(result));
-  return result;
-};
-
-test("a stage that is not configured or is refused does nothing, and never opens the store", async (t) => {
-  let steps = 0;
-  const step = <T>(): T => {
-    steps++;
-    throw new Error("the store must not be opened");
-  };
-  const quiet = fakeHost({ homeDir: notes(t).dir, fetch: embedFetch() });
-  assert.deepEqual(await syncVectors(quiet, step), { state: "not-configured" });
-  const refused = fakeHost({
-    homeDir: quiet.homeDir,
-    env: { ...TEST_EMBED_ENV, [EMBED_ENV.local]: "on", [EMBED_ENV.url]: "https://embed.test/v1" },
-  });
-  const result = await syncVectors(refused, step);
-  assert.equal(result.state, "refused");
-  assert.equal(steps, 0);
-  assert.equal(quiet.fetches.length + refused.fetches.length, 0);
-});
-
 test("a sync embeds everything in requests of at most 16 texts, four at a time, and a second one has nothing to do", async (t) => {
   const { dir, home, store } = setupSearch(t);
   for (let i = 0; i < 6; i++) ingestScoped(store, dir, `note${i}`, sections(`note${i}`, 10));
@@ -74,7 +51,7 @@ test("a sync embeds everything in requests of at most 16 texts, four at a time, 
   };
   const host = embedHost(dir, { fetch });
   const progress: number[] = [];
-  const result = done(await embedAll(store, host, { onProgress: (pending) => progress.push(pending.documents) }));
+  const result = await embedAll(store, host, { onProgress: (pending) => progress.push(pending.documents) });
   assert.equal(result.state, "done");
   assert.deepEqual(result.state === "done" && [result.embedded, result.failed, result.pending], [
     { documents: 6, chunks: 60 },
@@ -91,7 +68,7 @@ test("a sync embeds everything in requests of at most 16 texts, four at a time, 
   assert.ok(progress.length >= 2, "progress is reported at each plan");
 
   const before = host.fetches.length;
-  const again = done(await embedAll(store, host));
+  const again = await embedAll(store, host);
   assert.deepEqual(again.state === "done" && again.embedded, { documents: 0, chunks: 0 });
   assert.equal(host.fetches.length, before, "nothing is sent when nothing is pending");
 });
@@ -107,13 +84,13 @@ test("a budget that has passed ends the sync between two plans with the rest pen
     return inner(url, init);
   };
   const host = { ...embedHost(dir, { fetch }), now: () => clock };
-  const paused = done(await embedAll(store, host, { budgetMs: 1000 }));
+  const paused = await embedAll(store, host, { budgetMs: 1000 });
   assert.equal(paused.state, "paused");
   assert.equal(paused.embedded.documents, 2, "a plan of about 256 chunks took two whole documents of 150");
   assert.deepEqual(paused.pending, { documents: 2, chunks: 300 });
   assert.equal(vectorRows(home).length, 2);
 
-  const rest = done(await embedAll(store, { ...host, now: () => 0 }));
+  const rest = await embedAll(store, { ...host, now: () => 0 });
   assert.deepEqual([rest.state, rest.embedded.documents, rest.pending.documents], ["done", 2, 0]);
   assert.equal(vectorRows(home).length, 4);
 });
@@ -125,7 +102,7 @@ test("a signal that aborts ends the sync with what was embedded kept, and a sign
   const early = new AbortController();
   early.abort();
   const idle = embedHost(dir);
-  const none = done(await embedAll(store, idle, { signal: early.signal }));
+  const none = await embedAll(store, idle, { signal: early.signal });
   assert.equal(none.state, "paused");
   assert.deepEqual(none.pending, { documents: 4, chunks: 600 });
   assert.equal(idle.fetches.length, 0);
@@ -137,11 +114,11 @@ test("a signal that aborts ends the sync with what was embedded kept, and a sign
     if (++sent === 24) controller.abort();
     return inner(url, init);
   };
-  const stopped = done(await embedAll(store, embedHost(dir, { fetch }), { signal: controller.signal }));
+  const stopped = await embedAll(store, embedHost(dir, { fetch }), { signal: controller.signal });
   assert.equal(stopped.state, "paused");
   assert.equal(stopped.embedded.documents, 2, "the first plan's two documents were kept");
   assert.equal(vectorRows(home).length, 2);
-  const rest = done(await embedAll(store, embedHost(dir)));
+  const rest = await embedAll(store, embedHost(dir));
   assert.deepEqual([rest.state, rest.embedded.documents], ["done", 2]);
 });
 
@@ -154,7 +131,7 @@ test("an endpoint that fails three requests in a row ends the sync as failed wit
     ["slow", "hang", /did not answer within 20 ms/],
   ] as const) {
     const host = { ...embedHost(dir, { fetch: embedFetch({ reply: () => reply }) }), embedTimeouts: { batchMs: 20 } };
-    const result = done(await embedAll(store, host));
+    const result = await embedAll(store, host);
     assert.equal(result.state, "failed", what);
     assert.match(result.reason ?? "", reason, what);
     assert.deepEqual(result.embedded, { documents: 0, chunks: 0 }, what);
@@ -162,7 +139,7 @@ test("an endpoint that fails three requests in a row ends the sync as failed wit
     assert.ok(host.fetches.length <= 4, `${what}: ${host.fetches.length} requests`);
     assert.deepEqual(vectorRows(home), [], what);
   }
-  const ok = done(await embedAll(store, embedHost(dir)));
+  const ok = await embedAll(store, embedHost(dir));
   assert.deepEqual([ok.state, ok.embedded.documents], ["done", 4]);
 });
 
@@ -174,7 +151,7 @@ test("an endpoint that fails now and then does not stop the sync, and the docume
   const host = embedHost(dir, {
     fetch: embedFetch({ concepts: CONCEPTS, reply: () => (++nth === 2 || nth === 6 ? { status: 503 } : "vectors") }),
   });
-  const result = done(await embedAll(store, host));
+  const result = await embedAll(store, host);
   assert.equal(result.state, "done");
   assert.equal(vectorRows(home).length, 6, "every document was made by the end");
   assert.ok(host.fetches.length > 4, "some were sent again");
@@ -188,7 +165,7 @@ test("an endpoint that fails so that no round finishes a document ends the sync 
   const host = embedHost(dir, {
     fetch: embedFetch({ concepts: CONCEPTS, reply: () => (++nth % 2 === 0 ? { status: 503 } : "vectors") }),
   });
-  const result = done(await embedAll(store, host));
+  const result = await embedAll(store, host);
   assert.equal(result.state, "failed");
   assert.match(result.reason ?? "", /answered HTTP 503/);
   assert.equal(host.fetches.length, 6, "three rounds of two requests");
@@ -205,7 +182,7 @@ test("a request the endpoint refuses is sent again one text at a time, and a tex
   const reply = (request: EmbedRequest): EmbedReply =>
     request.input.length > 1 || [...(request.input[0] ?? "")].length > 400 ? { status: 400 } : "vectors";
   const host = embedHost(dir, { fetch: embedFetch({ concepts: CONCEPTS, reply }) });
-  const result = done(await embedAll(store, host));
+  const result = await embedAll(store, host);
   assert.deepEqual([result.state, result.embedded.documents, result.failed], ["done", 3, 0]);
   const requests = embedRequests(host);
   assert.ok(
@@ -233,7 +210,7 @@ test("a text refused even at an eighth of its length gives up its document, reco
   const refuse = (request: EmbedRequest): EmbedReply =>
     request.input.some((text) => [...text].length > 100) ? { status: 413 } : "vectors";
   const host = embedHost(dir, { fetch: embedFetch({ concepts: CONCEPTS, reply: refuse }) });
-  const result = done(await embedAll(store, host));
+  const result = await embedAll(store, host);
   assert.deepEqual([result.state, result.embedded.documents, result.failed], ["done", 1, 1]);
   const rows = vectorRows(home);
   assert.deepEqual(
@@ -243,7 +220,7 @@ test("a text refused even at an eighth of its length gives up its document, reco
   assert.match(String(rows.find((row) => row.status === "failed")?.note), /answered HTTP 413/);
 
   const sent = host.fetches.length;
-  const again = done(await embedAll(store, host));
+  const again = await embedAll(store, host);
   assert.deepEqual([again.state, again.embedded.documents, again.failed], ["done", 0, 0]);
   assert.equal(host.fetches.length, sent, "a failed document is not tried again");
   const status = store.vectorStatus();
@@ -265,7 +242,7 @@ test("a document the index changes while its vectors are being made is made agai
       return store.applyVectors(result);
     },
   };
-  const result = done(await syncVectors(host, (step) => step(watched)));
+  const result = await syncVectors(host, embedOn(host), (step) => step(watched));
   assert.deepEqual([result.state, result.embedded.documents], ["done", 4], "the stale one was embedded again");
   const rows = vectorRows(home);
   assert.equal(rows.length, 4);

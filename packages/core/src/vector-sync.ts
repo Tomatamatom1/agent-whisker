@@ -3,7 +3,7 @@
 // is one call to withStore, which opens the store, does one synchronous step and closes it, so the CLI and the service
 // release their shared lock while the endpoint works. Idempotent: it converges to the same vectors however often it is
 // stopped and run again, and two processes that sync at once embed the same documents twice and write the same rows.
-import { EMBED_BATCH_TIMEOUT_MS, embedSettings, embedTexts } from "./embed.ts";
+import { EMBED_BATCH_TIMEOUT_MS, type EmbedOn, embedTexts } from "./embed.ts";
 import type { Host } from "./host.ts";
 import type { Store } from "./store.ts";
 import type { EmbeddedDocument, VectorWork } from "./vectors.ts";
@@ -25,39 +25,36 @@ const FAILURES_IN_A_ROW = 3;
 const HALVINGS = 3;
 
 /**
- * What a sync did. not-configured and refused as embedSettings says. Otherwise done (nothing pending), paused (the
- * budget or the signal ended it with work left) or failed (the endpoint failed FAILURES_IN_A_ROW requests in a row;
- * reason is its last failure), with the model, what this call embedded and recorded as failed, what is pending when it
- * returned, and its duration.
+ * What a sync did: done (nothing pending), paused (the budget or the signal ended it with work left) or failed (the
+ * endpoint failed FAILURES_IN_A_ROW requests in a row; reason is its last failure), with the model, what this call
+ * embedded and recorded as failed, what is pending when it returned, and its duration.
  */
-export type VectorSyncResult =
-  | { state: "not-configured" }
-  | { state: "refused"; reason: string }
-  | {
-      state: "done" | "paused" | "failed";
-      reason?: string;
-      model: string;
-      embedded: { documents: number; chunks: number };
-      failed: number;
-      pending: { documents: number; chunks: number };
-      ms: number;
-    };
+export type VectorSyncResult = {
+  state: "done" | "paused" | "failed";
+  reason?: string;
+  model: string;
+  embedded: { documents: number; chunks: number };
+  failed: number;
+  pending: { documents: number; chunks: number };
+  ms: number;
+};
 
 /**
- * Embed what the index holds and vectors.db lacks. withStore opens the store for one synchronous step and closes it; no
- * handle is held while the endpoint works. Stops when nothing is pending, when budgetMs has passed (checked between
- * plans, so a batch under way finishes and a plan is read before it is dropped), when signal aborts (a request under
- * way is abandoned, and what was embedded of whole documents is kept), or when the endpoint fails three requests in a
- * row. A plan asks for about 256 chunks; its texts go out in requests of 16, four at a time. A request the endpoint
- * refuses (HTTP 400, 413 or 422) is sent again one text at a time; a text refused alone is sent again at half its
- * length (cut on a character boundary), at most three times, and then its document is recorded as failed with the
- * endpoint's reason, so it is not tried on every round and is tried again when its key, the model or the passage
- * template changes. A server that is down or slow is not a refusal: it counts toward the three failures in a row, and
- * the documents it left incomplete stay pending. Never rejects for an endpoint's failure; a store step's error
- * propagates.
+ * Embed what the index holds and vectors.db lacks, under settings, which the caller has read (embedSettings) and found
+ * on. withStore opens the store for one synchronous step and closes it; no handle is held while the endpoint works.
+ * Stops when nothing is pending, when budgetMs has passed (checked between plans, so a batch under way finishes and a
+ * plan is read before it is dropped), when signal aborts (a request under way is abandoned, and what was embedded of
+ * whole documents is kept), or when the endpoint fails three requests in a row. A plan asks for about 256 chunks; its
+ * texts go out in requests of 16, four at a time. A request the endpoint refuses (HTTP 400, 413 or 422) is sent again
+ * one text at a time; a text refused alone is sent again at half its length (cut on a character boundary), at most
+ * three times, and then its document is recorded as failed with the endpoint's reason, so it is not tried on every
+ * round and is tried again when its key, the model or the passage template changes. A server that is down or slow is
+ * not a refusal: it counts toward the three failures in a row, and the documents it left incomplete stay pending. Never
+ * rejects for an endpoint's failure; a store step's error propagates.
  */
 export async function syncVectors(
-  host: Pick<Host, "env" | "fetch" | "now" | "embedTimeouts">,
+  host: Pick<Host, "fetch" | "now" | "embedTimeouts">,
+  settings: EmbedOn,
   withStore: <T>(step: (store: Pick<Store, "planVectors" | "applyVectors">) => T) => T,
   options: {
     budgetMs?: number;
@@ -65,8 +62,6 @@ export async function syncVectors(
     onProgress?: (pending: { documents: number; chunks: number }) => void;
   } = {},
 ): Promise<VectorSyncResult> {
-  const settings = embedSettings(host.env);
-  if (settings.state !== "on") return settings;
   const { model, maxTier, passageTemplate: passage } = settings;
   const started = host.now();
   const embedded = { documents: 0, chunks: 0 };

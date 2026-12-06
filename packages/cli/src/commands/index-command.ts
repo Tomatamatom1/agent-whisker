@@ -5,6 +5,7 @@
 import {
   DEFAULT_PASSAGE_TEMPLATE,
   EMBED_ENV,
+  type EmbedOn,
   embedSettings,
   type IndexSnapshot,
   type IndexStatus,
@@ -105,11 +106,11 @@ async function embed(ctx: CommandContext): Promise<number> {
   withStore(ctx, (store) => {
     if (settings.state === "on") store.syncIndex();
   });
-  const { result, interrupted } = await syncWithProgress(ctx);
-  if (result.state === "not-configured") {
+  if (settings.state === "not-configured") {
     throw new UsageError(`embedding is not configured: set ${EMBED_ENV.url} and ${EMBED_ENV.model}`);
   }
-  if (result.state === "refused") throw new UsageError(result.reason);
+  if (settings.state === "refused") throw new UsageError(settings.reason);
+  const { result, interrupted } = await syncWithProgress(ctx, settings);
   writeResult(ctx, result, embedText(result, interrupted));
   return syncExit(result, interrupted);
 }
@@ -121,15 +122,15 @@ const SIGNAL_EXIT = { SIGINT: 130, SIGTERM: 143 } as const;
 type Interrupt = keyof typeof SIGNAL_EXIT | null;
 
 /**
- * syncVectors to the end, one store step at a time (withStore), so no lock is held while the endpoint works. A stage
- * that is not configured or is refused returns at once, touching neither the store nor the signals. Progress goes to
- * stderr when the terminal is interactive. A SIGINT or SIGTERM aborts the sync, which ends it between two documents
- * with what it embedded kept (state paused); the handlers go once one has come, so a second signal stops the process
- * at once. interrupted names that signal. Throws what a store step throws.
+ * syncVectors to the end for settings that are on, one store step at a time (withStore), so no lock is held while the
+ * endpoint works. Progress goes to stderr when the terminal is interactive. A SIGINT or SIGTERM aborts the sync, which
+ * ends it between two documents with what it embedded kept (state paused); the handlers go once one has come, so a
+ * second signal stops the process at once. interrupted names that signal. Throws what a store step throws.
  */
-async function syncWithProgress(ctx: CommandContext): Promise<{ result: VectorSyncResult; interrupted: Interrupt }> {
-  const settings = embedSettings(ctx.host.env);
-  if (settings.state !== "on") return { result: settings, interrupted: null };
+async function syncWithProgress(
+  ctx: CommandContext,
+  settings: EmbedOn,
+): Promise<{ result: VectorSyncResult; interrupted: Interrupt }> {
   const progress = ctx.host.tty?.isTTY() === true;
   const controller = new AbortController();
   let interrupted: Interrupt = null;
@@ -146,7 +147,7 @@ async function syncWithProgress(ctx: CommandContext): Promise<{ result: VectorSy
     if (remove !== undefined) handlers.push(remove);
   }
   try {
-    const result = await syncVectors(ctx.host, (step) => withStore(ctx, step), {
+    const result = await syncVectors(ctx.host, settings, (step) => withStore(ctx, step), {
       signal: controller.signal,
       onProgress: progress
         ? (pending) =>
@@ -163,10 +164,7 @@ async function syncWithProgress(ctx: CommandContext): Promise<{ result: VectorSy
 }
 
 /** The exit status of a vector sync that ran: 0 when done, 1 when the endpoint failed, a signal's when it stopped it. */
-function syncExit(
-  result: Exclude<VectorSyncResult, { state: "not-configured" | "refused" }>,
-  interrupted: Interrupt,
-): number {
+function syncExit(result: VectorSyncResult, interrupted: Interrupt): number {
   if (interrupted !== null) return SIGNAL_EXIT[interrupted];
   return result.state === "failed" ? EXIT.failure : EXIT.ok;
 }
@@ -175,10 +173,7 @@ function syncExit(
  * The lines of a finished or stopped sync: what was embedded and failed, how long it took, why it stopped when it did
  * not finish, and what is left.
  */
-function embedText(
-  result: Exclude<VectorSyncResult, { state: "not-configured" | "refused" }>,
-  interrupted: Interrupt,
-): string[] {
+function embedText(result: VectorSyncResult, interrupted: Interrupt): string[] {
   const seconds = (result.ms / 1000).toFixed(1);
   const lines = [
     `embedded ${counted(result.embedded.documents, "document")} (${counted(result.embedded.chunks, "chunk")}) with ${displayField(result.model)} in ${seconds} s`,
@@ -240,19 +235,24 @@ async function repair(ctx: CommandContext): Promise<number> {
     ...syncText(rebuilt.index),
     sessionsText(rebuilt.sessions),
   ];
-  const early = embedSettings(ctx.host.env).state === "on" && !ctx.json;
-  if (early) writeResult(ctx, null, lexical);
-  const { result, interrupted } = await syncWithProgress(ctx);
-  if (result.state === "not-configured") {
+  const settings = embedSettings(ctx.host.env);
+  if (settings.state === "not-configured") {
     writeResult(ctx, rebuilt, lexical);
     return EXIT.ok;
   }
-  const tail =
-    result.state === "refused"
-      ? [`the vectors were not rebuilt: ${result.reason}`]
-      : [...embedText(result, interrupted), ...(result.state === "done" ? [] : [INCOMPLETE])];
+  if (settings.state === "refused") {
+    writeResult(ctx, { ...rebuilt, vectors: settings }, [
+      ...lexical,
+      `the vectors were not rebuilt: ${settings.reason}`,
+    ]);
+    return EXIT.ok;
+  }
+  const early = !ctx.json;
+  if (early) writeResult(ctx, null, lexical);
+  const { result, interrupted } = await syncWithProgress(ctx, settings);
+  const tail = [...embedText(result, interrupted), ...(result.state === "done" ? [] : [INCOMPLETE])];
   writeResult(ctx, { ...rebuilt, vectors: result }, early ? tail : [...lexical, ...tail]);
-  return result.state === "refused" ? EXIT.ok : syncExit(result, interrupted);
+  return syncExit(result, interrupted);
 }
 
 /** What `index repair` says after a sync that did not finish: the rest of derived/ is whole, the vectors are not. */

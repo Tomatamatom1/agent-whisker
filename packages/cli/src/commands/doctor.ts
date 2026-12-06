@@ -13,7 +13,7 @@ import { basename, dirname, isAbsolute, join, win32 } from "node:path";
 import {
   type AgentsSetting,
   EMBED_ENV,
-  type EmbedSettings,
+  type EmbedOn,
   EXTRACT_ENV,
   EXTRACTOR_PROGRAMS,
   embedSettings,
@@ -281,17 +281,18 @@ function rerankNotes(ctx: CommandContext): { warn: boolean; text: string } {
 async function embedCheck(ctx: CommandContext): Promise<CheckReport> {
   const id = "embed";
   try {
-    const probe = await probeEmbed(ctx.host);
-    if (probe.state === "not-configured") return { id, status: "ok", detail: "not configured" };
-    if (probe.state === "refused") {
-      return { id, status: "warn", detail: `${probe.reason}; search stays lexical until it is fixed` };
+    const settings = embedSettings(ctx.host.env);
+    if (settings.state === "not-configured") return { id, status: "ok", detail: "not configured" };
+    if (settings.state === "refused") {
+      return { id, status: "warn", detail: `${settings.reason}; search stays lexical until it is fixed` };
     }
+    const probe = await probeEmbed(ctx.host, settings);
     const endpoint =
       probe.state === "ok"
         ? `${probe.model}: ${probe.ms} ms`
         : `${probe.model} at ${probe.url}: ${probe.reason}; check that the server runs and that ${EMBED_ENV.url} and ${EMBED_ENV.model} are right`;
-    const held = heldVectorsText(ctx, probe.state === "ok");
-    const plain = plainHttpText(ctx.host.env[EMBED_ENV.url]?.trim(), "embedding");
+    const held = heldVectorsText(ctx, settings, probe.state === "ok");
+    const plain = plainHttpText(settings.url, "embedding");
     return {
       id,
       status: probe.state === "failed" || held.warn || plain !== "" ? "warn" : "ok",
@@ -313,9 +314,7 @@ async function embedCheck(ctx: CommandContext): Promise<CheckReport> {
  * its index cannot be read (the store row says why); a vectors.db that cannot be read is a warning with the error,
  * which names the repair.
  */
-function heldVectorsText(ctx: CommandContext, answers: boolean): { warn: boolean; text: string } {
-  const settings = embedSettings(ctx.host.env);
-  if (settings.state !== "on") return { warn: false, text: "" };
+function heldVectorsText(ctx: CommandContext, settings: EmbedOn, answers: boolean): { warn: boolean; text: string } {
   const read = readHeld(ctx, settings);
   if (read === null) return { warn: false, text: "" };
   if ("unreadable" in read) return { warn: true, text: `the vectors cannot be read: ${read.unreadable}` };
@@ -364,7 +363,7 @@ function heldVectorsText(ctx: CommandContext, answers: boolean): { warn: boolean
  */
 function readHeld(
   ctx: CommandContext,
-  settings: Extract<EmbedSettings, { state: "on" }>,
+  settings: EmbedOn,
 ): { vectors: VectorStatus; pending: { documents: number; chunks: number } } | { unreadable: string } | null {
   let store: ReturnType<typeof openStore>;
   try {

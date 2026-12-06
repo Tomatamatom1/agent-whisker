@@ -16,6 +16,7 @@ import {
   type EmbedReply,
   type EmbedRequest,
   embedFetch,
+  embedOn,
   embedRequests,
   TEST_EMBED_ENV,
 } from "../helpers/fake-embed.ts";
@@ -68,7 +69,8 @@ async function semanticLibrary(t: TestContext, options: { embedded?: boolean } =
       ...extra,
     });
   if (options.embedded !== false) {
-    const done = await syncVectors(host(), (step) => withStore(home, step));
+    const synced = host();
+    const done = await syncVectors(synced, embedOn(synced), (step) => withStore(home, step));
     assert.equal(done.state, "done", JSON.stringify(done));
     assert.equal(vectorRows(home).length, 4);
   }

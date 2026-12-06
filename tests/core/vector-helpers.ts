@@ -9,7 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { HostFetch } from "../../packages/core/src/host.ts";
 import type { Store } from "../../packages/core/src/store.ts";
 import { syncVectors, type VectorSyncResult } from "../../packages/core/src/vector-sync.ts";
-import { embedFetch, TEST_EMBED_ENV } from "../helpers/fake-embed.ts";
+import { embedFetch, embedOn, TEST_EMBED_ENV } from "../helpers/fake-embed.ts";
 import { type FakeHost, fakeHost } from "../helpers/fake-host.ts";
 import type { Row } from "./state-helpers.ts";
 
@@ -49,9 +49,9 @@ export function embedHost(
 export function embedAll(
   store: Store,
   host: FakeHost,
-  options: Parameters<typeof syncVectors>[2] = {},
+  options: Parameters<typeof syncVectors>[3] = {},
 ): Promise<VectorSyncResult> {
-  return syncVectors(host, (step) => step(store), options);
+  return syncVectors(host, embedOn(host), (step) => step(store), options);
 }
 
 /** Read vectors.db through an independent read-only connection; null when the file does not exist. */

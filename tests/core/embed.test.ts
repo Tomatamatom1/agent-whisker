@@ -16,7 +16,7 @@ import {
 } from "../../packages/core/src/embed.ts";
 import type { HostFetch } from "../../packages/core/src/host.ts";
 import { KERNEL_MAX_DIMS } from "../../packages/core/src/vector-kernel.ts";
-import { embedFetch, embedRequests, FAKE_DIMS, fakeVector, TEST_EMBED_ENV } from "./../helpers/fake-embed.ts";
+import { embedFetch, embedOn, embedRequests, FAKE_DIMS, fakeVector, TEST_EMBED_ENV } from "./../helpers/fake-embed.ts";
 import { type FakeHost, fakeHost } from "../helpers/fake-host.ts";
 import { tempDir } from "./store-helpers.ts";
 
@@ -313,21 +313,17 @@ test("texts that cannot be a query are left out: not well formed, or longer than
 });
 
 test("doctor's probe embeds one short text and says how it went, naming the address without credentials", async (t) => {
-  assert.deepEqual(await probeEmbed(hostOf(t, { env: {} })), { state: "not-configured" });
-  const refused = await probeEmbed(hostOf(t, { env: { [EMBED_ENV.url]: "https://h/x" } }));
-  assert.equal(refused.state, "refused");
-
   let clock = 1000;
   const url = "https://user:pw@embed.test/v1/embeddings?key=k";
-  const ok = await probeEmbed({
-    ...hostOf(t, { env: { [EMBED_ENV.url]: url, [EMBED_ENV.model]: "m" } }),
-    now: () => (clock += 7),
-  });
+  const onHost = hostOf(t, { env: { [EMBED_ENV.url]: url, [EMBED_ENV.model]: "m" } });
+  const ok = await probeEmbed({ ...onHost, now: () => (clock += 7) }, embedOn(onHost));
   assert.deepEqual(ok, { state: "ok", ms: 7, dims: FAKE_DIMS, url: "https://embed.test/v1/embeddings", model: "m" });
 
-  const failed = await probeEmbed(
-    hostOf(t, { env: { [EMBED_ENV.url]: url, [EMBED_ENV.model]: "m" }, fetch: embedFetch({ reply: () => "refuse" }) }),
-  );
+  const downHost = hostOf(t, {
+    env: { [EMBED_ENV.url]: url, [EMBED_ENV.model]: "m" },
+    fetch: embedFetch({ reply: () => "refuse" }),
+  });
+  const failed = await probeEmbed(downHost, embedOn(downHost));
   assert.equal(failed.state, "failed");
   assert.ok("reason" in failed && /unreachable/.test(failed.reason));
   assert.doesNotMatch(JSON.stringify(failed), /pw|key=k/);

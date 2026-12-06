@@ -327,14 +327,13 @@ async function vectorHalf(
   let pending = { documents: 0, chunks: 0 };
   let report: Omit<ServiceVectorsReport, "atMs">;
   try {
-    const result = await syncVectors(host, withStore, {
+    const result = await syncVectors(host, settings, withStore, {
       budgetMs: VECTOR_BUDGET_MS,
       ...(signal === undefined ? {} : { signal }),
       onProgress: (left) => {
         pending = left;
       },
     });
-    if (result.state === "not-configured" || result.state === "refused") return { state: previous, more: false };
     report = {
       state: result.state,
       model: result.model,
