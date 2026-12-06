@@ -776,7 +776,7 @@ type Prepared = { status: "indexed"; chunks: PreparedChunk[] } | { status: "fail
  * and here the document title and file name are clipped too (clipping again is a no-op). Without this cap, one very
  * long title would be tokenized and stored again for every chunk.
  */
-function headingText(title: string, source: string, headings: readonly string[]): string {
+export function headingText(title: string, source: string, headings: readonly string[]): string {
   const stem = sourceStem(source);
   const names = stem === "" || stem === title ? [title] : [title, stem];
   return [...names, ...headings].map(clipTitle).join("\n");

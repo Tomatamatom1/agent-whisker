@@ -8,6 +8,7 @@ import { blobPath, getBlob } from "./blobs.ts";
 import { CHUNK_MAX_BYTES, type Chunk, chunkDocument, firstDocumentChunk, headingPath } from "./chunk.ts";
 import type { CallContext } from "./context.ts";
 import { placeholders } from "./db.ts";
+import type { QuerySemantic } from "./embed.ts";
 import { asArgumentCheck, InternalError, invalidArgument, StoreError } from "./errors.ts";
 import { checkCharRange, decodeStrict, type Outline, parseOutline } from "./extract.ts";
 import { hasPages } from "./extractors.ts";
@@ -31,7 +32,9 @@ import type { DocKind } from "./reducers/library.ts";
 import { readCursor } from "./replay.ts";
 import { readState } from "./state.ts";
 import { buildMatch } from "./tokenize.ts";
-import { checkLimit, checkQueryObject } from "./validation.ts";
+import { checkLimit, checkQueryObject, isPlainObject } from "./validation.ts";
+import { KERNEL_MAX_DIMS } from "./vector-kernel.ts";
+import { eligibleKey, scanVectors, type VectorKey } from "./vectors.ts";
 
 export { RRF_K } from "./ranking.ts";
 
@@ -51,7 +54,7 @@ const SEARCH_DEFAULT_LIMIT = 8;
 
 /**
  * Maximum chunks from the index per subquery, independent of the result limit.
- * This caps the fused candidate pool at 400.
+ * This caps the fused candidate pool at 400, and at 450 with the semantic list, which is one list of this depth.
  */
 export const SEARCH_PER_QUERY = 50;
 
@@ -120,6 +123,12 @@ export type SearchQuery = {
    * stands, neither updated nor rebuilt, and stale says whether it was behind the verified state.
    */
   syncIndex?: boolean;
+  /**
+   * The query vector prepareSemantic made (embed.ts), or why it made none. Present, the search adds one rank list of
+   * the chunks nearest that vector to the lexical lists it fuses, and says in SearchResult.semantic whether that
+   * applied. Absent: lexical only, the result has no semantic field, and every byte of it is what it was without the stage.
+   */
+  semantic?: QuerySemantic;
 };
 
 /**
@@ -165,14 +174,16 @@ export type SearchHit = {
   headings: string[];
   /** Text decoded from the chunk's exact byte range. */
   text: string;
-  /** Sum of 1 / (60 + rank) across subqueries. Higher is better; at most 8/61. */
+  /** Sum of 1 / (60 + rank) across subqueries and the semantic list. Higher is better; at most 9/61. */
   score: number;
-  /** Zero-based indexes of subqueries that contributed to fusion. */
+  /** Zero-based indexes of subqueries that contributed to fusion. Empty for a hit only the semantic list found. */
   matchedQueries: number[];
   /** Number of distinct candidate chunks in this document in document mode. */
   chunks?: number;
   /** Set only when the normalized full title matches a complete subquery. */
   titleMatch?: true;
+  /** Set when the semantic list contributed to this hit's score. */
+  semantic?: true;
   /**
    * Inclusive first and last physical PDF pages, starting at 1. Omitted for
    * non-PDF documents. Pass a page number to readSection to read the whole page.
@@ -199,7 +210,14 @@ type SearchAlso = { docId: string; source: string };
  * outside the result limit. Rejected state candidates and duplicate copies
  * are not drops.
  */
-export type SearchResult = { hits: SearchHit[]; stale: boolean; dropped: number };
+export type SearchResult = { hits: SearchHit[]; stale: boolean; dropped: number; semantic?: SemanticReport };
+
+/**
+ * What became of the semantic list, present only when the query carried SearchQuery.semantic: applied with the number
+ * of chunks the scan ranked, or not applied with why (no vectors yet, another model, a skipped query vector, the index
+ * behind, an unusable vectors.db). A search that did not apply it is the lexical search.
+ */
+export type SemanticReport = { applied: true; candidates: number } | { applied: false; reason: string };
 
 // Keep the internal slot list off the public result and let it expire with that result.
 const unreadableSlots = new WeakMap<SearchResult, readonly number[]>();
@@ -216,6 +234,7 @@ export function limitSearchResult(result: SearchResult, limit: number): SearchRe
     hits: result.hits.slice(0, slots === undefined ? limit : limit - dropped),
     stale: result.stale,
     dropped,
+    ...(result.semantic === undefined ? {} : { semantic: result.semantic }),
   };
 }
 
@@ -251,10 +270,14 @@ export function storeSearch(ctx: CallContext, query: SearchQuery): SearchResult 
   if (q.syncIndex) catchUpIndex(ctx);
   ctx.observers?.search?.afterSync?.();
 
-  const index = readIndex(ctx, (db) => readCandidates(db, q, onWindows(ctx)));
+  const index = readIndex(ctx, (db) => ({
+    lists: readCandidates(db, q, onWindows(ctx)),
+    semantic: q.semantic === undefined || "skipped" in q.semantic ? null : readSemantic(db, ctx, q, q.semantic),
+  }));
   ctx.observers?.search?.afterIndexRead?.();
 
-  const fused = fuse(index.found ?? []);
+  const semantic = index.found?.semantic;
+  const fused = fuse(index.found?.lists ?? [], semantic?.applied ? semantic.candidates : []);
 
   const checked = checkAgainstState(ctx, q, fused);
   ctx.observers?.search?.afterStateRead?.();
@@ -273,9 +296,26 @@ export function storeSearch(ctx: CallContext, query: SearchQuery): SearchResult 
   );
 
   const stale = index.staleAgainst(checked.cursor, checked.journalId);
-  const result = { hits, stale, dropped };
+  const report = semanticReport(q.semantic, semantic);
+  const result: SearchResult = { hits, stale, dropped, ...(report === undefined ? {} : { semantic: report }) };
   if (q.group === undefined) unreadableSlots.set(result, droppedSlots);
   return result;
+}
+
+/**
+ * The SearchResult.semantic of a search: none when the query carried no semantic field; the reason a skipped query
+ * vector came with; applied with the number of ranked chunks; or why the scan did not apply. read is the scan's own
+ * answer, null when it did not run because the index was not usable (readIndex gave no lists) or the query had no vector.
+ */
+function semanticReport(
+  asked: QuerySemantic | undefined,
+  read: SemanticRead | null | undefined,
+): SemanticReport | undefined {
+  if (asked === undefined) return undefined;
+  if ("skipped" in asked) return { applied: false, reason: asked.skipped };
+  if (read === null || read === undefined)
+    return { applied: false, reason: "the index is not usable, so no vectors were scanned" };
+  return read.applied ? { applied: true, candidates: read.candidates.length } : read;
 }
 
 // ---------------------------------------------------------------------------
@@ -293,6 +333,7 @@ const SEARCH_FIELDS: ReadonlySet<string> = new Set([
   "evalReservePerQuery",
   "deep",
   "syncIndex",
+  "semantic",
 ]);
 
 /** Validated options with defaults and one MATCH expression or null per original query. */
@@ -309,6 +350,7 @@ type CheckedSearch = {
   /** Chunks read from the index per subquery: SEARCH_PER_QUERY, or SEARCH_PER_QUERY_DEEP for a deep search. */
   perQuery: number;
   syncIndex: boolean;
+  semantic: QuerySemantic | undefined;
 };
 
 /**
@@ -341,6 +383,7 @@ function checkSearchQuery(query: unknown): CheckedSearch {
   // Default only when undefined, so that null is refused rather than read as false.
   const syncIndex = fields.syncIndex === undefined ? true : fields.syncIndex;
   if (typeof syncIndex !== "boolean") throw invalidArgument("syncIndex must be a boolean");
+  const semantic = checkSemantic(fields.semantic);
   return {
     scopes,
     maxTier,
@@ -352,8 +395,31 @@ function checkSearchQuery(query: unknown): CheckedSearch {
     evalReservePerQuery: reserve ?? 0,
     perQuery: fields.deep === true ? SEARCH_PER_QUERY_DEEP : SEARCH_PER_QUERY,
     syncIndex,
+    semantic,
     titles: queries.map(normalizeTitle),
   };
+}
+
+/**
+ * Validate SearchQuery.semantic: absent, { skipped: reason }, or { model, vector } with a nonempty model name and a
+ * Float32Array of 1 to KERNEL_MAX_DIMS finite numbers. Returns the checked value; throws InvalidArgument otherwise.
+ */
+function checkSemantic(value: unknown): QuerySemantic | undefined {
+  if (value === undefined) return undefined;
+  if (!isPlainObject(value)) throw invalidArgument("semantic must be an object");
+  const keys = Object.keys(value).sort().join(",");
+  if (keys === "skipped") {
+    if (typeof value.skipped !== "string") throw invalidArgument("semantic.skipped must be a string");
+    return { skipped: value.skipped };
+  }
+  const { model, vector } = value;
+  if (keys !== "model,vector") throw invalidArgument("semantic is { model, vector } or { skipped }");
+  if (typeof model !== "string" || model === "") throw invalidArgument("semantic.model must be a nonempty string");
+  if (!(vector instanceof Float32Array) || vector.length === 0 || vector.length > KERNEL_MAX_DIMS) {
+    throw invalidArgument(`semantic.vector must be a Float32Array of 1 to ${KERNEL_MAX_DIMS} numbers`);
+  }
+  if (!vector.every(Number.isFinite)) throw invalidArgument("semantic.vector must hold only finite numbers");
+  return { model, vector };
 }
 
 /**
@@ -428,9 +494,7 @@ function readCandidates(db: DatabaseSync, q: CheckedSearch, windows: boolean): C
  * pairs; lower is better. Pure.
  */
 function candidateSql(q: CheckedSearch, windows: boolean): { sql: string; filters: (string | number)[] } {
-  const tiers = tiersUpTo(q.maxTier);
-  const kindFilter = q.docKinds === undefined ? "" : `\n      AND d.doc_kind IN (${placeholders(q.docKinds.length)})`;
-  const folder = q.folder === undefined ? null : folderCondition("d.source", q.folder, windows);
+  const { sql: eligible, params } = eligibleDocuments("c.scope", q, windows);
   const sql = `SELECT c.chunk_id, c.scope, c.doc_id, c.ordinal, c.start_byte, c.end_byte, c.section,
        d.version, d.text_hash, d.outline_hash,
        bm25(chunk_fts, ${BM25_WEIGHTS.join(", ")}) AS score
@@ -438,11 +502,31 @@ function candidateSql(q: CheckedSearch, windows: boolean): { sql: string; filter
   JOIN chunks c ON c.chunk_id = chunk_fts.rowid
   JOIN docs d ON d.scope = c.scope AND d.doc_id = c.doc_id
  WHERE chunk_fts MATCH ?
-   AND c.scope IN (${placeholders(q.scopes.length)})
-   AND d.tier IN (${placeholders(tiers.length)})${kindFilter}${folder === null ? "" : `\n      AND ${folder.sql}`}
+   AND ${eligible}
  ORDER BY score, c.chunk_id
  LIMIT ?`;
-  return { sql, filters: [...q.scopes, ...tiers, ...(q.docKinds ?? []), ...(folder?.params ?? []), q.perQuery] };
+  return { sql, filters: [...params, q.perQuery] };
+}
+
+/**
+ * The condition on a docs row d (and scopeColumn, the scope column of d or of a chunk joined to it) that makes it
+ * eligible for q: its scopes, tiers up to the maximum, optional kinds and folder, with their parameters in order. The
+ * lexical lists and the semantic scan both take their documents by it, so they cannot disagree on who may be found.
+ * The folder is matched against docs.source, the label the index was built with (folderCondition). Pure.
+ */
+function eligibleDocuments(
+  scopeColumn: "c.scope" | "d.scope",
+  q: CheckedSearch,
+  windows: boolean,
+): { sql: string; params: (string | number)[] } {
+  const tiers = tiersUpTo(q.maxTier);
+  const kindFilter = q.docKinds === undefined ? "" : `\n      AND d.doc_kind IN (${placeholders(q.docKinds.length)})`;
+  const folder = q.folder === undefined ? null : folderCondition("d.source", q.folder, windows);
+  return {
+    sql: `${scopeColumn} IN (${placeholders(q.scopes.length)})
+   AND d.tier IN (${placeholders(tiers.length)})${kindFilter}${folder === null ? "" : `\n      AND ${folder.sql}`}`,
+    params: [...q.scopes, ...tiers, ...(q.docKinds ?? []), ...(folder?.params ?? [])],
+  };
 }
 
 function candidateOf(row: Record<string, unknown>): Candidate {
@@ -460,23 +544,72 @@ function candidateOf(row: Record<string, unknown>): Candidate {
   };
 }
 
+/** The semantic scan's answer, inside the index snapshot: the chunks nearest the query vector as candidates, or why not. */
+type SemanticRead = { applied: true; candidates: Candidate[] } | { applied: false; reason: string };
+
+/**
+ * The semantic rank list, run by readIndex's snapshot beside the lexical ones: score the vectors of the documents the
+ * search may see (the same eligibility as the lexical lists, indexed documents only) against the query vector, keep
+ * the best q.perQuery chunks, and map each to its Candidate through chunks and docs in this same snapshot, so that the
+ * verification that follows treats them as it treats a lexical candidate. A chunk the index no longer holds is left
+ * out. Not applied, with the reason, when the vectors cannot be used (scanVectors); writes nothing and never creates
+ * vectors.db.
+ */
+function readSemantic(
+  db: DatabaseSync,
+  ctx: CallContext,
+  q: CheckedSearch,
+  semantic: { model: string; vector: Float32Array },
+): SemanticRead {
+  const { sql, params } = eligibleDocuments("d.scope", q, onWindows(ctx));
+  const eligible = new Map<string, VectorKey>();
+  for (const row of db
+    .prepare(
+      `SELECT d.scope, d.doc_id, d.text_hash, d.outline_hash, d.title, d.source, d.chunks FROM docs d
+        WHERE d.status = 'indexed' AND ${sql}`,
+    )
+    .all(...params)) {
+    eligible.set(eligibleKey(String(row.scope), String(row.doc_id)), {
+      textHash: String(row.text_hash),
+      outlineHash: String(row.outline_hash),
+      title: String(row.title),
+      source: String(row.source),
+      chunks: Number(row.chunks),
+    });
+  }
+  const scanned = scanVectors(ctx, { ...semantic, limit: q.perQuery, eligible });
+  if (!scanned.applied) return scanned;
+  const chunk = db.prepare(
+    `SELECT c.chunk_id, c.scope, c.doc_id, c.ordinal, c.start_byte, c.end_byte, c.section,
+            d.version, d.text_hash, d.outline_hash
+       FROM chunks c JOIN docs d ON d.scope = c.scope AND d.doc_id = c.doc_id
+      WHERE c.scope = ? AND c.doc_id = ? AND c.ordinal = ?`,
+  );
+  const candidates = scanned.chunks.flatMap(({ scope, docId, ordinal }) => {
+    const row = chunk.get(scope, docId, ordinal);
+    return row === undefined ? [] : [candidateOf(row)];
+  });
+  return { applied: true, candidates };
+}
+
 // ---------------------------------------------------------------------------
 // Reciprocal rank fusion
 // ---------------------------------------------------------------------------
 
 /** An index candidate and its fused score. */
-type Fused = { candidate: Candidate; score: number; matchedQueries: number[]; titleMatch?: true };
+type Fused = { candidate: Candidate; score: number; matchedQueries: number[]; titleMatch?: true; semantic?: true };
 
 /**
  * Fuse each chunk's 1 / (60 + rank) contributions, using one-based ranks.
- * Repeated subqueries contribute separately. Return a new array of at most
- * 400 candidates, highest score first, with ties by scope, doc ID, and ordinal.
+ * Repeated subqueries contribute separately. The semantic list, when there is one, contributes as a lexical list does,
+ * but is no subquery: it adds nothing to matchedQueries, and marks the chunks it ranked. Return a new array of at
+ * most 450 candidates, highest score first, with ties by scope, doc ID, and ordinal.
  *
  * Sort the ranks before adding: floating-point addition is order-dependent,
  * and equal rank multisets must produce exactly equal scores. Pure.
  */
-function fuse(lists: readonly Candidate[][]): Fused[] {
-  const ranks = new Map<number, { candidate: Candidate; ranks: number[]; matchedQueries: number[] }>();
+function fuse(lists: readonly Candidate[][], semantic: readonly Candidate[] = []): Fused[] {
+  const ranks = new Map<number, { candidate: Candidate; ranks: number[]; matchedQueries: number[]; semantic?: true }>();
   for (const [queryIndex, list] of lists.entries()) {
     list.forEach((candidate, i) => {
       const entry = ranks.get(candidate.chunkId);
@@ -488,10 +621,19 @@ function fuse(lists: readonly Candidate[][]): Fused[] {
       }
     });
   }
+  semantic.forEach((candidate, i) => {
+    const entry = ranks.get(candidate.chunkId);
+    if (entry === undefined) {
+      ranks.set(candidate.chunkId, { candidate, ranks: [i + 1], matchedQueries: [], semantic: true });
+    } else {
+      entry.ranks.push(i + 1);
+      entry.semantic = true;
+    }
+  });
   const fused: Fused[] = [];
-  for (const { candidate, ranks: r, matchedQueries } of ranks.values()) {
+  for (const { candidate, ranks: r, matchedQueries, semantic: found } of ranks.values()) {
     const score = rrfScore(r);
-    fused.push({ candidate, score, matchedQueries });
+    fused.push({ candidate, score, matchedQueries, ...(found ? { semantic: true as const } : {}) });
   }
   return fused.sort(compareFused);
 }
@@ -827,6 +969,7 @@ function readHits(
       score,
       matchedQueries,
       ...(item.titleMatch && normalizeTitle(doc.title) !== "" ? { titleMatch: true as const } : {}),
+      ...(item.semantic ? { semantic: true as const } : {}),
     };
     if (blob !== null && hasPages(doc.extractor)) {
       const feeds = cachedBreaks(blob);
@@ -861,6 +1004,7 @@ function readHits(
     else {
       first.chunks = (first.chunks ?? 0) + 1;
       first.matchedQueries = [...new Set([...first.matchedQueries, ...hit.matchedQueries])].sort((a, b) => a - b);
+      if (hit.semantic) first.semantic = true;
     }
   }
   const versions = new Map<string, SearchHit>();

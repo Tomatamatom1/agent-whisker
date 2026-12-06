@@ -1,7 +1,9 @@
-// Commands to catch up the full-text index, query its status read-only, rebuild it, repair every derived file, and
-// correct document kinds. The status query never builds an index. Repair and kind correction run through core's
+// Commands to catch up the full-text index, query its status read-only, rebuild it, repair every derived file, make the
+// document vectors of the semantic stage, and correct document kinds. The status query never builds an index. Repair and kind correction run through core's
 // exclusive maintenance entry points, which this process may enter only while it holds no handle on the store.
 import {
+  EMBED_ENV,
+  embedSettings,
   type IndexSnapshot,
   type IndexStatus,
   openStore,
@@ -12,11 +14,15 @@ import {
   type SyncIndexResult,
   type SyncSessionsResult,
   sessionRoots,
+  syncVectors,
+  type VectorStatus,
+  type VectorSyncResult,
 } from "@agent-whisker/core";
 import { serviceStatus } from "@agent-whisker/service";
 import {
   type Command,
   type CommandContext,
+  counted,
   displayField,
   EXIT,
   parseCommandArgs,
@@ -33,16 +39,20 @@ const OPTIONS = {
 /** The `index` entry in the command table. */
 export const indexCommand: Command = {
   name: "index",
-  summary: "Sync, inspect or repair the index, reclassify documents, or remove unused blobs",
+  summary: "Sync, inspect or repair the index, make document vectors, reclassify documents, or remove unused blobs",
   usage:
-    "agent-whisker index\nagent-whisker index status|rebuild|repair|reclassify-kinds|gc\nagent-whisker index [--status|--rebuild]",
+    "agent-whisker index\nagent-whisker index status|rebuild|repair|reclassify-kinds|gc|embed\nagent-whisker index [--status|--rebuild]",
   needsStore: true,
   checksIntegrity: false,
   run(ctx) {
     const { values, positionals } = parseCommandArgs(ctx.args, OPTIONS, { min: 0, max: 1 });
     const action = positionals[0];
-    if (action !== undefined && !["status", "rebuild", "repair", "reclassify-kinds", "gc"].includes(action))
-      throw new UsageError("index action must be status, rebuild, repair, reclassify-kinds or gc");
+    if (action !== undefined && !["status", "rebuild", "repair", "reclassify-kinds", "gc", "embed"].includes(action))
+      throw new UsageError("index action must be status, rebuild, repair, reclassify-kinds, gc or embed");
+    if (action === "embed") {
+      if (values.status || values.rebuild) throw new UsageError("embed cannot be combined with status or rebuild");
+      return embed(ctx);
+    }
     if (action === "repair" || action === "reclassify-kinds" || action === "gc") {
       if (values.status || values.rebuild) throw new UsageError(`${action} cannot be combined with status or rebuild`);
       // The maintenance operation takes the exclusive lock itself, so withStore must not take the shared lock first.
@@ -66,7 +76,12 @@ export const indexCommand: Command = {
     return withStore(ctx, (store) => {
       if (statusRequested) {
         const status = store.indexStatus();
-        writeResult(ctx, status, statusText(status));
+        const vectors = store.vectorStatus();
+        // A store that never embedded has no vectors line and no vectors field: the stage off changes nothing.
+        writeResult(ctx, vectors.present ? { ...status, vectors } : status, [
+          ...statusText(status),
+          ...vectorsText(vectors),
+        ]);
         return EXIT.ok;
       }
       const result = rebuildRequested ? store.syncIndex({ rebuild: true }) : store.syncIndex();
@@ -75,6 +90,68 @@ export const indexCommand: Command = {
     });
   },
 };
+
+/**
+ * `index embed`: catch the index up, then make the vectors of what it holds that the stage lacks, to completion
+ * (syncVectors), a store step at a time, so no lock is held while the endpoint works. Progress goes to stderr when
+ * the terminal is interactive. Prints the result (the sync's own object with --json) and exits 0 when done. Not
+ * configured and refused are usage errors with the reason; paused exits 0 and says what is left; failed (the
+ * endpoint failed three requests in a row) prints what was embedded and what is pending and exits 1. What was embedded
+ * stays whatever happens, so the next run goes on from there. The store is opened first, so an uninitialised data
+ * directory is NotAStore before anything else is looked at.
+ */
+async function embed(ctx: CommandContext): Promise<number> {
+  const settings = embedSettings(ctx.host.env);
+  withStore(ctx, (store) => {
+    if (settings.state === "on") store.syncIndex();
+  });
+  const progress = ctx.host.tty?.isTTY() === true;
+  const result = await syncVectors(ctx.host, (step) => withStore(ctx, step), {
+    onProgress: progress
+      ? (pending) =>
+          ctx.host.err(`\rembedding: ${counted(pending.documents, "document")} left (${pending.chunks} chunks)\u001b[K`)
+      : () => {},
+  });
+  if (progress) ctx.host.err("\r\u001b[K");
+  if (result.state === "not-configured") {
+    throw new UsageError(`embedding is not configured: set ${EMBED_ENV.url} and ${EMBED_ENV.model}`);
+  }
+  if (result.state === "refused") throw new UsageError(result.reason);
+  writeResult(ctx, result, embedText(result));
+  return result.state === "failed" ? EXIT.failure : EXIT.ok;
+}
+
+/** The lines of a finished or stopped `index embed`: what was embedded and failed, how long it took, what is left. */
+function embedText(result: Exclude<VectorSyncResult, { state: "not-configured" | "refused" }>): string[] {
+  const seconds = (result.ms / 1000).toFixed(1);
+  const lines = [
+    `embedded ${counted(result.embedded.documents, "document")} (${counted(result.embedded.chunks, "chunk")}) with ${displayField(result.model)} in ${seconds} s`,
+  ];
+  if (result.failed > 0)
+    lines.push(`${counted(result.failed, "document")} could not be embedded and are recorded as failed`);
+  if (result.state === "failed") lines.push(`the embedding endpoint failed: ${displayField(result.reason ?? "")}`);
+  lines.push(
+    result.pending.documents === 0
+      ? "nothing is pending"
+      : `pending: ${counted(result.pending.documents, "document")} (${counted(result.pending.chunks, "chunk")}); run agent-whisker index embed again to go on`,
+  );
+  return lines;
+}
+
+/** The vectors lines of --status: none when no vectors exist; else the model, its length, the counts, and a note when stale. */
+function vectorsText(vectors: VectorStatus): string[] {
+  if (!vectors.present) return [];
+  const made =
+    vectors.model === ""
+      ? "none made yet"
+      : `${displayField(vectors.model)}, ${counted(vectors.dims, "dimension")}, ${counted(vectors.documents, "document")} (${counted(vectors.chunks, "chunk")}), ${vectors.failed} failed`;
+  return [
+    `vectors: ${made}`,
+    ...(vectors.current
+      ? []
+      : ["vectors: made by other revisions of the code; agent-whisker index embed makes them again"]),
+  ];
+}
 
 /**
  * `index repair`, for derived files an error or doctor reports damaged: rebuildDerived

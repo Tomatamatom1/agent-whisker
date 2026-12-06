@@ -3,7 +3,10 @@
 // gateway and sends only open documents. Finds passages by default; --group document collects documents, with
 // version-pinned locations that can be passed to read. --kind and --folder keep the search to one kind or one folder
 // (core checks and normalises the folder, as for catalog). --widen widens the leading passages as MCP always does;
-// it is opt-in here so the default output, which eval tools parse, keeps its bytes. A result whose file here moved on
+// it is opt-in here so the default output, which eval tools parse, keeps its bytes. The semantic stage (embed.ts) is on
+// when AGENT_WHISKER_EMBED_URL and _MODEL are set and --no-semantic is not given: the queries are embedded before the
+// store opens, so no handle is held across that request, and the result says when the stage was asked for and did not
+// apply. A result whose file here moved on
 // since it entered the library carries core's source mark (sourceMarks), as in MCP, checked only for printed results.
 import {
   type DocKind,
@@ -12,6 +15,8 @@ import {
   type HitContext,
   type HitLocation,
   type LibrarySearchResult,
+  prepareSemantic,
+  probeStore,
   type ResolvedProject,
   SEARCH_MAX_QUERIES,
   type SourceMark,
@@ -40,6 +45,7 @@ const OPTIONS = {
   group: { type: "string" },
   "max-excerpt-bytes": { type: "string" },
   "no-rerank": { type: "boolean" },
+  "no-semantic": { type: "boolean" },
   widen: { type: "boolean" },
   "eval-reserve-per-query": { type: "string" },
 } as const;
@@ -66,7 +72,7 @@ export const searchCommand: Command = {
   name: "search",
   summary: "Search the documents of the current project and the user's notes",
   usage:
-    "agent-whisker search <query>… [--limit <n>] [--kind <kind>] [--folder <folder>] [--question <text>] [--no-rerank] [--group document] [--max-excerpt-bytes <n>] [--widen]",
+    "agent-whisker search <query>… [--limit <n>] [--kind <kind>] [--folder <folder>] [--question <text>] [--no-rerank] [--no-semantic] [--group document] [--max-excerpt-bytes <n>] [--widen]",
   help: "Supply up to 8 queries, at most 1024 UTF-8 bytes each; quote a multi-word query.",
   needsStore: true,
   checksIntegrity: false,
@@ -79,6 +85,13 @@ export const searchCommand: Command = {
     const limit = integerOption(values.limit, "limit");
     const maxExcerptBytes = integerOption(values["max-excerpt-bytes"], "max-excerpt-bytes");
     const evalReservePerQuery = integerOption(values["eval-reserve-per-query"], "eval-reserve-per-query");
+    // The queries are embedded before the store opens, so a store that is not one is NotAStore before any request.
+    probeStore({ home: ctx.home });
+    const semantic = await prepareSemantic(ctx.host, {
+      queries: positionals,
+      ...(values.question === undefined ? {} : { question: values.question }),
+      semantic: values["no-semantic"] !== true,
+    });
     const { pending, project, sources, hidden, resolved } = withStore(ctx, (store) => {
       const view = currentView(store, ctx.cwd);
       const docKinds: DocKind[] | undefined = kind === undefined ? undefined : [kind];
@@ -98,6 +111,7 @@ export const searchCommand: Command = {
           ...(evalReservePerQuery === undefined ? {} : { evalReservePerQuery }),
           ...(values["no-rerank"] === true || evalReservePerQuery !== undefined ? { rerank: false } : {}),
           ...(values.widen === true ? { widen: true } : {}),
+          ...(semantic === undefined ? {} : { semantic }),
         },
         ctx.host.env,
       );
@@ -234,6 +248,8 @@ function searchText(
   if (result.confident === false) lines.push("note: no scored candidate reached the relevance threshold");
   if (!result.rerank.applied && result.rerank.reason !== "switched off")
     lines.push(`note: rerank not applied: ${result.rerank.reason}`);
+  if (result.semantic?.applied === false)
+    lines.push(`note: semantic search not applied: ${displayField(result.semantic.reason)}`);
   if (result.dropped > 0) {
     const one = result.dropped === 1;
     lines.push(
@@ -274,7 +290,7 @@ function locationLines(
   return [
     `[${rank}] ${displayField(item.source)}${moved}`,
     `    ${headings}`,
-    `    scope: ${displayField(item.scope)}; score: ${item.score.toFixed(4)}; queries: ${item.matchedQueries.join(", ")}`,
+    `    scope: ${displayField(item.scope)}; score: ${item.score.toFixed(4)}; queries: ${item.matchedQueries.length === 0 ? "none (found by meaning)" : item.matchedQueries.join(", ")}`,
     `    chunk: ${item.ordinal}; section: ${item.section < 0 ? "none" : item.section}`,
     ...(item.pages === undefined ? [] : [`    PDF pages: ${pageText(item.pages)}`, `${read} --page ${item.pages[0]}`]),
     `${read} --chunk ${item.ordinal} --before 1 --after 1`,

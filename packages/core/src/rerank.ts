@@ -29,6 +29,7 @@ import {
   type SearchHit,
   type SearchQuery,
   type SearchResult,
+  type SemanticReport,
   widenHits,
 } from "./search.ts";
 import { isPlainObject } from "./validation.ts";
@@ -508,7 +509,8 @@ type RerankReport =
  * Document mode returns locations, counts, and excerpts with no threshold
  * filter or passage lists, and marks confident: false when no document's score,
  * a pinned exact-title one's included, meets the threshold. Relevance is null on fallback.
- * stale and dropped follow SearchResult.
+ * stale and dropped follow SearchResult, and so does semantic: present only when the search carried a query vector
+ * (SearchQuery.semantic), and then saying whether its list applied.
  */
 export type LibrarySearchResult =
   | {
@@ -518,6 +520,7 @@ export type LibrarySearchResult =
       rerank: RerankReport;
       stale: boolean;
       dropped: number;
+      semantic?: SemanticReport;
     }
   | {
       /** First location and short excerpt per document, with at most limit documents. */
@@ -526,6 +529,7 @@ export type LibrarySearchResult =
       rerank: RerankReport;
       stale: boolean;
       dropped: number;
+      semantic?: SemanticReport;
     };
 
 /**
@@ -658,6 +662,7 @@ export async function finishLibrarySearch(
     rerank: { applied: false, reason },
     stale: found.stale,
     dropped: fallback.dropped,
+    ...semanticOf(found),
   });
   if (!pending.wanted) return unranked("switched off");
   const gateway = gatewayOf(host.env);
@@ -813,6 +818,7 @@ export async function finishLibrarySearch(
       rerank: report(returned),
       stale: found.stale,
       dropped: found.dropped,
+      ...semanticOf(found),
     };
   }
   const slots = limit - fallback.dropped;
@@ -845,7 +851,13 @@ export async function finishLibrarySearch(
     rerank: report(returned),
     stale: found.stale,
     dropped: fallback.dropped,
+    ...semanticOf(found),
   };
+}
+
+/** The semantic field of a result: the search's report when it has one, else nothing, so a search without the stage is as it was. */
+function semanticOf(found: SearchResult): { semantic?: SemanticReport } {
+  return found.semantic === undefined ? {} : { semantic: found.semantic };
 }
 
 /** Most UTF-8 bytes of a document-mode excerpt. */
@@ -872,8 +884,16 @@ function documentOf(
     ...(hit.titleMatch ? { titleMatch: true as const } : {}),
     chunks: hit.chunks ?? 1,
     also: hit.also ?? [],
-    excerpt: documentExcerpt(hit.text, queries, Math.min(DOCUMENT_EXCERPT_BYTES, maxExcerptBytes)),
+    excerpt: documentExcerpt(hit.text, wordsOf(hit, queries), Math.min(DOCUMENT_EXCERPT_BYTES, maxExcerptBytes)),
   };
+}
+
+/**
+ * The query words a hit's text is cut around: the queries', and none for a hit that no query matched, which only the
+ * semantic list found, so that it has no word to open at and is cut from its start instead of being cut away. Pure.
+ */
+function wordsOf(hit: SearchHit, queries: readonly string[]): readonly string[] {
+  return hit.matchedQueries.length === 0 ? [] : queries;
 }
 
 /** A chunk's excerpt for a document entry: excerptWithin of its text with whitespace collapsed, or "". Pure. */
@@ -976,7 +996,7 @@ function widened(
  */
 function clipHit(hit: LibraryHit, bytes: number | undefined, queries: readonly string[]): LibraryHit {
   if (bytes === undefined) return hit;
-  const text = excerptWithin(hit.text, queries, bytes) ?? "";
+  const text = excerptWithin(hit.text, wordsOf(hit, queries), bytes) ?? "";
   return text === hit.text ? hit : { ...hit, text, textTruncated: true };
 }
 

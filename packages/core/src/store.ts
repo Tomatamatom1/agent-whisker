@@ -103,6 +103,13 @@ import {
   storeDocumentsAt,
 } from "./sources.ts";
 import { createStateReader, type StateReader } from "./state.ts";
+import {
+  storeApplyVectors,
+  storePlanVectors,
+  storeVectorStatus,
+  type VectorStatus,
+  type VectorWork,
+} from "./vectors.ts";
 
 /** Check for maintenance requests every 2 seconds. */
 const YIELD_INTERVAL_MS = 2_000;
@@ -410,6 +417,30 @@ export type Store = {
    * Throw Corrupt for invalid index contents or identity, or Busy. No state read or writes.
    */
   indexStatus(): IndexStatus;
+  /**
+   * Read what derived/vectors.db holds (the model, the vectors' length, how many documents and chunks, how many
+   * failed, whether it was made by this code's revisions) without opening a write transaction or creating the file:
+   * { present: false } for a store that never embedded. Throw StoreTooNew, Corrupt, StorageFailed or Busy.
+   */
+  vectorStatus(): VectorStatus;
+  /**
+   * One planning step of the semantic stage (storePlanVectors in vectors.ts): bring vectors.db to the model and this
+   * code's revisions, delete the vectors that are no longer right, and return the next whole documents to embed,
+   * about maxChunks chunks of them (default 256) with the text of each chunk, and what is still pending. Opens or
+   * creates vectors.db and reads index.db, which must be usable (it is not made so: an unusable one gives no work).
+   * Throw InvalidArgument for bad options, StoreTooNew, Corrupt, StorageFailed or Busy. No journal writes.
+   */
+  planVectors(options: { model: string; maxTier: "open" | "personal"; maxChunks?: number }): {
+    work: VectorWork[];
+    pending: { documents: number; chunks: number };
+  };
+  /**
+   * Keep the vectors of documents a plan asked for and the endpoint answered (storeApplyVectors): only those whose
+   * model, revisions and key still stand are written, the rest counted in stale; a document that could not be
+   * embedded is recorded as failed, with the reason. Idempotent. Throw InvalidArgument for vectors that are not one
+   * per chunk of equal length, StoreTooNew, Corrupt, StorageFailed or Busy.
+   */
+  applyVectors(result: Parameters<typeof storeApplyVectors>[1]): ReturnType<typeof storeApplyVectors>;
   /**
    * Collect session files from every session source (one root per row) into truth/sessions.db and catch up
    * the index. Pass absolute roots. Skip missing directories and mark lost sources
@@ -871,6 +902,21 @@ class StoreHandle implements Store {
   /** Read index status through storeIndexStatus after the handle preflight. */
   indexStatus(): IndexStatus {
     return this.run((ctx) => storeIndexStatus(ctx));
+  }
+
+  /** Read the vector status through storeVectorStatus after the handle preflight. */
+  vectorStatus(): VectorStatus {
+    return this.run((ctx) => storeVectorStatus(ctx));
+  }
+
+  /** Plan the next vectors to make through storePlanVectors after the handle preflight. */
+  planVectors(options: Parameters<typeof storePlanVectors>[1]): ReturnType<typeof storePlanVectors> {
+    return this.run((ctx) => storePlanVectors(ctx, options));
+  }
+
+  /** Keep made vectors through storeApplyVectors after the handle preflight. */
+  applyVectors(result: Parameters<typeof storeApplyVectors>[1]): ReturnType<typeof storeApplyVectors> {
+    return this.run((ctx) => storeApplyVectors(ctx, result));
   }
 
   /** Sync sessions through storeSyncSessions after the handle preflight. */

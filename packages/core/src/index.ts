@@ -17,6 +17,8 @@ export {
 export type { CompactFile, CompactResult } from "./compact.ts";
 export { POPPLER_NEEDED, pdftotextMaker } from "./convert.ts";
 export { fsyncDir, isErrno, SQLITE_BUSY, sqliteErrcode } from "./db.ts";
+export type { EmbedProbe, EmbedSettings, QuerySemantic } from "./embed.ts";
+export { EMBED_ENV, embedSettings, prepareSemantic, probeEmbed } from "./embed.ts";
 export { StoreError } from "./errors.ts";
 export { checkNotExcluded, holdsExcludeMarker } from "./exclude.ts";
 export { EXTRACTOR_PROGRAMS, INGEST_EXTENSIONS } from "./extractors.ts";
@@ -43,7 +45,7 @@ export type {
   PendingLibrarySearch,
 } from "./rerank.ts";
 export { finishLibrarySearch, probeRerank, RERANK_ENV, startLibrarySearch } from "./rerank.ts";
-export type { HitContext, SearchQuery, SearchResult } from "./search.ts";
+export type { HitContext, SearchQuery, SearchResult, SemanticReport } from "./search.ts";
 export { SEARCH_MAX_LIMIT, SEARCH_MAX_QUERIES } from "./search.ts";
 export type { EntryOrigin, Harness, SessionRoots } from "./session-files.ts";
 export {
@@ -86,5 +88,7 @@ export { markSource, onDiskPath, sourceMarks } from "./sources.ts";
 export type { OpenStoreOptions, Store, StoreIdentity } from "./store.ts";
 export { initCreatesStore, initStore, openStore } from "./store.ts";
 export { CJK_WEAK_COVERAGE, cjkCoverage, queryRuns, queryWords } from "./tokenize.ts";
-
 export { isPlainObject } from "./validation.ts";
+export type { VectorSyncResult } from "./vector-sync.ts";
+export { syncVectors } from "./vector-sync.ts";
+export type { VectorStatus } from "./vectors.ts";
