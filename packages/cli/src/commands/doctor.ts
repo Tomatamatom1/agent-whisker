@@ -13,6 +13,7 @@ import { basename, dirname, isAbsolute, join, win32 } from "node:path";
 import {
   type AgentsSetting,
   EMBED_ENV,
+  type EmbedSettings,
   EXTRACT_ENV,
   EXTRACTOR_PROGRAMS,
   embedSettings,
@@ -269,10 +270,12 @@ function rerankNotes(ctx: CommandContext): { warn: boolean; text: string } {
 
 /**
  * The embed row: the semantic stage's endpoint (probeEmbed: one short text embedded) and what vectors.db holds against
- * what the index holds. Not configured is ok. Each of these is warn, with the one command or setting that fixes it: a
- * refused configuration, an endpoint that does not answer, vectors of another model than the configured one, vectors
- * made by other revisions of the code, documents the endpoint refused for good, and indexed documents without a
- * vector. The vectors part is left out when the store cannot be read (the store row says why).
+ * what the stage would embed. Not configured is ok. Each of these is warn, with the one command or setting that fixes
+ * it: a refused configuration, an endpoint that does not answer, an embedding URL that is plain http to another
+ * machine (plainHttpText), vectors of another model or made with another passage template than the configured ones,
+ * vectors made by other revisions of the code, documents the endpoint refused for good, and documents the stage would
+ * send that have no vector (the exact count, store.vectorPending: documents of a tier it never sends are not among
+ * them). The vectors part is left out when the store cannot be read (the store row says why).
  */
 async function embedCheck(ctx: CommandContext): Promise<CheckReport> {
   const id = "embed";
@@ -286,11 +289,12 @@ async function embedCheck(ctx: CommandContext): Promise<CheckReport> {
       probe.state === "ok"
         ? `${probe.model}: ${probe.ms} ms`
         : `${probe.model} at ${probe.url}: ${probe.reason}; check that the server runs and that ${EMBED_ENV.url} and ${EMBED_ENV.model} are right`;
-    const held = heldVectorsText(ctx, probe.model, probe.state === "ok");
+    const held = heldVectorsText(ctx, probe.state === "ok");
+    const plain = plainHttpText(ctx.host.env[EMBED_ENV.url]?.trim(), "embedding");
     return {
       id,
-      status: probe.state === "failed" || held.warn ? "warn" : "ok",
-      detail: [endpoint, held.text].filter((part) => part !== "").join("; "),
+      status: probe.state === "failed" || held.warn || plain !== "" ? "warn" : "ok",
+      detail: [endpoint, held.text, plain].filter((part) => part !== "").join("; "),
     };
   } catch (error) {
     return { id, status: "warn", detail: `could not check: ${errorText(error)}` };
@@ -298,29 +302,39 @@ async function embedCheck(ctx: CommandContext): Promise<CheckReport> {
 }
 
 /**
- * What the embed row says of the vectors, for a configured stage with model: the count embedded against the count
- * indexed (store.vectorStatus and store.indexStatus, read-only, neither creating a file), or what is wrong with them,
- * and, when the endpoint answered (answers), the command that makes them: while it is down that command cannot work.
- * The count of documents with no vector is the indexed ones less the embedded and the failed, so it also counts
- * documents the stage may never send (a tier above the one it embeds); the row names the setting that widens the tier.
- * { warn: false, text: "" } when the data directory is not a store or its index cannot be read (the store row says
- * why); a vectors.db that cannot be read is a warning with the error, which names the repair.
+ * What the embed row says of the vectors, for a configured stage: what the stage would embed that vectors.db lacks (the
+ * exact count, store.vectorPending, read-only and creating no file: so documents of a tier the stage never sends are not
+ * counted), or what is wrong with the vectors, and, when the endpoint answered (answers), the command that makes them:
+ * while it is down that command cannot work. The row names, in this order, vectors of another model than the
+ * configured one, vectors made with another passage template than the configured one, vectors made by other revisions
+ * of the code (each with the command that makes them again, search ignores them meanwhile), documents the endpoint
+ * refused for good, and documents still to embed. { warn: false, text: "" } when the data directory is not a store or
+ * its index cannot be read (the store row says why); a vectors.db that cannot be read is a warning with the error,
+ * which names the repair.
  */
-function heldVectorsText(ctx: CommandContext, model: string, answers: boolean): { warn: boolean; text: string } {
-  const read = readHeld(ctx);
+function heldVectorsText(ctx: CommandContext, answers: boolean): { warn: boolean; text: string } {
+  const settings = embedSettings(ctx.host.env);
+  if (settings.state !== "on") return { warn: false, text: "" };
+  const read = readHeld(ctx, settings);
   if (read === null) return { warn: false, text: "" };
   if ("unreadable" in read) return { warn: true, text: `the vectors cannot be read: ${read.unreadable}` };
-  const { vectors, indexed } = read;
+  const { vectors, pending } = read;
   const makes = (more: string) => (answers ? `; agent-whisker index embed makes them${more}` : "");
   if (!vectors.present || vectors.model === "") {
-    return indexed === 0
+    return pending.documents === 0
       ? { warn: false, text: "" }
-      : { warn: true, text: `no vectors yet for ${counted(indexed, "indexed document")}${makes("")}` };
+      : { warn: true, text: `no vectors yet for ${counted(pending.documents, "indexed document")}${makes("")}` };
   }
-  if (vectors.model !== model) {
+  if (vectors.model !== settings.model) {
     return {
       warn: true,
-      text: `the vectors are of ${vectors.model}, not ${model}, so search ignores them${makes(" again")}`,
+      text: `the vectors are of ${vectors.model}, not ${settings.model}, so search ignores them${makes(" again")}`,
+    };
+  }
+  if (vectors.passage !== settings.passageTemplate) {
+    return {
+      warn: true,
+      text: `the vectors were made with another passage template than ${EMBED_ENV.passageTemplate} gives, so search ignores them${makes(" again")}`,
     };
   }
   if (!vectors.current) {
@@ -329,29 +343,27 @@ function heldVectorsText(ctx: CommandContext, model: string, answers: boolean): 
       text: `the vectors were made by other revisions of the code, so search ignores them${makes(" again")}`,
     };
   }
-  const settings = embedSettings(ctx.host.env);
-  const tier =
-    settings.state === "on" && settings.maxTier === "open"
-      ? ` (personal documents only with ${EMBED_ENV.local}=on)`
-      : "";
-  const missing = indexed - vectors.documents - vectors.failed;
   const parts = [
     ...(vectors.failed > 0
       ? [`${counted(vectors.failed, "document")} could not be embedded (found by words alone)`]
       : []),
-    ...(missing > 0 ? [`${missing} of ${counted(indexed, "indexed document")} have no vector yet${makes(tier)}`] : []),
+    ...(pending.documents > 0 ? [`${counted(pending.documents, "indexed document")} to embed${makes("")}`] : []),
   ];
   return {
     warn: parts.length > 0,
-    text: parts.length > 0 ? parts.join("; ") : `${vectors.documents} of ${counted(indexed, "document")} embedded`,
+    text: parts.length > 0 ? parts.join("; ") : `${counted(vectors.documents, "document")} embedded`,
   };
 }
 
 /**
- * The vectors and the indexed document count, read from the store without the integrity check: null when the data
- * directory is not a store or its index cannot be read; { unreadable } with the error's text when vectors.db cannot.
+ * The vectors and the exact count of documents the stage would still embed, read from the store without the integrity
+ * check: null when the data directory is not a store or its index cannot be read; { unreadable } with the error's text
+ * when vectors.db cannot.
  */
-function readHeld(ctx: CommandContext): { vectors: VectorStatus; indexed: number } | { unreadable: string } | null {
+function readHeld(
+  ctx: CommandContext,
+  settings: Extract<EmbedSettings, { state: "on" }>,
+): { vectors: VectorStatus; pending: { documents: number; chunks: number } } | { unreadable: string } | null {
   let store: ReturnType<typeof openStore>;
   try {
     probeStore({ home: ctx.home });
@@ -360,10 +372,15 @@ function readHeld(ctx: CommandContext): { vectors: VectorStatus; indexed: number
     return null;
   }
   try {
-    const index = store.indexStatus();
-    const indexed = index.present ? index.docs : 0;
+    // An index that cannot be read is the store row's to report: the row stays silent then.
+    store.indexStatus();
     try {
-      return { vectors: store.vectorStatus(), indexed };
+      const pending = store.vectorPending({
+        model: settings.model,
+        passage: settings.passageTemplate,
+        maxTier: settings.maxTier,
+      });
+      return { vectors: store.vectorStatus(), pending };
     } catch (error) {
       return { unreadable: errorText(error) };
     }

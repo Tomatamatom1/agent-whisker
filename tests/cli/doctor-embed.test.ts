@@ -18,7 +18,6 @@ import { assertExit, cli, dirAt, fileAt, jsonOf, memoryKeyStore, tempRoot } from
 const BASE_ENV = { AGENT_WHISKER_RERANK: "off" };
 const URL = TEST_EMBED_ENV.AGENT_WHISKER_EMBED_URL;
 const AGAIN = "agent-whisker index embed makes them";
-const TIER = " (personal documents only with AGENT_WHISKER_EMBED_LOCAL=on)";
 
 /**
  * A home with the four standard notes ingested and indexed (unless init is false) and a CLI on it with the stage
@@ -123,7 +122,7 @@ test("vectors: none yet, all embedded, and documents that came after are named w
     detail: `test/embed: 0 ms; no vectors yet for 4 indexed documents; ${AGAIN}`,
   });
   assertExit(await run(["index", "embed"]), 0, "index embed");
-  assert.deepEqual(await row(), { id: "embed", status: "ok", detail: "test/embed: 0 ms; 4 of 4 documents embedded" });
+  assert.deepEqual(await row(), { id: "embed", status: "ok", detail: "test/embed: 0 ms; 4 documents embedded" });
 
   fileAt(join(homeDir, "notes", "extra.md"), "# Extra\n\nA fifth note about bicycle lamps.\n");
   assertExit(await run(["ingest", "notes"]), 0, "ingest the fifth");
@@ -131,10 +130,10 @@ test("vectors: none yet, all embedded, and documents that came after are named w
   assert.deepEqual(await row(), {
     id: "embed",
     status: "warn",
-    detail: `test/embed: 0 ms; 1 of 5 indexed documents have no vector yet; ${AGAIN}${TIER}`,
+    detail: `test/embed: 0 ms; 1 indexed document to embed; ${AGAIN}`,
   });
   assertExit(await run(["index", "embed"]), 0, "index embed again");
-  assert.deepEqual(await row(), { id: "embed", status: "ok", detail: "test/embed: 0 ms; 5 of 5 documents embedded" });
+  assert.deepEqual(await row(), { id: "embed", status: "ok", detail: "test/embed: 0 ms; 5 documents embedded" });
 });
 
 test("vectors of another model, or made by other revisions, are a warning, and doctor leaves them alone", async (t) => {
@@ -181,19 +180,26 @@ test("documents the endpoint refused for good are named, and not counted again a
   });
 });
 
-test("documents above the embedded tier are counted as missing, with the setting that widens it", async (t) => {
-  const { row, run, homeDir, other } = await machine(t);
+test("documents of a tier the stage never sends are not counted as missing, so the row does not warn for ever", async (t) => {
+  const { row, run, homeDir, other, home } = await machine(t);
   fileAt(join(homeDir, "private", "diary.md"), "# Diary\n\nA personal note about the bicycle.\n");
   assertExit(await run(["ingest", "private", "--tier", "personal"]), 0, "ingest personal");
   assertExit(await run(["index"]), 0, "index");
-  assertExit(await run(["index", "embed"]), 0, "index embed");
+  // Before anything is embedded the four open notes are what is missing, not the personal one.
   assert.deepEqual(await row(), {
     id: "embed",
     status: "warn",
-    detail: `test/embed: 0 ms; 1 of 5 indexed documents have no vector yet; ${AGAIN}${TIER}`,
+    detail: `test/embed: 0 ms; no vectors yet for 4 indexed documents; ${AGAIN}`,
   });
-  // The stage widened to personal documents (a loopback address): they are embedded, and the hint goes.
+  assertExit(await run(["index", "embed"]), 0, "index embed");
+  assert.deepEqual(await row(), { id: "embed", status: "ok", detail: "test/embed: 0 ms; 4 documents embedded" });
+  // The stage widened to personal documents (a loopback address): the one it now sends is missing until it is embedded.
   const local = other({ ...TEST_EMBED_ENV, AGENT_WHISKER_EMBED_LOCAL: "on" });
+  assert.deepEqual(await row(local), {
+    id: "embed",
+    status: "warn",
+    detail: `test/embed: 0 ms; 1 indexed document to embed; ${AGAIN}`,
+  });
   assertExit(
     await cli(local, ["index", "embed"], { keyStore: memoryKeyStore() }),
     0,
@@ -202,8 +208,77 @@ test("documents above the embedded tier are counted as missing, with the setting
   assert.deepEqual(await row(local), {
     id: "embed",
     status: "ok",
-    detail: "test/embed: 0 ms; 5 of 5 documents embedded",
+    detail: "test/embed: 0 ms; 5 documents embedded",
   });
+  // And narrowed again, the personal vector is no longer wanted and nothing is missing.
+  assert.equal((await row()).status, "ok");
+  assert.equal(vectorRows(home).length, 5, "doctor drops nothing");
+});
+
+test("a passage template other than the one the vectors were made with is a warning, the other way round too, and a query template is not", async (t) => {
+  const { row, run, other, home } = await machine(t);
+  assertExit(await run(["index", "embed"]), 0, "index embed");
+  const withTemplate = other({ ...TEST_EMBED_ENV, AGENT_WHISKER_EMBED_PASSAGE_TEMPLATE: "passage: {text}" });
+  assert.deepEqual(await row(withTemplate), {
+    id: "embed",
+    status: "warn",
+    detail: `test/embed: 0 ms; the vectors were made with another passage template than AGENT_WHISKER_EMBED_PASSAGE_TEMPLATE gives, so search ignores them; ${AGAIN} again`,
+  });
+  assert.equal("passage" in vectorMeta(home), false, "doctor did not align meta with the other template");
+  // Vectors made with a template, and a stage that sends none.
+  assertExit(
+    await cli(withTemplate, ["index", "embed"], { keyStore: memoryKeyStore() }),
+    0,
+    "index embed with a template",
+  );
+  assert.equal(vectorMeta(home).passage, "passage: {text}");
+  assert.equal((await row(withTemplate)).detail, "test/embed: 0 ms; 4 documents embedded");
+  assert.match((await row()).detail, /another passage template/);
+  // A query template changes no vector.
+  const query = other({
+    ...TEST_EMBED_ENV,
+    AGENT_WHISKER_EMBED_PASSAGE_TEMPLATE: "passage: {text}",
+    AGENT_WHISKER_EMBED_QUERY_TEMPLATE: "query: {text}",
+  });
+  assert.deepEqual(await row(query), { id: "embed", status: "ok", detail: "test/embed: 0 ms; 4 documents embedded" });
+});
+
+test("a refused template is a warning that names its variable, and sends nothing", async (t) => {
+  const { row, other } = await machine(t);
+  const bad = other({ ...TEST_EMBED_ENV, AGENT_WHISKER_EMBED_QUERY_TEMPLATE: "{title} {text}" });
+  assert.deepEqual(await row(bad), {
+    id: "embed",
+    status: "warn",
+    detail:
+      "AGENT_WHISKER_EMBED_QUERY_TEMPLATE must not contain {title}: a query has no heading; search stays lexical until it is fixed",
+  });
+  const alone = other({ AGENT_WHISKER_EMBED_PASSAGE_TEMPLATE: "title: {title} | text: {text}" });
+  assert.match(
+    (await row(alone)).detail,
+    /^AGENT_WHISKER_EMBED_URL is not set; it and AGENT_WHISKER_EMBED_MODEL go together/,
+  );
+  assert.equal(bad.fetches.length + alone.fetches.length, 0);
+});
+
+test("an embedding URL that is plain http to another machine is a warning, as a rerank URL is; loopback and https are not", async (t) => {
+  const { row, other, endpoint } = await machine(t);
+  endpoint(embedFetch({ concepts: CONCEPTS }));
+  const lan = other({ ...TEST_EMBED_ENV, AGENT_WHISKER_EMBED_URL: "http://192.168.1.20:8080/v1/embeddings?x=1" });
+  const found = await row(lan);
+  assert.equal(found.status, "warn");
+  assert.match(
+    found.detail,
+    /; the embedding address http:\/\/192\.168\.1\.20:8080 is plain http to another machine, so queries and document text travel unencrypted; an https or loopback address avoids that$/,
+  );
+  assert.doesNotMatch(found.detail, /x=1|\/v1\/embeddings/, "the origin only");
+  for (const url of [
+    "https://embed.example.com/v1/embeddings",
+    "http://localhost:8080/v1/embeddings",
+    "http://[::1]:8080/v1",
+  ]) {
+    const fine = await row(other({ ...TEST_EMBED_ENV, AGENT_WHISKER_EMBED_URL: url }));
+    assert.doesNotMatch(fine.detail, /plain http/, url);
+  }
 });
 
 test("a vectors.db that cannot be read is a warning with the error, which names the repair", async (t) => {

@@ -63,7 +63,7 @@ test("after index embed, a vectors row follows the index row, and --json has the
   assertExit(await run(["index", "embed"]), 0, "index embed");
   const text = (await run(["status"])).stdout.split("\n");
   assert.equal(text[4], row("index", "4 indexed documents, 0 failed, last sync finished"));
-  assert.equal(text[5], row("vectors", "test/embed, 4 of 4 documents embedded"));
+  assert.equal(text[5], row("vectors", "test/embed, 4 documents embedded"));
   assert.match(text[6] ?? "", /^service /);
 
   const json = jsonOf(await run(["status", "--json"])) as Json;
@@ -81,6 +81,7 @@ test("after index embed, a vectors row follows the index row, and --json has the
   assert.deepEqual(json.vectors, {
     present: true,
     model: "test/embed",
+    passage: "{title}\n{text}",
     dims: 32,
     current: true,
     documents: 4,
@@ -100,7 +101,7 @@ test("the row names the documents the endpoint refused, and vectors made by othe
   assertExit(await run(["index", "embed"]), 0, "index embed with one document refused");
   assert.equal(
     (await run(["status"])).stdout.split("\n")[5],
-    row("vectors", "test/embed, 3 of 4 documents embedded, 1 failed"),
+    row("vectors", "test/embed, 3 documents embedded, 1 failed"),
   );
 
   const db = new DatabaseSync(vectorsPath(home));
@@ -108,11 +109,14 @@ test("the row names the documents the endpoint refused, and vectors made by othe
   db.close();
   assert.equal(
     (await run(["status"])).stdout.split("\n")[5],
-    row("vectors", "test/embed, 3 of 4 documents embedded, 1 failed, made by other revisions, so search ignores them"),
+    row(
+      "vectors",
+      "test/embed, 3 documents embedded, 4 to embed, 1 failed, made by other revisions, so search ignores them",
+    ),
   );
 });
 
-test("without an index the row gives the embedded count alone", async (t) => {
+test("the row gives the embedded count whether or not the index is there", async (t) => {
   const { home, run } = await machine(t);
   assertExit(await run(["index", "embed"]), 0, "index embed");
   rmSync(join(home, "derived", "index.db"));

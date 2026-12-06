@@ -4,7 +4,15 @@
 // installed has nothing to do.
 import { existsSync } from "node:fs";
 import { basename, dirname } from "node:path";
-import { AGENTS_ENV, HARNESS_NAMES, type Harness, type Host, RERANK_ENV, resolveHome } from "@agent-whisker/core";
+import {
+  AGENTS_ENV,
+  EMBED_ENV,
+  HARNESS_NAMES,
+  type Harness,
+  type Host,
+  RERANK_ENV,
+  resolveHome,
+} from "@agent-whisker/core";
 import { foreignPlist, installService, launchAgentState, restartService } from "@agent-whisker/service";
 import { type CommandContext, errorText } from "../command.ts";
 import { inspectInit, mintDeviceId, noKeyStore, runInit } from "../commands/init.ts";
@@ -438,8 +446,8 @@ const STEPS: readonly Step[] = [
     // (wrapperState's foreign: a file, a link, a folder), a taskstate there that install did not write, since every
     // unit's hooks would run it, a rerank or embedding URL with a user name or password, which the launcher would show
     // to every local user (launcherUrlRefusal), and a key with no http or https URL to be kept for. The detail also says
-    // when the URL the launcher carries is plain http to another machine (plainHttpText) and when the kept key is not
-    // sent to it (keptKeyText).
+    // when a URL the launcher carries (rerank or embedding) is plain http to another machine (plainHttpText) and when the
+    // kept key is not sent to it (keptKeyText).
     // Action: the key into the key store, read back; then each launcher that differs: a temporary file, then rename,
     // 0755. A failure between them leaves the key in both places. Refused when the Node range or path is unacceptable
     // (wrapper.ts). Once both launchers are in place, it also says when the login shell does not find them by name
@@ -546,9 +554,11 @@ const STEPS: readonly Step[] = [
       }
       const choiceUrl = host.env[RERANK_ENV.choiceUrl] ?? facts?.values[RERANK_ENV.choiceUrl];
       const forChoice = kept !== null && choiceUrl !== undefined && kept.origin === rerankOrigin(choiceUrl);
+      const embedUrl = host.env[EMBED_ENV.url] ?? facts?.values[EMBED_ENV.url];
       const rerankNotes = joinParts([
         plainHttpText(url),
         plainHttpText(choiceUrl),
+        plainHttpText(embedUrl, "embedding"),
         forChoice ? "" : keptKeyText(kept, url),
       ]);
       const run = () => {

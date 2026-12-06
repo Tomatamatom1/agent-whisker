@@ -3,6 +3,7 @@
 // kinds. The status query never builds an index. Repair and kind correction run through core's exclusive maintenance
 // entry points, which this process may enter only while it holds no handle on the store.
 import {
+  DEFAULT_PASSAGE_TEMPLATE,
   EMBED_ENV,
   embedSettings,
   type IndexSnapshot,
@@ -194,13 +195,20 @@ function embedText(
   return lines;
 }
 
-/** The vectors lines of --status: none when no vectors exist; else the model, its length, the counts, and a note when stale. */
+/**
+ * The vectors lines of --status: none when no vectors exist; else the model, its length, the counts, the passage
+ * template when it is not the default one, and a note when stale.
+ */
 function vectorsText(vectors: VectorStatus): string[] {
   if (!vectors.present) return [];
+  const template =
+    vectors.passage === DEFAULT_PASSAGE_TEMPLATE
+      ? ""
+      : `, passage template ${JSON.stringify(displayField(vectors.passage))}`;
   const made =
     vectors.model === ""
       ? "none made yet"
-      : `${displayField(vectors.model)}, ${counted(vectors.dims, "dimension")}, ${counted(vectors.documents, "document")} (${counted(vectors.chunks, "chunk")}), ${vectors.failed} failed`;
+      : `${displayField(vectors.model)}, ${counted(vectors.dims, "dimension")}, ${counted(vectors.documents, "document")} (${counted(vectors.chunks, "chunk")}), ${vectors.failed} failed${template}`;
   return [
     `vectors: ${made}`,
     ...(vectors.current

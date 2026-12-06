@@ -43,9 +43,10 @@ const PROGRAM_HOMES = new Map(
 /**
  * The settings the launcher carries besides the agent list, in the order it writes them: the rerank switch, URL, model
  * and threshold, the second stage's URL and model and the loopback tier switch, the extraction switch, URL and model,
- * the semantic stage's URL, model and loopback tier switch, the library description, folder switch and whisker line,
- * the key-store selection, and any custom session roots. The launcher carries key-store selection, not the keys
- * themselves: neither RERANK_ENV.key nor EXTRACT_ENV.key. The semantic stage has no key to leave out: it sends none.
+ * the semantic stage's URL, model, loopback tier switch and its two templates, the library description, folder switch
+ * and whisker line, the key-store selection, and any custom session roots. The launcher carries key-store selection,
+ * not the keys themselves: neither RERANK_ENV.key nor EXTRACT_ENV.key. The semantic stage has no key to leave out: it
+ * sends none.
  */
 export const CARRIED = [
   RERANK_ENV.enabled,
@@ -61,6 +62,8 @@ export const CARRIED = [
   EMBED_ENV.url,
   EMBED_ENV.model,
   EMBED_ENV.local,
+  EMBED_ENV.queryTemplate,
+  EMBED_ENV.passageTemplate,
   LIBRARY_DESCRIPTION_ENV,
   LIBRARY_FOLDERS_ENV,
   PRAISE_ENV,
@@ -76,8 +79,8 @@ type Kept = Readonly<Record<string, string>>;
  * launcher's own lines (readWrapper's values), each written when the installing environment does not set it; agents:
  * the agent list to carry (a list of ids; null or left out, no line: every program).
  * host supplies the Node (launcherNode), the home directory and the install-time environment; home is the data directory. The rerank
- * switch, URL, model and threshold, the extraction switch, URL and model, the semantic stage's URL, model and loopback
- * tier switch, the owner's library description, the folder
+ * switch, URL, model and threshold, the extraction switch, URL and model, the semantic stage's URL, model, loopback
+ * tier switch and templates, the owner's library description, the folder
  * switch and the whisker line's PRAISE_ENV (all three read by the MCP server) that are set are carried over, so every
  * client that starts the launcher gets them, with the runtime environment taking precedence (empty values included).
  * The rerank and extraction keys are not: they are secrets, and the launcher is readable by other local users (0755).
@@ -301,17 +304,19 @@ export function keptCredentialText(wrapper: string, url: string | undefined, nam
 }
 
 /**
- * The sentence doctor's rerank row and the wrapper step add for a rerank URL that is plain http to a host other than
- * loopback (localhost, 127.0.0.0/8, [::1]): queries, passages and any key go over the network unencrypted. "" for any
- * other URL, an unparseable one included. A warning, never a refusal: a reranker on another machine of one's own
- * network is a setup people run. Names the origin only, never the path, query or user name. Pure.
+ * The sentence doctor's rerank and embed rows and the wrapper step add for a URL that is plain http to a host other than
+ * loopback (localhost, 127.0.0.0/8, [::1]): for a rerank URL (the default) queries, passages and any key go over the
+ * network unencrypted, for an embedding URL queries and document text do. "" for any other URL, an unparseable one
+ * included. A warning, never a refusal: a reranker or an embedding server on another machine of one's own network is a
+ * setup people run. Names the origin only, never the path, query or user name. Pure.
  */
-export function plainHttpText(url: string | undefined): string {
+export function plainHttpText(url: string | undefined, what: "rerank" | "embedding" = "rerank"): string {
   if (url === undefined || !URL.canParse(url)) return "";
   const { protocol, hostname, origin } = new URL(url);
   const loopback = hostname === "localhost" || hostname === "[::1]" || /^127\.\d+\.\d+\.\d+$/.test(hostname);
   if (protocol !== "http:" || loopback) return "";
-  return `the rerank address ${origin} is plain http to another machine, so queries, passages and any key travel unencrypted; an https or loopback address avoids that`;
+  const sent = what === "rerank" ? "queries, passages and any key" : "queries and document text";
+  return `the ${what} address ${origin} is plain http to another machine, so ${sent} travel unencrypted; an https or loopback address avoids that`;
 }
 
 /** This checkout's taskstate, which the taskstate launcher runs. */

@@ -17,6 +17,7 @@ import { hostRunner } from "../../packages/cli/src/tui/data/call.ts";
 import { TABLES } from "../../packages/cli/src/tui/i18n.ts";
 import { confirmArgv } from "../../packages/cli/src/tui/model.ts";
 import { documentParentDir, tilde } from "../../packages/cli/src/tui/pages/common.ts";
+import { doctorRows } from "../../packages/cli/src/tui/pages/system.ts";
 import { expectationRows, taskDetailRows } from "../../packages/cli/src/tui/pages/tasks.ts";
 import { ESC_WAIT_MS, KeyDecoder } from "../../packages/cli/src/tui/term/keys.ts";
 import { encodeRow, flush } from "../../packages/cli/src/tui/term/screen.ts";
@@ -405,15 +406,20 @@ test("the confirmation bar shows exactly the argv it runs, with the toggle and t
 });
 
 /** An App with no store behind it (every call fails), for a page drawn from a model a test sets itself. */
-function bareApp(homeDir: string, page: "tasks" | "library"): App {
+function bareApp(
+  homeDir: string,
+  page: "tasks" | "library" | "doctor",
+  env: Record<string, string> = {},
+  cols = 57,
+): App {
   return new App({
     runner: {
       cli: async () => ({ ok: false, code: "Unused", message: "", exit: 1 }),
       taskstate: async () => ({ ok: false, code: "Unused", message: "", exit: 1 }),
     },
-    env: { LANG: "en_US.UTF-8" },
+    env: { LANG: "en_US.UTF-8", ...env },
     homeDir,
-    cols: 57,
+    cols,
     rows: 24,
     ambiguous: 1,
     page,
@@ -421,6 +427,29 @@ function bareApp(homeDir: string, page: "tasks" | "library"): App {
     now: () => 0,
   });
 }
+
+test("the models page names the embedding endpoint beside the rerank and extraction ones, in both languages, and never a key", () => {
+  const embed = {
+    AGENT_WHISKER_EMBED_URL: "http://user:made-up-secret@127.0.0.1:18400/v1/embeddings?key=made-up-secret",
+    AGENT_WHISKER_EMBED_MODEL: "granite-embedding-97m-multilingual-r2",
+  };
+  const lines = (app: App) => doctorRows(app.model, 100, 20).map((row) => row.map((cell) => cell.text).join(""));
+  for (const [lang, label, notSet] of [
+    ["en_US.UTF-8", "Embed (semantic)", "not configured"],
+    ["zh_CN.UTF-8", "Embed（语义）", "未配置"],
+  ] as const) {
+    const on = lines(bareApp("/home/demo", "doctor", { ...embed, LANG: lang }, 100)).join("\n");
+    assert.match(on, new RegExp(`${label.replace(/[()（）]/g, "\\$&")}: .*127\\.0\\.0\\.1:18400`), lang);
+    assert.doesNotMatch(on, /made-up-secret|embeddings/, "the endpoint's host only");
+    const off = lines(bareApp("/home/demo", "doctor", { LANG: lang }, 100)).join("\n");
+    assert.match(off, new RegExp(`${label.replace(/[()（）]/g, "\\$&")}: .*${notSet}`), lang);
+    // The URL without its model is not a configured stage.
+    const half = lines(
+      bareApp("/home/demo", "doctor", { AGENT_WHISKER_EMBED_URL: embed.AGENT_WHISKER_EMBED_URL, LANG: lang }, 100),
+    );
+    assert.match(half.join("\n"), new RegExp(`${label.replace(/[()（）]/g, "\\$&")}: .*${notSet}`), lang);
+  }
+});
 
 test("tasks pages name a changed target by its file name and drill-down paths by ~, for / and \\ paths alike", () => {
   const app = bareApp("C:\\Users\\demo", "tasks");

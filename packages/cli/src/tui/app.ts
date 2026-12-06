@@ -109,7 +109,10 @@ export type AppOptions = {
   readFile?: (path: string) => string;
 };
 
-/** The read-time model paths as the environment sets them: the endpoint's host only, never a key. */
+/**
+ * The model paths as the environment sets them: the endpoint's host only, never a key. The embedding endpoint counts
+ * only with its model, as the stage does (it has no off switch: unset is off).
+ */
 function modelPaths(env: Readonly<Record<string, string | undefined>>): Model["models"] {
   const hostOf = (url: string | undefined, enabled: string | undefined) => {
     if (!url?.trim() || /^(off|0|false|no)$/iu.test(enabled?.trim() ?? "")) return null;
@@ -122,6 +125,7 @@ function modelPaths(env: Readonly<Record<string, string | undefined>>): Model["m
   return {
     decide: hostOf(env.AGENT_WHISKER_RERANK_URL, env.AGENT_WHISKER_RERANK),
     extract: hostOf(env.AGENT_WHISKER_EXTRACT_URL, env.AGENT_WHISKER_EXTRACT),
+    embed: env.AGENT_WHISKER_EMBED_MODEL?.trim() ? hostOf(env.AGENT_WHISKER_EMBED_URL, undefined) : null,
   };
 }
 

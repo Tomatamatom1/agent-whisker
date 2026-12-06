@@ -1,6 +1,9 @@
 // Reports the state of the current device, project, service and index, with optional JSON output.
 // Read-only; when the data directory cannot be opened it still reports the service state it can get independently.
 import {
+  DEFAULT_PASSAGE_TEMPLATE,
+  type EmbedSettings,
+  embedSettings,
   initCreatesStore,
   openStore,
   probeStore,
@@ -40,7 +43,7 @@ const STATUS_SCHEMA = 1;
  * - index: `{ documents, failed, finished }`: indexStatus's docs, failedTotal (not the length of the list capped at
  *   100) and lastSyncFinished. null when the index database does not exist yet or is unavailable.
  * - vectors: what the semantic stage's vectors hold, the object `index status --json` gives (vectorStatus's, present
- *   true): model, dims, current, documents, chunks, failed. The field is absent, not null, when the store never embedded
+ *   true): model, passage, dims, current, documents, chunks, failed. The field is absent, not null, when the store never embedded
  *   (no vectors.db, or none made yet), so the line of a store that never used the stage is what it was. It comes
  *   right after index.
  * - service: `{ running, lastRunMs, lastError }`. running can be true while lastRunMs is null: the service has just
@@ -71,21 +74,23 @@ export const statusCommand: Command = {
   checksIntegrity: false,
   run(ctx) {
     parseCommandArgs(ctx.args, {}, { min: 0, max: 0 });
-    const report = runStatus(ctx);
-    writeResult(ctx, report, textLines(report));
+    const { report, pending } = runStatus(ctx);
+    writeResult(ctx, report, textLines(report, pending));
     return EXIT.ok;
   },
 };
 
 /**
  * Collects the data in three steps (check the data directory, read the store, read the service state) and returns the
- * values for the output line. Uses ctx's home, cwd and host.
+ * values for the output line, and with them what the vectors still lack (pending, which only the text shows: the
+ * documents the stage would embed that vectors.db does not hold, when the stage is configured and the store has
+ * embedded; null otherwise). Uses ctx's home, cwd and host.
  * Throws non-StoreError exceptions (rare file-system or SQLite errors) unchanged; runCli turns them into exit code 1.
  * Every StoreError becomes the error field.
  * Side effects: those of openStore and resolveProject (derived databases catch up, old temporary files are cleaned
  * up) and of serviceStatus (opens the store once more). Writes no journal events and does not create run/.
  */
-function runStatus(ctx: CommandContext): StatusReport {
+function runStatus(ctx: CommandContext): { report: StatusReport; pending: Pending | null } {
   const home = ctx.home;
   const uninitialised: StatusReport = {
     schema: STATUS_SCHEMA,
@@ -103,7 +108,7 @@ function runStatus(ctx: CommandContext): StatusReport {
     probeStore({ home });
   } catch (caught) {
     if (!(caught instanceof StoreError)) throw caught;
-    if (caught.code === "NotAStore") return uninitialised;
+    if (caught.code === "NotAStore") return { report: uninitialised, pending: null };
     error = caught.code;
   }
   // Step 2 runs only when step 1 reported no error. The three values count only together: if any of them raises a
@@ -112,15 +117,15 @@ function runStatus(ctx: CommandContext): StatusReport {
   let read: StoreReading = { device: null, project: null, index: null };
   if (error === null) {
     try {
-      read = readStore(home, ctx.cwd);
+      read = readStore(home, ctx.cwd, embedSettings(ctx.host.env));
     } catch (caught) {
       if (!(caught instanceof StoreError)) throw caught;
-      if (caught.code === "NotAStore") return uninitialised;
+      if (caught.code === "NotAStore") return { report: uninitialised, pending: null };
       error = caught.code;
     }
   }
   // Step 3: the service state.
-  return {
+  const report: StatusReport = {
     schema: STATUS_SCHEMA,
     home,
     initialised: true,
@@ -131,18 +136,26 @@ function runStatus(ctx: CommandContext): StatusReport {
     service: serviceOf(ctx),
     error,
   };
+  return { report, pending: read.pending ?? null };
 }
 
-/** What step 2 reads: the three values that count only together, and the vectors when the store has embedded. */
-type StoreReading = Pick<StatusReport, "device" | "project" | "index" | "vectors">;
+/** Documents and chunks. */
+type Pending = { documents: number; chunks: number };
+
+/**
+ * What step 2 reads: the three values that count only together, the vectors when the store has embedded, and what
+ * they still lack (not part of the report).
+ */
+type StoreReading = Pick<StatusReport, "device" | "project" | "index" | "vectors"> & { pending?: Pending };
 
 /**
  * Step 2: opens the store once (no quick_check, no yield timer), reads the device id, the working directory's project,
- * the index status and the vectors' status, and closes it.
+ * the index status, the vectors' status and, for a configured stage whose store has embedded, how many documents it
+ * still has to embed (heldPending), and closes it.
  * Throws the errors of openStore, identity, resolveProject and indexStatus (the caller turns StoreErrors into the error
  * field); a vectors.db that cannot be read only leaves the vectors out (heldVectors).
  */
-function readStore(home: string, cwd: string): StoreReading {
+function readStore(home: string, cwd: string, settings: EmbedSettings): StoreReading {
   const store = openStore({ home, check: false, yieldCheck: false });
   try {
     const device = store.identity().deviceId;
@@ -153,7 +166,14 @@ function readStore(home: string, cwd: string): StoreReading {
       ? { documents: status.docs, failed: status.failedTotal, finished: lastSyncFinished(status) }
       : null;
     const vectors = heldVectors(store);
-    return { device, project, index, ...(vectors === undefined ? {} : { vectors }) };
+    const pending = vectors === undefined ? undefined : heldPending(store, settings);
+    return {
+      device,
+      project,
+      index,
+      ...(vectors === undefined ? {} : { vectors }),
+      ...(pending === undefined ? {} : { pending }),
+    };
   } finally {
     store.close();
   }
@@ -168,6 +188,21 @@ function heldVectors(store: Store): HeldVectors | undefined {
   try {
     const vectors = store.vectorStatus();
     return vectors.present && vectors.model !== "" ? vectors : undefined;
+  } catch (error) {
+    if (error instanceof StoreError) return undefined;
+    throw error;
+  }
+}
+
+/**
+ * What the stage, as the environment sets it, still has to embed (store.vectorPending); undefined when the stage is not
+ * configured here or the count cannot be read: like the vectors, it must not blank the device, project and index.
+ * Throws what is not a StoreError.
+ */
+function heldPending(store: Store, settings: EmbedSettings): Pending | undefined {
+  if (settings.state !== "on") return undefined;
+  try {
+    return store.vectorPending({ model: settings.model, passage: settings.passageTemplate, maxTier: settings.maxTier });
   } catch (error) {
     if (error instanceof StoreError) return undefined;
     throw error;
@@ -199,7 +234,7 @@ export function lastSyncFinished(status: Extract<ReturnType<Store["indexStatus"]
 }
 
 /** Text output. Control characters in human-facing fields (paths, project names) become `?`. */
-function textLines(report: StatusReport): string[] {
+function textLines(report: StatusReport, pending: Pending | null): string[] {
   const row = (label: string, value: string) => `${label.padEnd(13)}${value}`;
   const lines = [row("home", displayField(report.home)), row("initialised", report.initialised ? "yes" : "no")];
   if (!report.initialised) {
@@ -218,7 +253,7 @@ function textLines(report: StatusReport): string[] {
     row("device", report.device ?? "none"),
     row("project", projectText),
     row("index", indexText),
-    ...(report.vectors === undefined ? [] : [row("vectors", vectorsLine(report.vectors, index))]),
+    ...(report.vectors === undefined ? [] : [row("vectors", vectorsLine(report.vectors, pending))]),
     row(
       "service",
       `${service.running ? "running" : "not running"}, last run ${lastRun}, last error ${service.lastError ?? "none"}`,
@@ -229,19 +264,21 @@ function textLines(report: StatusReport): string[] {
 }
 
 /**
- * The vectors row's value: the model, then the documents embedded of the documents indexed (the embedded count alone
- * when the index is not there), the failed ones when there are any, and a note when the code's revisions are not those
- * that made them, which search ignores. Control characters in the model become `?`.
+ * The vectors row's value: the model, then the documents embedded, the documents still to embed when the stage is
+ * configured here and any are (exactly the documents it would send that vectors.db lacks, so documents of a tier it
+ * never embeds are not among them), the failed ones when there are any, the passage template when it is not the default
+ * one, and a note when the code's revisions are not those that made them, which search ignores. Control characters in
+ * the model and the template become `?`.
  */
-function vectorsLine(vectors: HeldVectors, index: StatusReport["index"]): string {
-  const embedded =
-    index === null
-      ? `${counted(vectors.documents, "document")} embedded`
-      : `${vectors.documents} of ${counted(index.documents, "document")} embedded`;
+function vectorsLine(vectors: HeldVectors, pending: Pending | null): string {
   return [
     displayField(vectors.model),
-    embedded,
+    `${counted(vectors.documents, "document")} embedded`,
+    ...(pending !== null && pending.documents > 0 ? [`${pending.documents} to embed`] : []),
     ...(vectors.failed > 0 ? [`${vectors.failed} failed`] : []),
+    ...(vectors.passage === DEFAULT_PASSAGE_TEMPLATE
+      ? []
+      : [`passage template ${JSON.stringify(displayField(vectors.passage))}`]),
     ...(vectors.current ? [] : ["made by other revisions, so search ignores them"]),
   ].join(", ");
 }

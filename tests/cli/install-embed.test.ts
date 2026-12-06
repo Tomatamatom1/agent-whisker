@@ -1,6 +1,8 @@
-// The semantic stage's three settings (AGENT_WHISKER_EMBED_URL, _MODEL and _LOCAL) travel in the launcher as the rerank
-// ones do, in both launcher shapes, with the runtime environment taking precedence; a later install without them keeps
-// them. The launcher is readable by every local user, so an embedding URL with a user name, a password or a credential
+// The semantic stage's five settings (AGENT_WHISKER_EMBED_URL, _MODEL, _LOCAL and the two templates) travel in the
+// launcher as the rerank ones do, in both launcher shapes, with the runtime environment taking precedence; a later
+// install without them keeps them. The two templates are free text (braces, a pipe, a colon, a quote, CJK) and come
+// back from both launchers as they went in; an embedding URL that is plain http to another machine is a warning of
+// the wrapper step. The launcher is readable by every local user, so an embedding URL with a user name, a password or a credential
 // in its query is refused as a rerank URL is, with the one difference that the stage sends no key: the refusal says to
 // use an address that needs none. A launcher that already carries such a query is left as it is and doctor warns of it,
 // without the value. Every URL and value here is made up.
@@ -45,14 +47,16 @@ const CREDENTIAL_NAMES = [
   "auth",
 ];
 
-test("the launcher carries the three embedding settings after the extraction ones, and runtime values win", {
+test("the launcher carries the embedding settings after the extraction ones, and runtime values win", {
   skip: MADE_UP_MACOS,
 }, (t) => {
-  assert.deepEqual(CARRIED.slice(9, 13), [
+  assert.deepEqual(CARRIED.slice(9, 15), [
     "AGENT_WHISKER_EXTRACT_MODEL",
     "AGENT_WHISKER_EMBED_URL",
     "AGENT_WHISKER_EMBED_MODEL",
     "AGENT_WHISKER_EMBED_LOCAL",
+    "AGENT_WHISKER_EMBED_QUERY_TEMPLATE",
+    "AGENT_WHISKER_EMBED_PASSAGE_TEMPLATE",
   ]);
   const wrapper = wrapperContent(fakeHost({ homeDir: "/unused", env: EMBED }), "/unused/.agent-whisker");
   const path = join(tempRoot(t), "agent-whisker");
@@ -194,4 +198,122 @@ test("an embedding URL without a credential passes, and one a launcher already c
   assert.equal(doctor.stdout.includes(SECRET), false, "--json shows the value");
   const text = await machineCli(machine.host(), ["doctor"], { keyStore: store });
   assert.equal(text.stdout.includes(SECRET) || text.stderr.includes(SECRET), false, "text shows the value");
+});
+
+/** A query template of the characters a shell or a replace would trip over, one of them shaped like a parameter expansion. */
+const ODD_QUERY = ['it\'s a $& {text} \\ "query" 中文 ', "$", "{HOME} `x`"].join("");
+
+/** EmbeddingGemma-2's two templates, as its model card gives them. */
+const GEMMA = {
+  AGENT_WHISKER_EMBED_QUERY_TEMPLATE: "task: search result | query: {text}",
+  AGENT_WHISKER_EMBED_PASSAGE_TEMPLATE: "title: {title} | text: {text}",
+};
+
+test("the launcher writes and reads back the two templates, whatever they hold, in both launcher shapes", async (t) => {
+  const odd = {
+    AGENT_WHISKER_EMBED_QUERY_TEMPLATE: ODD_QUERY,
+    AGENT_WHISKER_EMBED_PASSAGE_TEMPLATE: "{{title}} | {text} | $1 }{",
+  };
+  const shapes = [
+    ["POSIX", (machine: FakeMachine, env: Record<string, string>) => machine.host({ env }), "agent-whisker"],
+    [
+      "Windows",
+      (machine: FakeMachine, env: Record<string, string>) => windowsHost(machine, { env }),
+      "agent-whisker.mjs",
+    ],
+  ] as const;
+  for (const [shape, hostOf, file] of shapes) {
+    if (shape === "POSIX" && MADE_UP_MACOS) continue;
+    for (const templates of [GEMMA, odd]) {
+      const machine = fakeMachine(t);
+      const launcher = join(machine.homeDir, ".local", "bin", file);
+      const wanted = { ...EMBED, ...templates };
+      const applied = await installJson(hostOf(machine, wanted), ["--apply", "wrapper"]);
+      assert.equal(applied.byId.wrapper?.status, "applied", `${shape}: ${applied.byId.wrapper?.detail}`);
+      const embedValues = () =>
+        Object.fromEntries(
+          Object.entries(readWrapper(launcher)?.values ?? {}).filter(([name]) =>
+            name.startsWith("AGENT_WHISKER_EMBED"),
+          ),
+        );
+      assert.deepEqual(embedValues(), wanted, `${shape}: the values read back are the ones written`);
+      const kept = await installJson(hostOf(machine, {}), []);
+      assert.equal(kept.byId.wrapper?.status, "ok", `${shape}: ${kept.byId.wrapper?.detail}`);
+      assert.match(
+        kept.byId.wrapper?.detail ?? "",
+        /keeps AGENT_WHISKER_EMBED_URL, AGENT_WHISKER_EMBED_MODEL, AGENT_WHISKER_EMBED_LOCAL, AGENT_WHISKER_EMBED_QUERY_TEMPLATE and AGENT_WHISKER_EMBED_PASSAGE_TEMPLATE from the launcher/,
+        shape,
+      );
+      const replaced = await installJson(
+        hostOf(machine, { ...wanted, AGENT_WHISKER_EMBED_PASSAGE_TEMPLATE: "passage: {text}" }),
+        ["--apply", "wrapper"],
+      );
+      assert.equal(replaced.byId.wrapper?.status, "applied", `${shape}: ${replaced.byId.wrapper?.detail}`);
+      assert.equal(readWrapper(launcher)?.values.AGENT_WHISKER_EMBED_PASSAGE_TEMPLATE, "passage: {text}", shape);
+      assert.equal(
+        readWrapper(launcher)?.values.AGENT_WHISKER_EMBED_QUERY_TEMPLATE,
+        templates.AGENT_WHISKER_EMBED_QUERY_TEMPLATE,
+        `${shape}: the other template stays`,
+      );
+    }
+  }
+});
+
+test("a POSIX launcher hands a process the two templates exactly, and the runtime environment wins", {
+  skip: MADE_UP_MACOS,
+}, (t) => {
+  const odd = ODD_QUERY;
+  const wrapper = wrapperContent(
+    fakeHost({ homeDir: "/unused", env: { ...EMBED, ...GEMMA, AGENT_WHISKER_EMBED_QUERY_TEMPLATE: odd } }),
+    "/unused/.agent-whisker",
+  );
+  const assignments = wrapper.split('exec "')[0] ?? "";
+  const print = (env: Record<string, string>) =>
+    spawnSync(
+      "/bin/sh",
+      [
+        "-c",
+        `${assignments}\nprintf '%s\\n%s' "$AGENT_WHISKER_EMBED_QUERY_TEMPLATE" "$AGENT_WHISKER_EMBED_PASSAGE_TEMPLATE"`,
+      ],
+      { env, timeout: 5000, encoding: "utf8" },
+    ).stdout;
+  assert.equal(print({}), `${odd}\n${GEMMA.AGENT_WHISKER_EMBED_PASSAGE_TEMPLATE}`);
+  assert.equal(print({ AGENT_WHISKER_EMBED_PASSAGE_TEMPLATE: "runtime: {text}" }), `${odd}\nruntime: {text}`);
+  void t;
+});
+
+test("the wrapper step warns of an embedding URL that is plain http to another machine, and not of loopback or https", {
+  skip: MADE_UP_MACOS,
+}, async (t) => {
+  const warning =
+    "the embedding address http://192.168.1.20:8080 is plain http to another machine, so queries and document text travel unencrypted; an https or loopback address avoids that";
+  const machine = fakeMachine(t);
+  const lan = {
+    ...EMBED,
+    AGENT_WHISKER_EMBED_LOCAL: "",
+    AGENT_WHISKER_EMBED_URL: "http://192.168.1.20:8080/v1/embeddings",
+  };
+  const pending = await installJson(machine.host({ env: lan }), [], { keyStore: memoryKeyStore() });
+  assert.ok(pending.byId.wrapper?.detail.includes(warning), pending.byId.wrapper?.detail ?? "");
+  const applied = await installJson(machine.host({ env: lan }), ["--apply", "wrapper"], { keyStore: memoryKeyStore() });
+  assert.equal(applied.byId.wrapper?.status, "applied", applied.byId.wrapper?.detail ?? "");
+  // A later install that does not set it sees the URL the launcher carries, and says so too.
+  const later = await installJson(machine.host({ env: {} }), [], { keyStore: memoryKeyStore() });
+  assert.equal(later.byId.wrapper?.status, "ok", later.byId.wrapper?.detail ?? "");
+  assert.ok(later.byId.wrapper?.detail.includes(warning), later.byId.wrapper?.detail ?? "");
+  for (const url of [
+    "http://127.0.0.1:18400/v1/embeddings",
+    "http://localhost:18400/v1",
+    "https://embed.test/v1/embeddings",
+  ]) {
+    const fine = fakeMachine(t);
+    const result = await installJson(
+      fine.host({ env: { ...EMBED, AGENT_WHISKER_EMBED_LOCAL: "", AGENT_WHISKER_EMBED_URL: url } }),
+      [],
+      {
+        keyStore: memoryKeyStore(),
+      },
+    );
+    assert.doesNotMatch(result.byId.wrapper?.detail ?? "", /plain http/, url);
+  }
 });

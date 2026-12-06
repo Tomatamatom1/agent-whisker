@@ -142,6 +142,7 @@ test("index status shows the vectors only once there are some, and its JSON gain
   assert.deepEqual(json.vectors, {
     present: true,
     model: "test/embed",
+    passage: "{title}\n{text}",
     dims: 32,
     current: true,
     documents: 4,

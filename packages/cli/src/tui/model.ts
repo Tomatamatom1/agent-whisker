@@ -248,8 +248,8 @@ export type Model = {
   sessions: SessionsPage;
   agents: AgentsPage;
   doctor: DoctorPage;
-  /** The read-time model paths, from the environment (only whether each is set and the endpoint's host). */
-  models: { decide: string | null; extract: string | null };
+  /** The model paths, from the environment (only whether each is set and the endpoint's host). */
+  models: { decide: string | null; extract: string | null; embed: string | null };
 };
 
 /** Every string in value with sanitize applied, at any depth: what each answer goes through before it is kept. */

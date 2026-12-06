@@ -1,5 +1,5 @@
 // The Agents page (what `install --dry-run` would do for each agent program, previewed only) and the Models & doctor
-// page (the two read-time model paths, Decide and Extract, as the environment configures them, the format tools, and
+// page (the three model paths, Decide, Extract and Embed, as the environment configures them, the format tools, and
 // doctor's checks once D runs it). On first use both start with a checklist derived from the real state.
 import type { CheckJson, Model } from "../model.ts";
 import type { Row, Style } from "../term/screen.ts";
@@ -98,7 +98,11 @@ export function doctorRows(model: Model, width: number, height: number): Row[] {
       width,
       a,
     );
-  head.push(path(t("decide"), model.models.decide), path(t("extract"), model.models.extract));
+  head.push(
+    path(t("decide"), model.models.decide),
+    path(t("extract"), model.models.extract),
+    path(t("embed"), model.models.embed),
+  );
   const convert = page.checks?.find((check) => check.id === "convert");
   head.push(
     fitRow(
