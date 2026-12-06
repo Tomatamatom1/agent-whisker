@@ -127,9 +127,9 @@ import {
 import {
   CARRIED,
   launcherNode,
+  launcherUrlRefusal,
   notWrittenText,
   plainHttpText,
-  rerankUrlRefusal,
   taskstateContent,
   taskstatePathOf,
   taskstateState,
@@ -436,8 +436,8 @@ const STEPS: readonly Step[] = [
     // (reads files and the key store, runs nothing else). A launcher that names the key in a form install did not write
     // is refused, so the key in it is not lost; so is anything else there that is not a launcher install wrote
     // (wrapperState's foreign: a file, a link, a folder), a taskstate there that install did not write, since every
-    // unit's hooks would run it, a rerank URL with a user name or password, which the launcher would show to every local
-    // user (rerankUrlRefusal), and a key with no http or https URL to be kept for. The detail also says when the URL the
+    // unit's hooks would run it, a rerank or embedding URL with a user name or password, which the launcher would show to
+    // every local user (launcherUrlRefusal), and a key with no http or https URL to be kept for. The detail also says when the URL the
     // launcher carries is plain http to another machine (plainHttpText) and when the kept key is not sent to it
     // (keptKeyText).
     // Action: the key into the key store, read back; then each launcher that differs: a temporary file, then rename,
@@ -474,7 +474,7 @@ const STEPS: readonly Step[] = [
           refusal: `refused: take the key out of ${s.wrapper} yourself and give it to install in ${RERANK_ENV.key}`,
         };
       }
-      const urlRefusal = rerankUrlRefusal(host, facts?.values ?? {}, s.wrapper);
+      const urlRefusal = launcherUrlRefusal(host, facts?.values ?? {}, s.wrapper);
       if (urlRefusal !== null) return { ok: false, detail: urlRefusal.detail, plan: [], refusal: urlRefusal.refusal };
       const problem = state.ok ? null : state.problem;
       if (problem === "foreign") {

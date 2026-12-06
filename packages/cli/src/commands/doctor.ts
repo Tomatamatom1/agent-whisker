@@ -11,6 +11,7 @@ import { existsSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, win32 } from "node:path";
 import {
   type AgentsSetting,
+  EMBED_ENV,
   EXTRACT_ENV,
   EXTRACTOR_PROGRAMS,
   HARNESSES,
@@ -746,8 +747,8 @@ function taskstateLine(host: Host, node: string, refused: boolean): { warn: bool
  * The launcher's part of the wrapper row, its rerank key included, in the wrapper step's order: a key named in a line
  * install did not write; then a launcher install did not write (foreignLauncher: a person's file, one with an added
  * line, a link, a folder), said in the step's words (notWrittenText) after what it calls when it names a node; then a
- * key in plain text. A rerank URL it carries with a credential in its query (keptCredentialText) is a warning after
- * all of them. refused says whether the wrapper step refuses this launcher (the first two cases).
+ * key in plain text. A rerank or embedding URL it carries with a credential in its query (keptCredentialText) is a
+ * warning after all of them. refused says whether the wrapper step refuses this launcher (the first two cases).
  */
 function launcherWithKey(
   host: Host,
@@ -766,6 +767,7 @@ function launcherWithKey(
   const credential = [
     keptCredentialText(wrapper, read.values[RERANK_ENV.url]),
     keptCredentialText(wrapper, read.values[RERANK_ENV.choiceUrl], RERANK_ENV.choiceUrl),
+    keptCredentialText(wrapper, read.values[EMBED_ENV.url], EMBED_ENV.url),
   ]
     .filter((part) => part !== "")
     .join("; ");
