@@ -447,6 +447,15 @@ test("the models page names the embedding endpoint beside the rerank and extract
       bareApp("/home/demo", "doctor", { AGENT_WHISKER_EMBED_URL: embed.AGENT_WHISKER_EMBED_URL, LANG: lang }, 100),
     );
     assert.match(half.join("\n"), new RegExp(`${label.replace(/[()（）]/g, "\\$&")}: .*${notSet}`), lang);
+    const refused = lines(
+      bareApp(
+        "/home/demo",
+        "doctor",
+        { ...embed, AGENT_WHISKER_EMBED_URL: "ftp://127.0.0.1:18400/v1/embeddings", LANG: lang },
+        100,
+      ),
+    );
+    assert.match(refused.join("\n"), new RegExp(`${label.replace(/[()（）]/g, "\\$&")}: .*${notSet}`), lang);
   }
 });
 

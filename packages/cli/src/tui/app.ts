@@ -4,6 +4,7 @@
 // runs (confirmArgv), and each run is kept for the audit printed on exit.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { embedSettings } from "@agent-whisker/core";
 import type { CallResult, Runner } from "./data/call.ts";
 import { glyphsFor } from "./glyphs.ts";
 import { langFor, translator } from "./i18n.ts";
@@ -111,7 +112,7 @@ export type AppOptions = {
 
 /**
  * The model paths as the environment sets them: the endpoint's host only, never a key. The embedding endpoint counts
- * only with its model, as the stage does (it has no off switch: unset is off).
+ * only when the stage is on (embedSettings), so a setting it refuses is not shown as configured.
  */
 function modelPaths(env: Readonly<Record<string, string | undefined>>): Model["models"] {
   const hostOf = (url: string | undefined, enabled: string | undefined) => {
@@ -122,10 +123,11 @@ function modelPaths(env: Readonly<Record<string, string | undefined>>): Model["m
       return "?";
     }
   };
+  const embedding = embedSettings(env);
   return {
     decide: hostOf(env.AGENT_WHISKER_RERANK_URL, env.AGENT_WHISKER_RERANK),
     extract: hostOf(env.AGENT_WHISKER_EXTRACT_URL, env.AGENT_WHISKER_EXTRACT),
-    embed: env.AGENT_WHISKER_EMBED_MODEL?.trim() ? hostOf(env.AGENT_WHISKER_EMBED_URL, undefined) : null,
+    embed: embedding.state === "on" ? sanitize(new URL(embedding.url).host) : null,
   };
 }
 
