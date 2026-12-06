@@ -4,12 +4,15 @@
 // When the semantic stage is configured, each round ends with a vector half that embeds what the index holds and
 // vectors.db lacks (core's syncVectors); it never holds the store across the endpoint's work, and its failure, the
 // endpoint being down above all, never ends the service or delays the next round's indexing by more than its request.
+// The half never replaces vectors another model or passage template made (only a person's command does), and after it
+// fails no half starts for ten minutes.
 
 import { existsSync, rmSync } from "node:fs";
 import {
   type AgentsSetting,
   type CompactFile,
   type CompactResult,
+  type EmbedOn,
   embedSettings,
   type Host,
   isoTime,
@@ -22,6 +25,7 @@ import {
   type SyncIndexResult,
   sessionRoots,
   syncVectors,
+  vectorFit,
 } from "@agent-whisker/core";
 import {
   ensureRunDirectory,
@@ -61,13 +65,19 @@ const COMPACT_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
  */
 const VECTOR_BUDGET_MS = 30_000;
 
+/**
+ * Least time from a vector half that ended failed to the next: 600000 milliseconds. An endpoint that hangs then costs
+ * one batch deadline every ten minutes, not one each round; the document and session halves keep their own pace.
+ */
+const VECTOR_RETRY_MS = 600_000;
+
 /** Maximum Node timer delay: 2^31-1 milliseconds. Reject larger values, which setTimeout treats as 1 ms. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
 /**
  * Run the background service until signal aborts. host supplies external access; options give the agent list the
  * rounds go by (agents, required: the service never reads AGENT_WHISKER_AGENTS itself) and select tickMs (default
- * 2000), idleMs (default 60000), signal and optional per-round store observers.
+ * 2000), idleMs (default 60000), vectorRetryMs (default 600000), signal and optional per-round store observers.
  * Observers are not persisted; omission disables observation. Return a Promise of already-running
  * if service.lock is held (no work/state/log writes), or stopped after the current round finishes,
  * locks release and timers clear. Rejections release locks: NotAStore before creating run/ or taking
@@ -88,6 +98,7 @@ const MAX_TIMER_MS = 2 ** 31 - 1;
 export async function runService(host: Host, options: RunServiceOptions): Promise<RunServiceOutcome> {
   const tickMs = checkInterval("tickMs", options.tickMs ?? DEFAULT_TICK_MS);
   const idleMs = checkInterval("idleMs", options.idleMs ?? DEFAULT_IDLE_MS);
+  const vectorRetryMs = checkInterval("vectorRetryMs", options.vectorRetryMs ?? VECTOR_RETRY_MS);
   const signal = options.signal;
   const home = resolveHome(host.env, host.homeDir);
   requireStore(home);
@@ -102,7 +113,15 @@ export async function runService(host: Host, options: RunServiceOptions): Promis
     // A wrong agent list is said once, at start; the rounds then index documents and collect no session.
     if (!agents.ok)
       log(host, `service: ${agents.why}; sessions are not collected until it is fixed and the service restarted`);
-    const timing = { tickMs, idleMs, signal, observers: options.observers, agents, version: options.version };
+    const timing = {
+      tickMs,
+      idleMs,
+      vectorRetryMs,
+      signal,
+      observers: options.observers,
+      agents,
+      version: options.version,
+    };
     return await serve(host, home, paths, timing);
   } catch (error) {
     if (!(error instanceof StoreError)) {
@@ -146,6 +165,8 @@ type Timing = {
   version: string | undefined;
   tickMs: number;
   idleMs: number;
+  /** Least time from a failed vector half to the next (RunServiceOptions.vectorRetryMs). */
+  vectorRetryMs: number;
   signal: AbortSignal | undefined;
 };
 
@@ -157,8 +178,8 @@ type Timing = {
  * nudges arriving during work trigger another round. The startup round consumes pre-start nudges.
  * Also run after idleMs since the previous round start, or if the clock moves before that start, and on the next tick
  * after a round whose vector half stopped with work left (vectorHalf). A round is runRound and then, when its document
- * half succeeded, that vector half. An abort ends a vector half under way at once (what it embedded stays), so the
- * loop ends as soon as it does.
+ * half succeeded and no vector half failed within vectorRetryMs (or the clock went back past it), that vector half. An
+ * abort ends a vector half under way at once (what it embedded stays), so the loop ends as soon as it does.
  * On win32 a file `run/stop` at a tick ends the loop like an abort, after removing the file.
  */
 async function serve(host: Host, home: string, paths: ServicePaths, timing: Timing): Promise<"stopped"> {
@@ -180,10 +201,15 @@ async function serve(host: Host, home: string, paths: ServicePaths, timing: Timi
     vectors: { line: null, rounds: 0, sinceMs: 0, runSinceMs: 0 },
   };
   let vectorWorkLeft = false;
+  /** Whether the last vector half failed less than vectorRetryMs ago (and not in the future: the clock went back). */
+  const vectorsResting = (nowMs: number): boolean => {
+    const last = state.lastVectors;
+    return last?.state === "failed" && nowMs >= last.atMs && nowMs - last.atMs < timing.vectorRetryMs;
+  };
   const round = async (): Promise<void> => {
     state = runRound(host, home, paths, state, timing, attempts, halves);
     ({ state, vectorWorkLeft } =
-      state.lastError === null
+      state.lastError === null && !vectorsResting(host.now())
         ? await vectorHalf(host, home, paths, state, timing, halves.vectors)
         : { state, vectorWorkLeft: false });
   };
@@ -297,13 +323,18 @@ function runRound(
  * half ends. The store opens for each step (plan, apply) and closes before the endpoint is asked again, so no shared
  * lock is held while it works; timing.signal ends the half under way, keeping what was embedded (paused). Return the
  * new state and whether the next round should start on the next tick: only when the half ended paused with work left.
+ * First the half asks whether the stored vectors fit its settings (vectorFit): vectors of another model or passage
+ * template, in a file that holds any row, were made by a person's command with other settings, and only such a command
+ * replaces them, so the half embeds and deletes nothing and records failed, saying so and naming `agent-whisker index
+ * embed`, with what its settings would embed as pending. Vectors of other revisions of the code it replaces: an upgrade
+ * is no disagreement. The service never retries what failed or was shortened.
  * Nothing here ends the service: an endpoint that is down ends the half failed with core's reason, and a store step that
  * throws (maintenance, a damaged or newer vectors.db), whatever it throws, is recorded as failed with its code and
  * message, no counts (what the half wrote before it is not counted) and the last plan's pending. A failure is logged
- * once while its reason stays the same (failedAgain) and the retry is the round's normal pace, an idle round or a
- * nudge; the first half after failures says it succeeded (succeededAgain). Paused and done write no line. A request
- * that does not answer holds the next round up to its deadline (Host.embedTimeouts.batchMs, 120 s), as the round's own
- * work holds it.
+ * once while its reason stays the same (failedAgain), and serve starts the next half no sooner than vectorRetryMs later;
+ * the first half after failures says it succeeded (succeededAgain). Paused and done write no line. A request that does
+ * not answer holds the next round up to its deadline (Host.embedTimeouts.batchMs, 120 s), as the round's own work holds
+ * it.
  */
 async function vectorHalf(
   host: Host,
@@ -316,7 +347,7 @@ async function vectorHalf(
   const settings = embedSettings(host.env);
   if (settings.state !== "on") return { state: previous, vectorWorkLeft: false };
   const { observers, agents, signal } = timing;
-  const withStore = <T>(step: (store: Pick<Store, "planVectors" | "applyVectors">) => T): T => {
+  const withStore = <T>(step: (store: Store) => T): T => {
     const store = openStore({ observers, home, check: false, yieldCheck: false, agents });
     try {
       return step(store);
@@ -327,13 +358,23 @@ async function vectorHalf(
   let pending = { documents: 0, chunks: 0 };
   let report: Omit<RecordedVectors, "atMs">;
   try {
-    const result = await syncVectors(host, settings, withStore, {
-      budgetMs: VECTOR_BUDGET_MS,
-      ...(signal === undefined ? {} : { signal }),
-      onProgress: (left) => {
-        pending = left;
-      },
-    });
+    const others = withStore((store) => othersVectors(store, settings));
+    const result =
+      others === null
+        ? await syncVectors(host, settings, withStore, {
+            budgetMs: VECTOR_BUDGET_MS,
+            ...(signal === undefined ? {} : { signal }),
+            onProgress: (left) => {
+              pending = left;
+            },
+          })
+        : {
+            state: "failed" as const,
+            model: settings.model,
+            embedded: { documents: 0, chunks: 0 },
+            failed: 0,
+            ...others,
+          };
     report = {
       state: result.state,
       model: result.model,
@@ -361,6 +402,31 @@ async function vectorHalf(
   publish(paths, state);
   if (line !== null) logQuietly(host, line);
   return { state, vectorWorkLeft: report.state === "paused" };
+}
+
+/**
+ * Why the vector half must leave vectors.db as it is, with what its settings would embed: the file holds rows made for
+ * another model or passage template than settings' (vectorFit), which only a person's command replaces. null when the
+ * half may go on: no vectors yet, none in the file, vectors that fit, or vectors of other revisions of the code. Reads
+ * only; throws what vectorStatus and vectorPending throw.
+ */
+function othersVectors(
+  store: Store,
+  settings: EmbedOn,
+): { reason: string; pending: { documents: number; chunks: number } } | null {
+  const held = store.vectorStatus();
+  if (!held.present || held.documents + held.failed === 0) return null;
+  const { model, passageTemplate: passage, maxTier } = settings;
+  const fit = vectorFit(held, { model, passage });
+  if (fit !== "other-model" && fit !== "other-passage") return null;
+  const made =
+    fit === "other-model"
+      ? `the vectors are of the model ${held.model}, not ${model}`
+      : "the vectors were made with another passage template";
+  return {
+    reason: `${made}; the service does not replace them: agent-whisker index embed does, with these settings`,
+    pending: store.vectorPending({ model, passage, maxTier }),
+  };
 }
 
 /**

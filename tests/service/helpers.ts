@@ -59,7 +59,7 @@ export function setup(t: TestContext, options: { initialised?: boolean; name?: s
      */
     start(
       host: FakeHost,
-      timing: Partial<Pick<RunServiceOptions, "tickMs" | "idleMs" | "observers" | "agents">> = {},
+      timing: Partial<Pick<RunServiceOptions, "tickMs" | "idleMs" | "vectorRetryMs" | "observers" | "agents">> = {},
     ): RunningService {
       const controller = new AbortController();
       const done = service.runService(host, {

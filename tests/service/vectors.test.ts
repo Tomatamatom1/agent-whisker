@@ -1,18 +1,21 @@
 // Tests the service's vector half (the semantic stage kept current in the background): a configured service embeds what
 // the index holds and what arrives later, without any other command; a library larger than one half's budget is
 // embedded in pieces, each round following the last on the next tick; an endpoint that is down leaves the service
-// running, logged once; a stop aborts a half under way and keeps what it embedded; a stage that is not configured or is
-// refused leaves no trace; and `service status` shows lastVectors in both forms. The endpoint is a fake HostFetch
+// running, logged once, and no half follows a failed one for ten minutes; vectors another model or passage template made
+// are left alone, those of other revisions replaced; a stop aborts a half under way and keeps what it embedded; a stage
+// that is not configured or is refused leaves no trace; and `service status` shows lastVectors in both forms. The endpoint is a fake HostFetch
 // (tests/helpers/fake-embed.ts); the stores are in the temporary directory, and nothing reaches the network. Every
 // service is stopped and awaited before cleanup.
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
 import { EMBED_ENV } from "../../packages/core/src/index.ts";
+import { EMBED_REV } from "../../packages/core/src/vectors.ts";
 import * as service from "../../packages/service/src/index.ts";
 import { assertExit, cli, jsonOf } from "../cli/cli-helpers.ts";
-import { CONCEPTS, vectorRows, vectorsPath } from "../core/vector-helpers.ts";
+import { CONCEPTS, vectorMeta, vectorRows, vectorsPath } from "../core/vector-helpers.ts";
 import {
   assertNoHandleHeld,
   BIG_NOTE_CHUNKS,
@@ -163,7 +166,7 @@ test("an endpoint that is down leaves the service running with the index complet
   for (const name of ["alpha", "beta", "gamma"]) ingest(env.home, name);
   let reply: EmbedReply = "refuse";
   const host = env.host({ env: TEST_EMBED_ENV, fetch: embedFetch({ concepts: CONCEPTS, reply: () => reply }) });
-  const running = env.start(host);
+  const running = env.start(host, { vectorRetryMs: 1 });
   await until(() => raw(env.home).lastVectors?.state === "failed", "the failed half");
   const failed = raw(env.home).lastVectors as Vectors;
   assert.equal(failed.reason, "the embedding endpoint is unreachable (ECONNREFUSED)");
@@ -190,6 +193,114 @@ test("an endpoint that is down leaves the service running with the index complet
   assert.equal(after.length, 2);
   assert.match(after[1] ?? "", /service vector sync succeeded after 4 failed rounds since \d{4}-\d\d-\d\dT/);
   assert.equal(await running.stop(), "stopped");
+});
+
+test("after a failed half no vector half starts for ten minutes, while the rounds go on", {
+  timeout: 40_000,
+}, async (t: TestContext) => {
+  const env = setup(t);
+  for (const name of ["alpha", "beta"]) ingest(env.home, name);
+  let clock = Date.UTC(2026, 11, 7, 9, 0, 0);
+  let reply: EmbedReply = "hang";
+  const host = {
+    ...env.host({
+      env: TEST_EMBED_ENV,
+      now: () => clock,
+      fetch: embedFetch({ concepts: CONCEPTS, reply: () => reply }),
+    }),
+    embedTimeouts: { batchMs: 20 },
+  };
+  const running = env.start(host, { idleMs: NEVER_IDLE });
+  await until(() => raw(env.home).lastVectors?.state === "failed", "the failed half");
+  const failed = raw(env.home).lastVectors as Vectors;
+  assert.match(failed.reason ?? "", /did not answer within 20 ms/);
+  const asked = host.fetches.length;
+
+  clock += 9 * 60_000;
+  ingest(env.home, "gamma");
+  const before = raw(env.home).lastRunMs;
+  service.nudgeService(host);
+  await until(() => raw(env.home).lastRunMs !== before, "a round nine minutes later");
+  await until(() => indexed(env.home) === 3, "the round indexed the new document");
+  await pause(200);
+  assert.equal(raw(env.home).lastVectors?.atMs, failed.atMs, "no vector half followed");
+  assert.equal(host.fetches.length, asked, "and nothing was sent");
+
+  clock += 60_000;
+  reply = "vectors";
+  const back = await nextHalf(host, env.home);
+  assert.deepEqual([back.state, back.embedded.documents], ["done", 3]);
+  assert.equal(await running.stop(), "stopped");
+});
+
+test("the service leaves vectors of another model or passage template alone and says which command replaces them, and replaces those of other revisions", {
+  timeout: 60_000,
+}, async (t: TestContext) => {
+  for (const [name, made, check] of [
+    [
+      "model",
+      { [EMBED_ENV.model]: "test/other" },
+      /^the vectors are of the model test\/other, not test\/embed; .*agent-whisker index embed/,
+    ],
+    [
+      "passage",
+      { [EMBED_ENV.passageTemplate]: "passage: {text}" },
+      /^the vectors were made with another passage template; .*agent-whisker index embed/,
+    ],
+  ] as const) {
+    const env = setup(t, { name });
+    for (const doc of ["alpha", "beta", "gamma"]) ingest(env.home, doc);
+    const other = env.host({ env: { ...TEST_EMBED_ENV, ...made }, fetch: embedFetch({ concepts: CONCEPTS }) });
+    assertExit(await cli(other, ["index", "embed"]), 0, `${name}: index embed with other settings`);
+    const rows = vectorRows(env.home);
+    const meta = vectorMeta(env.home);
+    const host = env.host({ env: TEST_EMBED_ENV, fetch: embedFetch({ concepts: CONCEPTS }) });
+    const running = env.start(host);
+    await until(() => raw(env.home).lastVectors !== undefined, `${name}: the first vector half`);
+    const last = raw(env.home).lastVectors as Vectors;
+    assert.equal(last.state, "failed", name);
+    assert.match(last.reason ?? "", check, name);
+    assert.deepEqual(
+      [last.embedded, last.failed, last.pending],
+      [{ documents: 0, chunks: 0 }, 0, { documents: 3, chunks: 3 }],
+      name,
+    );
+    assert.deepEqual(vectorRows(env.home), rows, `${name}: no row was deleted or written`);
+    assert.deepEqual(vectorMeta(env.home), meta, `${name}: meta is as the command left it`);
+    assert.equal(host.fetches.length, 0, `${name}: nothing was sent`);
+    assert.equal(vectorLines(host).length, 1, `${name}: logged once`);
+    assert.equal(await running.stop(), "stopped");
+  }
+
+  const env = setup(t, { name: "revisions" });
+  for (const doc of ["alpha", "beta"]) ingest(env.home, doc);
+  const host = env.host({ env: TEST_EMBED_ENV, fetch: embedFetch({ concepts: CONCEPTS }) });
+  assertExit(await cli(host, ["index", "embed"]), 0, "index embed");
+  const db = new DatabaseSync(vectorsPath(env.home));
+  db.exec("UPDATE meta SET value = 'e0' WHERE key = 'embed_rev'");
+  db.close();
+  const running = env.start(host);
+  await until(() => raw(env.home).lastVectors !== undefined, "the first vector half");
+  const last = raw(env.home).lastVectors as Vectors;
+  assert.deepEqual([last.state, last.embedded.documents], ["done", 2], "an upgrade is no disagreement");
+  assert.equal(vectorMeta(env.home).embed_rev, EMBED_REV);
+  assert.equal(await running.stop(), "stopped");
+
+  const empty = setup(t, { name: "empty" });
+  ingest(empty.home, "alpha");
+  const quiet = empty.host({ env: { ...TEST_EMBED_ENV, [EMBED_ENV.model]: "test/other" }, fetch: embedFetch() });
+  assertExit(await cli(quiet, ["index", "embed"]), 0, "index embed with another model");
+  const rowless = new DatabaseSync(vectorsPath(empty.home));
+  rowless.exec("DELETE FROM doc_vectors");
+  rowless.close();
+  const service2 = empty.start(empty.host({ env: TEST_EMBED_ENV, fetch: embedFetch({ concepts: CONCEPTS }) }));
+  await until(() => raw(empty.home).lastVectors !== undefined, "the first vector half on a file with no rows");
+  assert.deepEqual(
+    [raw(empty.home).lastVectors?.state, vectorMeta(empty.home).model],
+    ["done", "test/embed"],
+    "a file that holds no row is no one's work",
+  );
+  assert.equal(await service2.stop(), "stopped");
 });
 
 test("a stop aborts a half under way promptly, and what it embedded stays", {
@@ -247,7 +358,7 @@ test("a store step that throws is recorded as the half's failure and the service
   mkdirSync(join(env.home, "derived"), { recursive: true });
   writeFileSync(vectorsPath(env.home), "not a SQLite database");
   const host = env.host({ env: TEST_EMBED_ENV, fetch: embedFetch({ concepts: CONCEPTS }) });
-  const running = env.start(host);
+  const running = env.start(host, { vectorRetryMs: 1 });
   await until(() => raw(env.home).lastVectors?.state === "failed", "the failed half");
   const failed = raw(env.home).lastVectors as Vectors;
   assert.match(failed.reason ?? "", /^[A-Za-z]+: \S/, "the reason names the store's error code");

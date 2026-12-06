@@ -29,8 +29,9 @@ export type ServiceSessionsReport =
  * What the vector half of a round did (the semantic stage, core's syncVectors), atMs being host.now() when it ended:
  * core's VectorSyncResult without its duration. The vector half writes it as lastVectors and stateFields reads it
  * back, field by field, as this type. state is done (nothing pending), paused (the 30 s budget or a stop
- * ended it with work left, so the next round starts on the next tick) or failed (the endpoint failed three requests in
- * a row, or a store step threw: reason says which). model is the model the half embedded for; embedded and failed are
+ * ended it with work left, so the next round starts on the next tick) or failed (the endpoint failed three times in a
+ * row, a store step threw, or vectors.db holds vectors of another model or passage template, which the service leaves
+ * to a person's command: reason says which; no half follows for ten minutes). model is the model the half embedded for; embedded and failed are
  * what this half alone embedded and recorded as failed (documents the endpoint would not take, which are not tried
  * again until their text or the model changes); pending is what was left when it ended. After a store step's error,
  * embedded and failed are zero (what the half wrote before it is not counted) and pending is the last plan's.
@@ -76,14 +77,16 @@ export type ServiceState = {
 
 /**
  * runService options: agents, the one required, is the agent list in force; tickMs checks for work (default 2000);
- * idleMs triggers a round since the previous start even without nudges (default 60000). Both are integer
- * milliseconds in 1..2^31-1, otherwise runService rejects with RangeError. signal finishes the current round,
+ * idleMs triggers a round since the previous start even without nudges (default 60000); vectorRetryMs is the least time
+ * from a vector half that failed to the next one (default 600000). All three are integer milliseconds in 1..2^31-1,
+ * otherwise runService rejects with RangeError. signal finishes the current round,
  * releases the lock and resolves stopped; without it the service runs until killed. observers are passed
  * explicitly to each round's store handle, omitted to disable observation, and never persisted or protocol-changing.
  */
 export type RunServiceOptions = {
   tickMs?: number;
   idleMs?: number;
+  vectorRetryMs?: number;
   signal?: AbortSignal;
   observers?: OpenStoreOptions["observers"];
   /**
