@@ -9,10 +9,11 @@
 // reaches the network or a real terminal, and every store is in the temporary directory.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { cpSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import type { HostFetch, HostTty } from "../../packages/core/src/host.ts";
+import { fixtures } from "../core/store-helpers.ts";
 import { CONCEPTS, NOTES, vectorMeta, vectorRows, withVectorsDb } from "../core/vector-helpers.ts";
 import { type EmbedReply, embedFetch, embedRequests, TEST_EMBED_ENV } from "../helpers/fake-embed.ts";
 import { assertExit, cli, dirAt, fileAt, hostTracker, jsonOf, memoryKeyStore, tempRoot } from "./cli-helpers.ts";
@@ -75,7 +76,10 @@ function fakeTty(isTTY: boolean) {
  * env (default: on, against the fake endpoint), and a CLI on it. endpoint swaps what answers the requests; other makes
  * a host of other settings on the same home, as when the settings change between two commands.
  */
-async function setup(t: TestContext, options: { env?: Record<string, string>; notes?: Record<string, string> } = {}) {
+async function setup(
+  t: TestContext,
+  options: { env?: Record<string, string>; notes?: Record<string, string>; sessions?: boolean } = {},
+) {
   const root = tempRoot(t);
   const hosts = hostTracker(root);
   const homeDir = dirAt(root, "home");
@@ -93,6 +97,10 @@ async function setup(t: TestContext, options: { env?: Record<string, string>; no
   }
   assertExit(await run(["ingest", "notes"]), 0, "ingest");
   assertExit(await run(["index"]), 0, "index");
+  if (options.sessions === true) {
+    cpSync(join(fixtures, "sessions", "claude"), join(homeDir, ".claude"), { recursive: true });
+    assertExit(await run(["sessions", "sync"]), 0, "sessions sync");
+  }
   const other = (env: Record<string, string>) => {
     const made = hosts.host({ homeDir, env: { ...BASE_ENV, ...env }, fetch: embedFetch() });
     return { host: made, run: (argv: readonly string[]) => cli(made, argv, { keyStore }) };
@@ -323,5 +331,18 @@ test("progress goes to stderr only on a terminal, and is cleared at the end", as
     "\rembedding: 4 documents left (4 chunks)\u001b[K\rembedding: 0 documents left (0 chunks)\u001b[K\r\u001b[K",
   );
   assert.equal(shown.stdout.split("\n").at(-2), "nothing is pending");
+  hosts.assertAll();
+});
+
+test("with retained sessions the session index is rebuilt before the vectors are made", async (t) => {
+  const { run, host, hosts } = await setup(t, { sessions: true });
+  const repaired = await run(["index", "repair"]);
+  assertExit(repaired, 0, "index repair");
+  const lines = repaired.stdout.split("\n");
+  assert.equal(lines[0], "derived/ was removed and rebuilt from truth/");
+  assert.match(lines[1] ?? "", /^index synced: 4 added/);
+  assert.match(lines[2] ?? "", /^session index rebuilt; synced \d+ files?: \d+ parsed/);
+  assert.equal(lines[3], "embedded 4 documents (4 chunks) with test/embed in 0.0 s");
+  assert.equal(host.fetches.length > 0, true);
   hosts.assertAll();
 });
