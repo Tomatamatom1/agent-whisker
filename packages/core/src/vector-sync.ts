@@ -14,7 +14,11 @@ const REQUEST_TEXTS = 16;
 /** Requests in flight at once: measured on llama-server with Metal, 75 chunks/s with one and 116 with four. */
 const REQUESTS_AT_ONCE = 4;
 
-/** Requests the endpoint may fail in a row before the sync stops: it is down or too slow for this to go on. */
+/**
+ * Requests the endpoint may fail in a row, across batches, before the sync stops: it is down or too slow for this to
+ * go on. The same number of batches in a row that finish no document (a document too long for the endpoint to take
+ * whole in one try, say, while it fails every other request) stops it too, so it never goes round for ever.
+ */
 const FAILURES_IN_A_ROW = 3;
 
 /** How many times a text the endpoint refuses alone is sent again at half its length before its document is given up. */
@@ -66,6 +70,8 @@ export async function syncVectors(
   const started = host.now();
   const embedded = { documents: 0, chunks: 0 };
   let failed = 0;
+  const streak = { failures: 0, reason: "" };
+  let stalled = 0;
   const finish = (
     state: "done" | "paused" | "failed",
     pending: { documents: number; chunks: number },
@@ -85,14 +91,15 @@ export async function syncVectors(
     if (plan.work.length === 0) return finish("done", plan.pending);
     const over = options.budgetMs !== undefined && host.now() - started >= options.budgetMs;
     if (over || options.signal?.aborted) return finish("paused", plan.pending);
-    const batch = await embedBatch(host, { url: settings.url, model }, plan.work, options.signal);
+    const batch = await embedBatch(host, { url: settings.url, model }, plan.work, options.signal, streak);
     const applied = withStore((store) => store.applyVectors({ model, documents: batch.documents }));
     embedded.documents += applied.written;
     embedded.chunks += applied.chunks;
     failed += applied.failed;
-    if (batch.halted) {
+    stalled = applied.written + applied.failed > 0 || options.signal?.aborted ? 0 : stalled + 1;
+    if (batch.halted || stalled >= FAILURES_IN_A_ROW) {
       const pending = withStore((store) => store.planVectors({ model, maxTier, maxChunks: 1 })).pending;
-      return finish("failed", pending, batch.reason);
+      return finish("failed", pending, streak.reason || "no document could be completed");
     }
   }
 }
@@ -104,8 +111,10 @@ type Batch = {
     | { failed: string }
   ))[];
   halted: boolean;
-  reason: string;
 };
+
+/** The endpoint's failures in a row, kept across batches, and the last one's reason. */
+type Streak = { failures: number; reason: string };
 
 /** One text of a batch: its document's position in the batch, its position in the document, and the text. */
 type Job = { slot: number; at: number; text: string };
@@ -120,6 +129,7 @@ async function embedBatch(
   target: { url: string; model: string },
   work: readonly VectorWork[],
   signal: AbortSignal | undefined,
+  streak: Streak,
 ): Promise<Batch> {
   const deadlineMs = host.embedTimeouts?.batchMs ?? EMBED_BATCH_TIMEOUT_MS;
   const slots = work.map((doc) => ({
@@ -133,12 +143,13 @@ async function embedBatch(
 
   const halt = new AbortController();
   const stop = signal === undefined ? halt.signal : AbortSignal.any([signal, halt.signal]);
-  let inARow = 0;
-  let reason = "";
+  const answered = (): void => {
+    streak.failures = 0;
+  };
   const fail = (why: string): void => {
     if (stop.aborted) return;
-    reason = why;
-    if (++inARow >= FAILURES_IN_A_ROW) halt.abort();
+    streak.reason = why;
+    if (++streak.failures >= FAILURES_IN_A_ROW) halt.abort();
   };
   const place = (job: Job, vector: Float32Array | undefined): void => {
     const slot = slots[job.slot];
@@ -153,11 +164,11 @@ async function embedBatch(
       const answer = await embedTexts(host, target, [text], deadlineMs, stop);
       if (answer.ok) {
         place(job, answer.vectors[0]);
-        inARow = 0;
+        answered();
         return;
       }
       if (!answer.refused) return fail(answer.reason);
-      inARow = 0;
+      answered();
       const half = [...text].slice(0, Math.floor([...text].length / 2)).join("");
       const slot = slots[job.slot];
       if (halvings === HALVINGS || half === "") {
@@ -182,11 +193,11 @@ async function embedBatch(
       live.forEach((job, i) => {
         place(job, answer.vectors[i]);
       });
-      inARow = 0;
+      answered();
       return;
     }
     if (!answer.refused) return fail(answer.reason);
-    inARow = 0;
+    answered();
     for (const job of live) {
       if (stop.aborted) return;
       if (alive(job)) await single(job);
@@ -211,5 +222,5 @@ async function embedBatch(
       documents.push({ scope, docId, key, vectors });
     }
   }
-  return { documents, halted: halt.signal.aborted, reason };
+  return { documents, halted: halt.signal.aborted };
 }
