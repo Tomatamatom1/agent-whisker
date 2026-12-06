@@ -35,6 +35,7 @@ import {
   SESSIONS_SCHEMA,
   STATE_SCHEMA,
   upgradeKeptSessions,
+  VECTORS_SCHEMA,
 } from "./schema.ts";
 
 /**
@@ -92,6 +93,8 @@ export type StorePaths = {
   readonly index: string;
   /** derived/sessions.db: session index. Also under derived/, and moved with it. */
   readonly sessions: string;
+  /** derived/vectors.db: document vectors of the semantic stage, present only once a store has embedded. Under derived/ too. */
+  readonly vectors: string;
 };
 
 /** Derive paths from home without filesystem access. Resolve home to an absolute path so later cwd changes have no effect. */
@@ -113,6 +116,7 @@ export function storePaths(home: string): StorePaths {
     state: join(derived, "state.db"),
     index: join(derived, "index.db"),
     sessions: join(derived, "sessions.db"),
+    vectors: join(derived, "vectors.db"),
   };
 }
 
@@ -422,9 +426,9 @@ function extendedErrcode(error: unknown): number | undefined {
  */
 const REPAIR_TEXT = "rebuild derived/ from truth/ with: agent-whisker index repair";
 
-/** Whether schema is a derived file's (state.db, index.db or derived/sessions.db), matched by object identity. */
+/** Whether schema is a derived file's (state.db, index.db, derived/sessions.db or vectors.db), matched by object identity. */
 function isDerivedSchema(schema: Schema): boolean {
-  return schema === STATE_SCHEMA || schema === INDEX_SCHEMA || schema === SESSIONS_SCHEMA;
+  return schema === STATE_SCHEMA || schema === INDEX_SCHEMA || schema === SESSIONS_SCHEMA || schema === VECTORS_SCHEMA;
 }
 
 /**
@@ -743,6 +747,23 @@ export function peekSessionsDb(path: string, options: OpenDbOptions): DatabaseSy
 }
 
 /**
+ * Open derived/vectors.db, create if missing or empty, rebuild if of an older version, verify identity, and check
+ * integrity according to options.check: openIndexDb's rules with VECTORS_SCHEMA, details.file "vectors.db". A rebuilt
+ * file holds no vectors, which the next embedding run makes again.
+ */
+export function openVectorsDb(path: string, options: OpenDbOptions): DatabaseSync {
+  return openDerivedDb(path, VECTORS_SCHEMA, options, {});
+}
+
+/**
+ * Peek at derived/vectors.db read-only without creating it, as peekIndexDb does: null for a missing, empty or older
+ * file. Search and the vector status use it, so a store that never embedded never gets the file.
+ */
+export function peekVectorsDb(path: string, options: OpenDbOptions): DatabaseSync | null {
+  return peekDerivedDb(path, VECTORS_SCHEMA, options);
+}
+
+/**
  * Open truth/sessions.db read-write, creating it if missing; requires the maintenance barrier's shared lock. Keep FULL
  * sync. A file of version 1 is upgraded in place first, in one write transaction that reads the version again under
  * its lock (upgradeKeptSessions; a concurrent opener that upgraded it first leaves nothing to do); it is never
@@ -793,14 +814,14 @@ function olderKept(identity: Identity, schema: Schema): boolean {
 }
 
 /**
- * Whether a derived file is of an older version and is rebuilt in place: state.db or index.db (matched by object
- * identity), its application id, and a user_version from 1 up to below the current one. Version 0 with this
+ * Whether a derived file is of an older version and is rebuilt in place: state.db, index.db or vectors.db (matched by
+ * object identity), its application id, and a user_version from 1 up to below the current one. Version 0 with this
  * application id was never written by agent-whisker and stays Corrupt. derived/sessions.db keeps its own rule
  * (oldSessionsIndex); truth/sessions.db is authoritative, never rebuilt, and upgraded in place (olderKept).
  */
 function olderDerived(identity: Identity, schema: Schema): boolean {
   return (
-    (schema === STATE_SCHEMA || schema === INDEX_SCHEMA) &&
+    (schema === STATE_SCHEMA || schema === INDEX_SCHEMA || schema === VECTORS_SCHEMA) &&
     identity.applicationId === schema.applicationId &&
     identity.userVersion >= 1 &&
     identity.userVersion < schema.userVersion
@@ -1288,7 +1309,7 @@ export function withImmediateTransaction<T>(db: DatabaseSync, fn: () => T, mapEr
 }
 
 /**
- * Return the derived-database error corresponding to error; file identifies index.db or sessions.db in messages and details.
+ * Return the derived-database error corresponding to error; file identifies index.db, sessions.db or vectors.db in messages and details.
  * Preserve StoreError (a blob's StorageFailed among them) and non-SQLite errors (a session source's filesystem error
  * among them); map BUSY to
  * Busy, CORRUPT/NOTADB to Corrupt, and a failure to read or write the file (STORAGE_CODES) to StorageFailed
@@ -1297,7 +1318,7 @@ export function withImmediateTransaction<T>(db: DatabaseSync, fn: () => T, mapEr
  * Adds no repair command: sessions.ts maps errors of truth/sessions.db here too. indexError and compaction, which
  * touch derived files only, add it to Corrupt with withRepairHint; sessions.ts uses damagedDerived first.
  */
-export function derivedDbError(error: unknown, file: "index.db" | "sessions.db"): unknown {
+export function derivedDbError(error: unknown, file: "index.db" | "sessions.db" | "vectors.db"): unknown {
   if (error instanceof StoreError) return error;
   const unavailable = missingFtsSupport(error);
   if (unavailable) return unavailable;

@@ -24,8 +24,9 @@ import type { BlobObserver, SessionObserver, StateOpenObserver } from "./observe
  * - run(command, args, options): runs a command without a shell and waits synchronously, in env without this
  *   project's secrets (WITHHELD_ENV); see runCommand in systemHost.
  * - fetch(url, init): sends an HTTP request, see HostFetch. The process's only way out to the network; only
- *   reranking (and doctor's rerank check) and extraction (library_extract and `agent-whisker extract`, to the
- *   AGENT_WHISKER_EXTRACT_URL endpoint, and doctor's extract check) use it.
+ *   reranking (and doctor's rerank check), extraction (library_extract and `agent-whisker extract`, to the
+ *   AGENT_WHISKER_EXTRACT_URL endpoint, and doctor's extract check) and embedding (the semantic stage of library
+ *   search and `agent-whisker index embed`, to the AGENT_WHISKER_EMBED_URL endpoint) use it.
  * - out(text), err(text): write to stdout and stderr verbatim, with no added newline.
  * - tty: the interactive terminal, optional and lazy (HostTty). Only `agent-whisker tui` uses it.
  */
@@ -49,6 +50,10 @@ export type Host = {
    * request, and the doctor probe before its request; it may throw (the key cannot be read), which makes the search fall
    * back. The CLI reads its key store here, at most once per process. Omitted: the env's key is the only one. */
   rerankKey?: (url: string) => string | null;
+  /** Embedding deadline overrides in milliseconds: queryMs for the request that embeds a search's queries, batchMs for
+   * each request that embeds document text; defaults 4000 (EMBED_QUERY_TIMEOUT_MS) and 120000 (EMBED_BATCH_TIMEOUT_MS).
+   * Tests pair them with a fake endpoint that never answers so they need not wait; the override applies to this Host only. */
+  embedTimeouts?: { queryMs?: number; batchMs?: number };
   /** Receives each Herdr mod file operation after it completes, with its absolute path (rename also carries from). Omitted: not observed; errors propagate as is.
    * Tests use it to inspect target snapshots and prove that all three files exist when the target appears and that main.js is renamed last. */
   onFileOperation?: (operation: { op: "mkdir" | "write" | "rename" | "remove"; path: string; from?: string }) => void;

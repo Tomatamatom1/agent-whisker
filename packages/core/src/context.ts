@@ -58,6 +58,14 @@ export type CallContext = {
   readonly sessions: () => DatabaseSync;
   /** Return the handle's open sessions.db connection, or null without opening or creating it. */
   readonly openedSessions: () => DatabaseSync | null;
+  /**
+   * Lazily open or initialize vectors.db and reuse its connection until close or yield, as index does. Only the
+   * writers of vectors (plan and apply) call it: a read goes through openedVectors or a peek, so that no search
+   * creates the file. Throw Corrupt, StorageFailed or Busy.
+   */
+  readonly vectors: () => DatabaseSync;
+  /** Return the handle's open vectors.db connection, or null without opening or creating it. */
+  readonly openedVectors: () => DatabaseSync | null;
   /** Whether to quick-check databases when opening them lazily or via read-only status paths. */
   readonly check: boolean;
   /** The agent programs session calls work with (OpenStoreOptions.agents). */

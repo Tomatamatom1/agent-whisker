@@ -1,5 +1,5 @@
 // Defines DDL, file identities, and journal modes for the journal, state, maintenance
-// barrier, document index, and authoritative and derived session databases.
+// barrier, document index, document vectors, and authoritative and derived session databases.
 // Creates schema, or upgrades truth/sessions.db in place, in the caller's write transaction;
 // does not open connections or classify identity errors. Regular tables are STRICT; FTS5
 // virtual tables cannot be.
@@ -9,7 +9,7 @@ import { StoreError } from "./errors.ts";
 /** Schema and identity of one database. */
 export type Schema = {
   /** Filename exposed as details.file in errors such as Corrupt. */
-  readonly file: "journal.db" | "state.db" | "store.lock" | "index.db" | "sessions.db";
+  readonly file: "journal.db" | "state.db" | "store.lock" | "index.db" | "sessions.db" | "vectors.db";
   /** PRAGMA application_id for this database. */
   readonly applicationId: number;
   /** PRAGMA user_version for this schema. */
@@ -271,6 +271,45 @@ export const INDEX_SCHEMA: Schema = {
   journalMode: "wal",
   ddl: INDEX_DDL,
   tables: ["index_meta", "sync", "docs", "chunks", "chunk_fts"],
+};
+
+// ---------------------------------------------------------------------------
+// Document vectors
+// ---------------------------------------------------------------------------
+
+const VECTORS_DDL = `
+CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID, STRICT;
+-- Rows: model, dims, embed_rev, chunker_rev. None until the first plan (vectors.ts); dims, the vectors' length rounded
+-- up to a multiple of 16, is written with the first vectors.
+
+CREATE TABLE doc_vectors(
+  scope        TEXT NOT NULL,
+  doc_id       TEXT NOT NULL,
+  text_hash    TEXT NOT NULL,   -- with outline_hash, title, source and chunks: everything the embedded text was built from
+  outline_hash TEXT NOT NULL,
+  title        TEXT NOT NULL,
+  source       TEXT NOT NULL,
+  status       TEXT NOT NULL CHECK(status IN ('embedded','failed')),
+  note         TEXT,            -- why, when status is 'failed'
+  chunks       INTEGER NOT NULL,
+  vectors      BLOB,            -- chunks * dims signed bytes in ordinal order, then chunks float32 inverse norms; NULL when failed
+  UNIQUE(scope, doc_id)
+) STRICT;
+`;
+
+/**
+ * derived/vectors.db is rebuildable and optional: it holds the document vectors of the semantic stage (vectors.ts),
+ * one row per document, and exists only once a store has embedded. It is opened and gated as index.db is (older
+ * version rebuilt, newer refused), and a lexical rebuild leaves it alone: its rows name the documents they were made
+ * from, so only a change of the text, the model or the code drops them.
+ */
+export const VECTORS_SCHEMA: Schema = {
+  file: "vectors.db",
+  applicationId: 1095586650,
+  userVersion: 1,
+  journalMode: "wal",
+  ddl: VECTORS_DDL,
+  tables: ["meta", "doc_vectors"],
 };
 
 // ---------------------------------------------------------------------------

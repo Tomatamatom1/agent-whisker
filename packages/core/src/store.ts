@@ -36,6 +36,7 @@ import {
   openJournalDb,
   openSessionsDb,
   openStateDb,
+  openVectorsDb,
   peekIndexDb,
   peekKeptSessionsDb,
   peekSessionsDb,
@@ -678,6 +679,8 @@ class StoreHandle implements Store {
   #index: DatabaseSync | null = null;
   /** sessions.db connection, null until the first CallContext.sessions() call. */
   #sessions: DatabaseSync | null = null;
+  /** vectors.db connection, null until the first CallContext.vectors() call. */
+  #vectors: DatabaseSync | null = null;
   /** Whether to quick-check lazily opened databases. */
   readonly #check: boolean;
   #timer: ReturnType<typeof setInterval> | null = null;
@@ -714,6 +717,8 @@ class StoreHandle implements Store {
       openedIndex: () => (this.#index?.isOpen ? this.#index : null),
       sessions: () => this.#sessionsConnection(),
       openedSessions: () => (this.#sessions?.isOpen ? this.#sessions : null),
+      vectors: () => this.#vectorsConnection(),
+      openedVectors: () => (this.#vectors?.isOpen ? this.#vectors : null),
       check,
       agents,
     };
@@ -947,6 +952,16 @@ class StoreHandle implements Store {
     return this.#sessions;
   }
 
+  /** Open vectors.db like the session index: stored on the handle before its directory is synced. */
+  #vectorsConnection(): DatabaseSync {
+    if (this.#vectors?.isOpen) return this.#vectors;
+    if (this.#status !== "open") throw new InternalError("the vectors connection was asked for on a closed handle");
+    const existed = lstatOrNull(this.paths.vectors) !== null;
+    this.#vectors = openVectorsDb(this.paths.vectors, { check: this.#check });
+    if (!existed) fsyncDir(this.paths.derived);
+    return this.#vectors;
+  }
+
   /** Close according to Store.close. */
   close(): void {
     if (this.#status !== "open") return;
@@ -991,10 +1006,12 @@ class StoreHandle implements Store {
     const lock = this.#lock;
     const index = this.#index;
     const sessions = this.#sessions;
+    const vectors = this.#vectors;
     this.#context = null;
     this.#lock = null;
     this.#index = null;
     this.#sessions = null;
+    this.#vectors = null;
     try {
       if (context?.journal.isOpen) context.journal.close();
     } finally {
@@ -1007,7 +1024,11 @@ class StoreHandle implements Store {
           try {
             if (sessions?.isOpen) sessions.close();
           } finally {
-            lock?.release();
+            try {
+              if (vectors?.isOpen) vectors.close();
+            } finally {
+              lock?.release();
+            }
           }
         }
       }
