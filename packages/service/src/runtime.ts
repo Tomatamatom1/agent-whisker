@@ -179,13 +179,13 @@ async function serve(host: Host, home: string, paths: ServicePaths, timing: Timi
     sessions: { line: null, rounds: 0, sinceMs: 0, runSinceMs: 0 },
     vectors: { line: null, rounds: 0, sinceMs: 0, runSinceMs: 0 },
   };
-  let more = false;
+  let vectorWorkLeft = false;
   const round = async (): Promise<void> => {
     state = runRound(host, home, paths, state, timing, attempts, halves);
-    ({ state, more } =
+    ({ state, vectorWorkLeft } =
       state.lastError === null
         ? await vectorHalf(host, home, paths, state, timing, halves.vectors)
-        : { state, more: false });
+        : { state, vectorWorkLeft: false });
   };
   let seenNudge = nudgeMtime(paths);
   if (!signal?.aborted) await round();
@@ -202,7 +202,7 @@ async function serve(host: Host, home: string, paths: ServicePaths, timing: Timi
     const lastRun = state.lastRunMs ?? state.startedMs;
     const nudged = nudge !== null && nudge !== seenNudge;
     const idle = now - lastRun >= idleMs || now < lastRun;
-    if (!nudged && !idle && !more) continue;
+    if (!nudged && !idle && !vectorWorkLeft) continue;
     seenNudge = nudge;
     await round();
   }
@@ -312,9 +312,9 @@ async function vectorHalf(
   previous: ServiceState,
   timing: Pick<Timing, "observers" | "agents" | "signal">,
   failures: Failures,
-): Promise<{ state: ServiceState; more: boolean }> {
+): Promise<{ state: ServiceState; vectorWorkLeft: boolean }> {
   const settings = embedSettings(host.env);
-  if (settings.state !== "on") return { state: previous, more: false };
+  if (settings.state !== "on") return { state: previous, vectorWorkLeft: false };
   const { observers, agents, signal } = timing;
   const withStore = <T>(step: (store: Pick<Store, "planVectors" | "applyVectors">) => T): T => {
     const store = openStore({ observers, home, check: false, yieldCheck: false, agents });
@@ -360,7 +360,7 @@ async function vectorHalf(
   const state: ServiceState = { ...previous, lastVectors: { atMs, ...report } };
   publish(paths, state);
   if (line !== null) logQuietly(host, line);
-  return { state, more: report.state === "paused" };
+  return { state, vectorWorkLeft: report.state === "paused" };
 }
 
 /**

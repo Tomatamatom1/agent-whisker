@@ -374,7 +374,7 @@ function readHeld(
     return null;
   }
   try {
-    store.indexStatus();
+    requireReadableIndex(store);
     try {
       const pending = store.vectorPending({
         model: settings.model,
@@ -390,6 +390,11 @@ function readHeld(
   } finally {
     store.close();
   }
+}
+
+/** Throws a StoreError when the store's index cannot be read: indexStatus reads it, and its answer is not needed here. */
+function requireReadableIndex(store: ReturnType<typeof openStore>): void {
+  store.indexStatus();
 }
 
 /** Model names DeepSeek retired (2026-07-24): a rerank model by one of them gets RETIRED_TEXT as a warning. */

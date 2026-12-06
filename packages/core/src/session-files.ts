@@ -530,6 +530,14 @@ function compressedPath(path: string): boolean {
   return path.endsWith(COMPRESSED_SUFFIX);
 }
 
+/**
+ * Where the positions of a line file's lines end: the size of a plain file, and no position for a compressed one, whose
+ * size is its version and bounds nothing of the decompressed lines.
+ */
+function linePositionsEnd(path: string, size: number): number {
+  return compressedPath(path) ? Number.POSITIVE_INFINITY : size;
+}
+
 // ---------------------------------------------------------------------------
 // Directories
 // ---------------------------------------------------------------------------
@@ -1143,10 +1151,9 @@ function openLines(reader: LineReader, path: string, rel: string): Reading | nul
   }
   const size = stats.size;
   const links = { found: reader.links(rel) };
-  // The size of a compressed file is its version, not a bound on the positions of its lines.
   const packed = compressedPath(path) ? zstdBytes(fd, size) : null;
   const source = packed?.source ?? fileBytes(fd);
-  const limit = packed === null ? size : Number.POSITIVE_INFINITY;
+  const limit = linePositionsEnd(path, size);
   let failed = false;
   // The undigested hash of the bytes before hashed; hashed is -1 while no hash is held.
   let hash: Hash | null = null;

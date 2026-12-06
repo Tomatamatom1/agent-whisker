@@ -141,6 +141,15 @@ export function openZstd(fd: number, size: number): ZstdStream {
   let taken = 0;
   let closed = false;
 
+  /**
+   * The worker's state, then the chunks it has produced, read in that order and never the other way: the worker writes
+   * its state after its last chunk, so a state that says the stream is over was read after every chunk was counted.
+   */
+  const stateThenProduced = (): { state: number; produced: number } => {
+    const state = Atomics.load(header, L.state);
+    return { state, produced: Atomics.load(header, L.produced) };
+  };
+
   /** Give back the slot held and take the next full one; null once the stream has ended. Throws ZstdError. */
   const advance = (): Uint8Array | null => {
     if (held !== null) {
@@ -151,9 +160,9 @@ export function openZstd(fd: number, size: number): ZstdStream {
     let lastEvent = Date.now();
     for (;;) {
       const seen = Atomics.load(header, L.events);
-      const state = Atomics.load(header, L.state);
+      const { state, produced } = stateThenProduced();
       const consumed = Atomics.load(header, L.consumed);
-      if (Atomics.load(header, L.produced) > consumed) {
+      if (produced > consumed) {
         const slot = consumed % L.slots;
         taken = 0;
         held = ring.subarray(slot * L.slotBytes, slot * L.slotBytes + Atomics.load(lengths, slot));
