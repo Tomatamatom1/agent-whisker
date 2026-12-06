@@ -62,7 +62,8 @@ function vectorsError(error: unknown): unknown {
   return withRepairHint(derivedDbError(error, "vectors.db"));
 }
 
-const idOf = (scope: string, docId: string): string => `${scope}\u0000${docId}`;
+/** The key of a document in VectorQuery.eligible, and in the maps of a plan: its scope and id, apart. */
+export const eligibleKey = (scope: string, docId: string): string => `${scope}\u0000${docId}`;
 
 const sameKey = (a: VectorKey, b: VectorKey): boolean =>
   a.textHash === b.textHash &&
@@ -248,7 +249,10 @@ function readStored(db: DatabaseSync): Map<string, StoredRow> {
       .prepare("SELECT rowid, scope, doc_id, text_hash, outline_hash, title, source, chunks FROM doc_vectors")
       .all();
     return new Map(
-      rows.map((row) => [idOf(String(row.scope), String(row.doc_id)), { rowid: Number(row.rowid), key: keyOf(row) }]),
+      rows.map((row) => [
+        eligibleKey(String(row.scope), String(row.doc_id)),
+        { rowid: Number(row.rowid), key: keyOf(row) },
+      ]),
     );
   });
 }
@@ -293,9 +297,9 @@ function compareWithIndex(
     const scope = String(row.scope);
     const docId = String(row.doc_id);
     const key = keyOf(row);
-    const have = stored.get(idOf(scope, docId));
+    const have = stored.get(eligibleKey(scope, docId));
     if (have !== undefined && sameKey(have.key, key)) {
-      claimed.add(idOf(scope, docId));
+      claimed.add(eligibleKey(scope, docId));
       continue;
     }
     pending.documents++;
@@ -494,9 +498,6 @@ type ScannedChunk = { scope: string; docId: string; ordinal: number; score: numb
 
 type VectorScan = { applied: true; chunks: ScannedChunk[] } | { applied: false; reason: string };
 
-/** The key of a document in VectorQuery.eligible. */
-export const eligibleKey = idOf;
-
 /** Higher score first, then scope, document id and ordinal ascending. The ids are ASCII, so this is SQLite's order. */
 function compareScanned(a: ScannedChunk, b: ScannedChunk): number {
   if (a.score !== b.score) return b.score - a.score;
@@ -576,7 +577,7 @@ function scan(db: DatabaseSync, query: VectorQuery): VectorScan {
     const scope = String(row.scope);
     const docId = String(row.doc_id);
     const key = keyOf(row);
-    const wanted = query.eligible.get(idOf(scope, docId));
+    const wanted = query.eligible.get(eligibleKey(scope, docId));
     const blob = row.vectors;
     if (wanted === undefined || !sameKey(wanted, key) || !(blob instanceof Uint8Array)) continue;
     if (blob.byteLength !== key.chunks * (dims + 4)) continue;
