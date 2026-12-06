@@ -11,7 +11,7 @@ import { type TestContext, test } from "node:test";
 import { CONCEPTS, NOTES, vectorsPath } from "../core/vector-helpers.ts";
 import { embedFetch, TEST_EMBED_ENV } from "../helpers/fake-embed.ts";
 import { fakeHost } from "../helpers/fake-host.ts";
-import { assertExit, cli, dirAt, fileAt, jsonOf, memoryKeyStore, tempRoot } from "./cli-helpers.ts";
+import { assertExit, cli, dirAt, initWithNotes, jsonOf, memoryKeyStore, tempRoot } from "./cli-helpers.ts";
 
 /** A home with the four standard notes ingested and indexed, and a CLI on it with the stage configured. */
 async function machine(t: TestContext, options: { reply?: Parameters<typeof embedFetch>[0] } = {}) {
@@ -24,10 +24,7 @@ async function machine(t: TestContext, options: { reply?: Parameters<typeof embe
   });
   const keyStore = memoryKeyStore();
   const run = (argv: readonly string[]) => cli(host, argv, { keyStore });
-  assertExit(await run(["init", "--device-id", "demo-laptop"]), 0, "init");
-  for (const [name, text] of Object.entries(NOTES)) fileAt(join(homeDir, "notes", `${name}.md`), text);
-  assertExit(await run(["ingest", "notes"]), 0, "ingest");
-  assertExit(await run(["index"]), 0, "index");
+  await initWithNotes(run, homeDir, NOTES, { deviceId: "demo-laptop" });
   return { home: join(homeDir, ".agent-whisker"), run };
 }
 

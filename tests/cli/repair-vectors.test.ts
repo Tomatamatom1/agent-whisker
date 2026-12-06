@@ -24,7 +24,7 @@ import {
   sections,
   TEST_EMBED_ENV,
 } from "../helpers/fake-embed.ts";
-import { assertExit, cli, dirAt, fileAt, hostTracker, jsonOf, memoryKeyStore, tempRoot } from "./cli-helpers.ts";
+import { assertExit, cli, dirAt, hostTracker, initWithNotes, jsonOf, memoryKeyStore, tempRoot } from "./cli-helpers.ts";
 
 const BASE_ENV = { AGENT_WHISKER_RERANK: "off" };
 
@@ -97,12 +97,7 @@ async function setup(
   });
   const keyStore = memoryKeyStore();
   const run = (argv: readonly string[]) => cli(host, argv, { keyStore });
-  assertExit(await run(["init"]), 0, "init");
-  for (const [name, text] of Object.entries(options.notes ?? NOTES)) {
-    fileAt(join(homeDir, "notes", `${name}.md`), text);
-  }
-  assertExit(await run(["ingest", "notes"]), 0, "ingest");
-  assertExit(await run(["index"]), 0, "index");
+  await initWithNotes(run, homeDir, options.notes ?? NOTES);
   if (options.sessions === true) {
     cpSync(join(fixtures, "sessions", "claude"), join(homeDir, ".claude"), { recursive: true });
     assertExit(await run(["sessions", "sync"]), 0, "sessions sync");

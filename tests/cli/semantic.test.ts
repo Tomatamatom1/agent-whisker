@@ -9,7 +9,7 @@ import { type TestContext, test } from "node:test";
 import type { HostFetch } from "../../packages/core/src/host.ts";
 import { CONCEPTS, NOTES } from "../core/vector-helpers.ts";
 import { embedFetch, embedRequests, TEST_EMBED_ENV } from "../helpers/fake-embed.ts";
-import { assertExit, cli, dirAt, fileAt, hostTracker, jsonOf, memoryKeyStore, tempRoot } from "./cli-helpers.ts";
+import { assertExit, cli, dirAt, hostTracker, initWithNotes, jsonOf, memoryKeyStore, tempRoot } from "./cli-helpers.ts";
 
 const BASE_ENV = { AGENT_WHISKER_RERANK: "off" };
 
@@ -29,9 +29,7 @@ async function setup(
   const keyStore = memoryKeyStore();
   const run = (argv: readonly string[]) => cli(host, argv, { keyStore });
   if (options.init !== false) {
-    assertExit(await run(["init"]), 0, "init");
-    for (const [name, text] of Object.entries(NOTES)) fileAt(join(homeDir, "notes", `${name}.md`), text);
-    assertExit(await run(["ingest", "notes"]), 0, "ingest");
+    await initWithNotes(run, homeDir, NOTES, { indexed: false });
   }
   return { root, homeDir, home: join(homeDir, ".agent-whisker"), host, hosts, run };
 }

@@ -7,7 +7,17 @@ import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { CONCEPTS, NOTES } from "../core/vector-helpers.ts";
 import { embedFetch, embedRequests, TEST_EMBED_ENV } from "../helpers/fake-embed.ts";
-import { assertExit, cli, dirAt, fileAt, hostTracker, jsonOf, memoryKeyStore, tempRoot } from "./cli-helpers.ts";
+import {
+  assertExit,
+  cli,
+  dirAt,
+  fileAt,
+  hostTracker,
+  initWithNotes,
+  jsonOf,
+  memoryKeyStore,
+  tempRoot,
+} from "./cli-helpers.ts";
 
 const QUERY_T = "task: search result | query: {text}";
 const PASSAGE_T = "title: {title} | text: {text}";
@@ -30,13 +40,8 @@ async function setup(t: TestContext, env: Record<string, string> = TEST_EMBED_EN
     const next = hosts.host({ homeDir, env: { ...BASE_ENV, ...other }, fetch: embedFetch({ concepts: CONCEPTS }) });
     return { host: next, run: (argv: readonly string[]) => cli(next, argv, { keyStore }) };
   };
-  assertExit(await run(["init"]), 0, "init");
-  for (const [name, text] of Object.entries(NOTES)) fileAt(join(homeDir, "notes", `${name}.md`), text);
-  fileAt(
-    join(homeDir, "notes", "braces.md"),
-    "# Template Words\n\nA note that says {title} and {text} and $& in its body.\n",
-  );
-  assertExit(await run(["ingest", "notes"]), 0, "ingest");
+  const braces = "# Template Words\n\nA note that says {title} and {text} and $& in its body.\n";
+  await initWithNotes(run, homeDir, { ...NOTES, braces }, { indexed: false });
   return { homeDir, host, hosts, run, as };
 }
 

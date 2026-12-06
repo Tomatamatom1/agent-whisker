@@ -13,7 +13,7 @@ import type { HostFetch } from "../../packages/core/src/host.ts";
 import { CONCEPTS, NOTES, vectorMeta, vectorRows, vectorsPath } from "../core/vector-helpers.ts";
 import { embedFetch, TEST_EMBED_ENV } from "../helpers/fake-embed.ts";
 import { fakeHost } from "../helpers/fake-host.ts";
-import { assertExit, cli, dirAt, fileAt, jsonOf, memoryKeyStore, tempRoot } from "./cli-helpers.ts";
+import { assertExit, cli, dirAt, fileAt, initWithNotes, jsonOf, memoryKeyStore, tempRoot } from "./cli-helpers.ts";
 
 const BASE_ENV = { AGENT_WHISKER_RERANK: "off" };
 const URL = TEST_EMBED_ENV.AGENT_WHISKER_EMBED_URL;
@@ -34,10 +34,7 @@ async function machine(t: TestContext, options: { init?: boolean; env?: Record<s
   const keyStore = memoryKeyStore();
   const run = (argv: readonly string[]) => cli(host, argv, { keyStore });
   if (options.init !== false) {
-    assertExit(await run(["init"]), 0, "init");
-    for (const [name, text] of Object.entries(NOTES)) fileAt(join(homeDir, "notes", `${name}.md`), text);
-    assertExit(await run(["ingest", "notes"]), 0, "ingest");
-    assertExit(await run(["index"]), 0, "index");
+    await initWithNotes(run, homeDir, NOTES);
   }
   const row = async (as: typeof host = host) => {
     const rows = vectorRows(home);

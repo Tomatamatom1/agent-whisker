@@ -228,6 +228,24 @@ export function fileAt(path: string, content: string): string {
 }
 
 /**
+ * The first steps of a test over a few notes, on a CLI (run) whose data directory is not a store yet: `init` (with
+ * deviceId when given), one file <name>.md under <homeDir>/notes for each of notes, `ingest notes` and, unless indexed
+ * is false, `index`. Each step must exit 0.
+ */
+export async function initWithNotes(
+  run: (argv: readonly string[]) => Promise<CliResult>,
+  homeDir: string,
+  notes: Readonly<Record<string, string>>,
+  options: { deviceId?: string; indexed?: boolean } = {},
+): Promise<void> {
+  const init = options.deviceId === undefined ? ["init"] : ["init", "--device-id", options.deviceId];
+  assertExit(await run(init), 0, "init");
+  for (const [name, text] of Object.entries(notes)) fileAt(join(homeDir, "notes", `${name}.md`), text);
+  assertExit(await run(["ingest", "notes"]), 0, "ingest");
+  if (options.indexed !== false) assertExit(await run(["index"]), 0, "index");
+}
+
+/**
  * Builds a fake repository in dir: the dir/.git/ directory and its config, with a [remote "origin"] section when url
  * is given. Returns dir. Does not run git: core's resolveProject and addProject read this file directly (as in
  * tests/core/project.test.ts).
