@@ -45,10 +45,6 @@ const AWKWARD = [
   "",
 ];
 
-// ---------------------------------------------------------------------------
-// Filling a template
-// ---------------------------------------------------------------------------
-
 test("a template is filled by splitting it at its placeholders, so nothing in the text is ever replaced", () => {
   for (const text of AWKWARD) {
     for (const title of AWKWARD) {
@@ -63,10 +59,6 @@ test("a template is filled by splitting it at its placeholders, so nothing in th
   assert.equal(fillTemplate("{title}|{text}", { text: "body" }), "|body", "a title that is not given is nothing");
   assert.equal(fillTemplate("{{text}} {titles} {Text}", { title: "t", text: "x" }), "{x} {titles} {Text}");
 });
-
-// ---------------------------------------------------------------------------
-// Reading and checking the settings
-// ---------------------------------------------------------------------------
 
 const BASE = { [EMBED_ENV.url]: "http://127.0.0.1:18400/v1/embeddings", [EMBED_ENV.model]: "m" };
 
@@ -91,12 +83,9 @@ test("the templates are optional, trimmed, and blank is unset", () => {
   });
   assert.equal(set.state === "on" && set.queryTemplate, QUERY_T);
   assert.equal(set.state === "on" && set.passageTemplate, PASSAGE_T);
-  // Braces and every other character are literal.
   const braces = embedSettings({ ...BASE, [EMBED_ENV.passageTemplate]: "{{title}} [{text}] $& 中文" });
   assert.equal(braces.state === "on" && braces.passageTemplate, "{{title}} [{text}] $& 中文");
-  // Neither template needs {title}, and the passage one may hold it once.
   assert.equal(embedSettings({ ...BASE, [EMBED_ENV.passageTemplate]: "passage: {text}" }).state, "on");
-  // A template of exactly 512 characters is accepted.
   assert.equal(embedSettings({ ...BASE, [EMBED_ENV.queryTemplate]: `${"q".repeat(506)}{text}` }).state, "on");
 });
 
@@ -119,7 +108,6 @@ test("a template that cannot work is refused with a reason that names its variab
     const found = embedSettings({ ...BASE, [name]: template });
     assert.deepEqual(found, { state: "refused", reason }, `${name}=${JSON.stringify(template)}`);
   }
-  // The checks the settings make are the function's, which the store uses for a passage it is handed.
   assert.equal(templateProblem("{title}\n{text}", "passage"), null, "the default passage template holds a newline");
   assert.equal(templateProblem("{text}", "query"), null);
   assert.match(templateProblem("{text}{text}", "passage") ?? "", /exactly once/);
@@ -139,15 +127,10 @@ test("a template set without the URL and the model is the refusal the model alon
     state: "refused",
     reason: "AGENT_WHISKER_EMBED_MODEL is not set; it and AGENT_WHISKER_EMBED_URL go together",
   });
-  // A blank template is unset, so it does not count as a setting.
   assert.deepEqual(embedSettings({ [EMBED_ENV.queryTemplate]: "  ", [EMBED_ENV.passageTemplate]: "" }), {
     state: "not-configured",
   });
 });
-
-// ---------------------------------------------------------------------------
-// The text sent for a query
-// ---------------------------------------------------------------------------
 
 test("the query goes to the endpoint through the query template, and the vector comes back with the passage template", async (t) => {
   const { dir } = setupSearch(t);
@@ -192,10 +175,6 @@ test("a refused template makes the search say so and send nothing", async (t) =>
   assert.deepEqual(found, { skipped: "AGENT_WHISKER_EMBED_QUERY_TEMPLATE must contain {text} exactly once" });
   assert.equal(host.fetches.length, 0);
 });
-
-// ---------------------------------------------------------------------------
-// The text sent for a chunk, and the passage template the vectors remember
-// ---------------------------------------------------------------------------
 
 /** A store with the four notes and a fifth that says placeholder words, indexed. */
 function notes(t: TestContext) {
@@ -290,7 +269,6 @@ test("a passage template is part of what the vectors are: another one drops them
   assert.equal(vectorMeta(home).passage, "passage: {text}");
   assert.equal(vectorRows(home).length, 5);
 
-  // Back to the default: the row goes, and the vectors are made again, once.
   const back = embedHost(dir);
   const plain = await embedAll(store, back);
   assert.ok(plain.state === "done" && plain.embedded.documents === 5);
@@ -361,10 +339,6 @@ test("an apply made for another passage template is stale, and a scan for one do
   assert.equal(none.semantic?.applied, false);
 });
 
-// ---------------------------------------------------------------------------
-// What is still to embed, counted without writing
-// ---------------------------------------------------------------------------
-
 test("vectorPending counts what a plan would embed, for the model, the template and the tier, and writes nothing", async (t) => {
   const { dir, home, store } = setupSearch(t);
   for (const [name, text] of Object.entries(NOTES)) ingestScoped(store, dir, name, text);
@@ -373,7 +347,6 @@ test("vectorPending counts what a plan would embed, for the model, the template 
   const open = { ...STORED, maxTier: "open" } as const;
   const personal = { ...STORED, maxTier: "personal" } as const;
 
-  // No index yet: nothing is indexed, and counting makes neither file.
   assert.deepEqual(store.vectorPending(open), { documents: 0, chunks: 0 });
   assert.equal(existsSync(vectorsPath(home)), false);
   assert.equal(existsSync(indexPath(home)), false);
@@ -398,7 +371,6 @@ test("vectorPending counts what a plan would embed, for the model, the template 
   );
   assert.deepEqual(store.vectorPending(open), store.planVectors(open).pending, "as a plan counts");
 
-  // Another model, another passage template and another revision each count every stored row as missing.
   assert.deepEqual(store.vectorPending({ ...open, model: "another/model" }), { documents: 4, chunks: 4 });
   assert.deepEqual(store.vectorPending({ ...open, passage: PASSAGE_T }), { documents: 4, chunks: 4 });
   assert.equal(JSON.stringify(vectorRows(home)), rows, "no row was dropped by counting");
@@ -412,7 +384,6 @@ test("vectorPending counts what a plan would embed, for the model, the template 
   restore.close();
   assert.deepEqual(store.vectorPending(open), { documents: 0, chunks: 0 });
 
-  // A changed document is pending, and a document the endpoint refused for good is not.
   ingestScoped(store, dir, "compost", "# Compost\n\nCompost needs turning twice a week now.\n");
   store.syncIndex();
   assert.deepEqual(store.vectorPending(open), { documents: 1, chunks: 1 });

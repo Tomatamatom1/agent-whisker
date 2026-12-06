@@ -137,10 +137,6 @@ function alignedWith(meta: ReadonlyMap<string, string>, model: string, passage: 
   );
 }
 
-// ---------------------------------------------------------------------------
-// Status
-// ---------------------------------------------------------------------------
-
 /**
  * store.vectorStatus(): read-only, and never creates the file, as indexStatus never creates index.db: the handle's open
  * vectors.db connection if it has one, otherwise a read-only peek (absent, empty or older: { present: false }) closed
@@ -178,10 +174,6 @@ export function storeVectorStatus(ctx: CallContext): VectorStatus {
     throw vectorsError(error);
   }
 }
-
-// ---------------------------------------------------------------------------
-// Plan
-// ---------------------------------------------------------------------------
 
 /** A stored row without its vectors: what a plan compares with index.db. */
 type StoredRow = { rowid: number; key: VectorKey };
@@ -465,10 +457,6 @@ function chunkTexts(blobs: string, doc: Wanted, passage: string): { texts: strin
   }
 }
 
-// ---------------------------------------------------------------------------
-// Apply
-// ---------------------------------------------------------------------------
-
 /** What apply keeps of one document: its vectors, one per chunk, or why none could be made. */
 type Embedded = { scope: string; docId: string; key: VectorKey } & (
   | { vectors: readonly Float32Array[] }
@@ -597,10 +585,6 @@ function writeRow(
   );
 }
 
-// ---------------------------------------------------------------------------
-// Scan
-// ---------------------------------------------------------------------------
-
 /**
  * A scan's question: the vector of the model and the passage template the stored vectors must have been made with, how
  * many chunks to keep, and the documents it may take them from, by scope and id, each with the key index.db holds for
@@ -630,11 +614,10 @@ function compareScanned(a: ScannedChunk, b: ScannedChunk): number {
 /**
  * Score every chunk of the eligible documents against the query and keep the best limit, in order. Reads vectors.db
  * through the handle's open connection or a read-only peek, never creating it, in one read snapshot, a row at a time:
- * no vectors are cached in the process, since an MCP server per agent session each holding them would cost more than a
- * scan from SQLite's page cache. Not applied, with the reason, when the file is absent or empty, belongs to another
- * model, was made with another passage template, was made by other revisions of the code, holds vectors of another
- * length than the query's, or cannot be used (newer than this code, damaged, locked): a search then goes on with its
- * lexical lists. Another error propagates.
+ * no vectors are cached in the process. Not applied, with the reason, when the file is absent or empty, belongs to
+ * another model, was made with another passage template, was made by other revisions of the code, holds vectors of
+ * another length than the query's, or cannot be used (newer than this code, damaged, locked): a search then goes on
+ * with its lexical lists. Another error propagates.
  */
 export function scanVectors(ctx: CallContext, query: VectorQuery): VectorScan {
   const opened = ctx.openedVectors();

@@ -372,7 +372,6 @@ function readHeld(
     return null;
   }
   try {
-    // An index that cannot be read is the store row's to report: the row stays silent then.
     store.indexStatus();
     try {
       const pending = store.vectorPending({

@@ -134,7 +134,6 @@ test("a signal that aborts ends the sync with what was embedded kept, and a sign
   const inner = embedFetch({ concepts: CONCEPTS });
   let sent = 0;
   const fetch: HostFetch = (url, init) => {
-    // The first plan's 256 chunks are 16 requests; the signal falls during the second plan's.
     if (++sent === 24) controller.abort();
     return inner(url, init);
   };
@@ -171,7 +170,6 @@ test("an endpoint that fails now and then does not stop the sync, and the docume
   const { dir, home, store } = setupSearch(t);
   for (let i = 0; i < 6; i++) ingestScoped(store, dir, `note${i}`, sections(`note${i}`, 10));
   store.syncIndex();
-  // The second and the sixth request fail: never three in a row, and every round completes some documents.
   let nth = 0;
   const host = embedHost(dir, {
     fetch: embedFetch({ concepts: CONCEPTS, reply: () => (++nth === 2 || nth === 6 ? { status: 503 } : "vectors") }),
@@ -186,8 +184,6 @@ test("an endpoint that fails so that no round finishes a document ends the sync 
   const { dir, home, store } = setupSearch(t);
   ingestScoped(store, dir, "long", sections("long", 20));
   store.syncIndex();
-  // The document's 20 texts go in two requests; the first is answered and the second never is, so it is never whole,
-  // and since an answer comes between the failures none of them is three in a row.
   let nth = 0;
   const host = embedHost(dir, {
     fetch: embedFetch({ concepts: CONCEPTS, reply: () => (++nth % 2 === 0 ? { status: 503 } : "vectors") }),
@@ -206,7 +202,6 @@ test("a request the endpoint refuses is sent again one text at a time, and a tex
   ingestScoped(store, dir, "two", "# Two\n\nsecond beta\n");
   ingestScoped(store, dir, "wide", `# Wide\n\n${"😀 smile ".repeat(150)}\n`);
   store.syncIndex();
-  // The endpoint takes one text at a time of at most 400 characters.
   const reply = (request: EmbedRequest): EmbedReply =>
     request.input.length > 1 || [...(request.input[0] ?? "")].length > 400 ? { status: 400 } : "vectors";
   const host = embedHost(dir, { fetch: embedFetch({ concepts: CONCEPTS, reply }) });

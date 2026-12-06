@@ -29,7 +29,7 @@ export const EMBED_ENV = {
 /** What is sent for a query when no template is set: the query itself. */
 export const DEFAULT_QUERY_TEMPLATE = "{text}";
 
-/** What is sent for a chunk when no template is set: its heading line, a newline, then its text (as before). */
+/** What is sent for a chunk when no template is set: its heading line, a newline, then its text. */
 export const DEFAULT_PASSAGE_TEMPLATE = "{title}\n{text}";
 
 /** The longest template the stage accepts, in characters. */

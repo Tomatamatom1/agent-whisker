@@ -86,7 +86,6 @@ function work(): void {
     zstd.on("end", () => settle(1));
     zstd.on("data", (chunk: Buffer) => {
       try {
-        // Wait for a free slot, waking each second to see whether the reading thread gave up.
         for (;;) {
           const consumed = Atomics.load(header, L.consumed);
           if (Atomics.load(header, L.stop) !== 0) return quit(2);
@@ -138,7 +137,6 @@ export function openZstd(fd: number, size: number): ZstdStream {
     Atomics.store(header, L.messageLength, written.written);
     Atomics.store(header, L.state, 2);
   }
-  // The slot the reading thread holds (a view of the ring) and how much of it has been taken.
   let held: Uint8Array | null = null;
   let taken = 0;
   let closed = false;
@@ -153,8 +151,6 @@ export function openZstd(fd: number, size: number): ZstdStream {
     let lastEvent = Date.now();
     for (;;) {
       const seen = Atomics.load(header, L.events);
-      // The state before the count of chunks: the worker writes the state after its last chunk, so a state that says it
-      // is over also says every chunk is counted.
       const state = Atomics.load(header, L.state);
       const consumed = Atomics.load(header, L.consumed);
       if (Atomics.load(header, L.produced) > consumed) {

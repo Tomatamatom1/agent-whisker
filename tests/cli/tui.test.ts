@@ -443,7 +443,6 @@ test("the models page names the embedding endpoint beside the rerank and extract
     assert.doesNotMatch(on, /made-up-secret|embeddings/, "the endpoint's host only");
     const off = lines(bareApp("/home/demo", "doctor", { LANG: lang }, 100)).join("\n");
     assert.match(off, new RegExp(`${label.replace(/[()（）]/g, "\\$&")}: .*${notSet}`), lang);
-    // The URL without its model is not a configured stage.
     const half = lines(
       bareApp("/home/demo", "doctor", { AGENT_WHISKER_EMBED_URL: embed.AGENT_WHISKER_EMBED_URL, LANG: lang }, 100),
     );

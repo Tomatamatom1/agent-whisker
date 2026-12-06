@@ -179,9 +179,7 @@ async function serve(host: Host, home: string, paths: ServicePaths, timing: Timi
     sessions: { line: null, rounds: 0, sinceMs: 0, runSinceMs: 0 },
     vectors: { line: null, rounds: 0, sinceMs: 0, runSinceMs: 0 },
   };
-  // Whether the last round's vector half stopped with work left: the next tick then runs a round without a nudge or idleMs.
   let more = false;
-  // runRound is synchronous, so the first round is done before this function first waits, as runService promises.
   const round = async (): Promise<void> => {
     state = runRound(host, home, paths, state, timing, attempts, halves);
     ({ state, more } =

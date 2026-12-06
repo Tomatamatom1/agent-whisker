@@ -98,7 +98,6 @@ test("plan and apply are idempotent: the same result twice leaves one row each, 
   const again = await embedAll(store, host);
   assert.deepEqual([again.state, "embedded" in again && again.embedded], ["done", { documents: 0, chunks: 0 }]);
 
-  // The same documents applied twice: one row each, written both times.
   const work = store.planVectors({ ...OPEN, model: "other" }).work;
   const documents = work.map((doc) => ({
     scope: doc.scope,
@@ -131,7 +130,6 @@ test("the vectors are the quantized, normalized vectors of the embedded texts, w
   assert.deepEqual(Array.from(rows[0] ?? []), Array.from(expected.q));
   assert.equal(inverse[0], expected.inverse);
   assert.equal(Math.max(...Array.from(expected.q, Math.abs)), 127, "the largest number is scaled to 127");
-  // A vector scores itself as the plain loop says: its squared bytes over its own norm.
   const self = plainScore(expected.q, rows[0] ?? new Int8Array(), inverse[0] ?? 0);
   assert.ok(Math.abs(self - Math.sqrt(expected.q.reduce((sum, x) => sum + x * x, 0))) < 1e-3);
 });
@@ -208,7 +206,6 @@ test("a changed model drops every vector and a changed revision does too, each o
   assert.equal(other.work.length, 4);
   assert.deepEqual(vectorRows(home), []);
   assert.deepEqual(vectorMeta(home), { model: "another/model", embed_rev: EMBED_REV, chunker_rev: CHUNKER_REV });
-  // Back to the first model: nothing of it is left either.
   assert.equal(store.planVectors(OPEN).work.length, 4);
 
   await embedAll(store, host);
@@ -264,7 +261,6 @@ test("personal documents are embedded only when the tier allows, and are dropped
   assert.equal(personal.work.length, 5);
   await embedAll(store, embedHost(dir, { env: { AGENT_WHISKER_EMBED_LOCAL: "on" } }));
   assert.equal(vectorRows(home).length, 5);
-  // The stage goes back to open: the personal vector goes, nothing else is made again.
   assert.deepEqual(store.planVectors(OPEN), { work: [], pending: { documents: 0, chunks: 0 } });
   assert.equal(vectorRows(home).length, 4);
 });
@@ -322,7 +318,6 @@ test("apply skips what the index no longer holds as embedded, what another model
     key: doc.key,
     vectors: doc.texts.map((x) => Float32Array.from(fakeVector(x))),
   }));
-  // The index moves on after the plan: one document changed.
   ingestScoped(store, dir, "lantern", "# Lantern\n\nA brand new lantern note.\n");
   store.syncIndex();
   assert.deepEqual(store.applyVectors({ model: MODEL, passage: PASSAGE, documents }), {
@@ -336,7 +331,6 @@ test("apply skips what the index no longer holds as embedded, what another model
     undefined,
   );
 
-  // The model changed under the apply: nothing is written.
   assert.deepEqual(store.applyVectors({ model: "other", passage: PASSAGE, documents }), {
     written: 0,
     chunks: 0,
@@ -345,7 +339,6 @@ test("apply skips what the index no longer holds as embedded, what another model
   });
   assert.equal(vectorRows(home).length, 3);
 
-  // Vectors longer than the stored ones are a failure of that document, with the reason.
   const lantern = store.planVectors(OPEN).work.find((doc) => doc.docId === ids.lantern);
   assert.ok(lantern);
   const wide = [Float32Array.from({ length: 48 }, (_, j) => j + 1)];
@@ -362,7 +355,6 @@ test("apply skips what the index no longer holds as embedded, what another model
     /vectors of 48 numbers, where the stored ones have 32/,
   );
 
-  // A caller that sends the wrong number of vectors is refused outright.
   throwsStoreError(
     () =>
       store.applyVectors({

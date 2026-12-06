@@ -140,14 +140,11 @@ function deliveries(): string[] {
       isMeta: true,
       origin: { kind: "task-notification" },
     }),
-    // Not kept: a usage notice, a reminder, an attachment that is no queued command, a queued command of an origin that is
-    // no one's words, and a queued prompt of a kind nobody has seen.
     user(11, "Your usage limit reset; cider continues.", { isMeta: true, origin: { kind: "auto-continuation" } }),
     user(12, "<system-reminder>cider reminder</system-reminder>", { isMeta: true }),
     line(13, { type: "attachment", attachment: { type: "file", content: "cider attachment" } }),
     queued(14, { prompt: "A scheduled cider job.", commandMode: "prompt", origin: { kind: "scheduled" } }),
     queued(15, { prompt: "A cider note without origin or mode." }),
-    // The four bookkeeping line types, and a credential that must never be read.
     line(16, { type: "api-request-route", provider: "anthropic", credential: "login-secret-xyz", sessionId: NATIVE }),
     line(17, { type: "data-flow-records", v: 1, records: [{ response_id: "r1", listed: [] }] }),
     line(18, { type: "agent-setting", agentSetting: "pstack:poteto-agent" }),
@@ -181,8 +178,6 @@ test("deliveries to a session at work are user entries of their origin, and noth
   env.store.syncSessions(env.roots);
   assert.deepEqual(retained(env), KEPT);
   assert.deepEqual(skipped(env), { unknown: 0, bad: 0, huge: 0 }, "the bookkeeping lines are known");
-  // Said as a user sees them: what the person typed (the prompt typed while the agent was busy among it) is role user,
-  // what an agent or a program wrote carries its origin.
   const read = env.store.readSession({ session: sessionId, whole: true });
   assert.deepEqual(
     read.items.map((item) => [item.at, item.role, item.origin ?? null]),
@@ -304,7 +299,6 @@ test("deliveries written after a session was synced are collected by the next sy
 
 test("a session kept at revision 3 is collected again with its deliveries and keeps every entry it had", (t) => {
   const env = setup(t);
-  // What revision 3 kept of this session: the dialogue, without the deliveries the source holds now.
   write(env, [user(0, "Plan the plum harvest."), assistant(1, "Starting the plum harvest plan.")]);
   env.store.syncSessions(env.roots);
   onTruth(env, (db) => db.exec("UPDATE files SET parser_rev = 's3' WHERE harness = 'claude'"));

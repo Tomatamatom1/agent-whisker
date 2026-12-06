@@ -98,7 +98,6 @@ test("a reader closed before the end stops its worker, and many readers in a row
       assert.equal(stream.read(buffer), 1000);
       stream.close();
     }
-    // The descriptor is still the caller's and still reads the file from the start.
     assert.ok(drain(fd, size, 1024 * 1024).length >= 12 * 1024 * 1024);
   });
 });

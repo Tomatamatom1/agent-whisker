@@ -130,12 +130,9 @@ test("a library larger than one half is embedded in pieces, the next round start
   timeout: 40_000,
 }, async (t: TestContext) => {
   const env = setup(t);
-  // Four notes of 150 chunks each: a plan takes two whole ones, and every request moves the clock 10 s, so the budget
-  // of 30 s has passed when the first plan is embedded and the half ends with two documents pending.
   for (let i = 0; i < 4; i++) ingestText(env.home, `big${i}`, sections(`big${i}`, 150));
   let clock = Date.now();
   const inner = embedFetch({ concepts: CONCEPTS });
-  // What service.json says each time the endpoint is asked: the first half sees no report, the second the first's.
   const seen: ReturnType<typeof raw>[] = [];
   const host = env.host({
     env: TEST_EMBED_ENV,
@@ -147,7 +144,6 @@ test("a library larger than one half is embedded in pieces, the next round start
     },
   });
   const running = env.start(host, { tickMs: 300, idleMs: NEVER_IDLE });
-  // Nobody nudges and idleMs is the longest there is: only the first half's work left makes the next round start.
   await until(() => raw(env.home).lastVectors?.state === "done", "the rest, in the next round");
   const paused = seen.find((state) => state.lastVectors !== undefined)?.lastVectors;
   assert.equal(paused?.state, "paused");
@@ -212,7 +208,6 @@ test("a stop aborts a half under way promptly, and what it embedded stays", {
 }, async (t: TestContext) => {
   const env = setup(t);
   for (let i = 0; i < 4; i++) ingestText(env.home, `big${i}`, sections(`big${i}`, 150));
-  // The first plan is two documents of 150 chunks, 19 requests of at most 16 texts; the endpoint then stops answering.
   const host = env.host({
     env: TEST_EMBED_ENV,
     fetch: embedFetch({ concepts: CONCEPTS, reply: (_, nth) => (nth < 19 ? "vectors" : "hang") }),

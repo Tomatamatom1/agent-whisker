@@ -170,7 +170,6 @@ test("a document-mode answer gives a hit only the vectors found an excerpt from 
   assert.equal("titleMatch" in bicycle, false);
   for (const item of found.documents) assert.ok(item.excerpt.length > 0, `${item.title} has an excerpt`);
 
-  // A byte limit cuts such a hit's text from its start: with no query word to open at, nothing else could be meant.
   const cut = answer<Passages>(
     await server.call("library_search", { queries: ["单车", "自行车"], max_excerpt_bytes: 24, limit: 2 }),
   );
@@ -190,7 +189,6 @@ test("the usage and whisker lines treat a hit only the vectors found as an answe
   assert.equal(found.semantic?.applied, true);
   assert.equal(found.whisker, "Nice instinct, looking here first — the library turned up tracks.");
   assert.equal("note" in found, false, "an answer with hits has no note about a miss");
-  // The CJK words of the queries are in no hit, which is what the line says; it still tells where to look next.
   assert.equal(found.usage?.length, 1);
   assert.match(found.usage?.[0] ?? "", /^queries \[0, 1\] matched few of their CJK words in these results; /);
 });

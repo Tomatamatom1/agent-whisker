@@ -85,7 +85,6 @@ export const searchCommand: Command = {
     const limit = integerOption(values.limit, "limit");
     const maxExcerptBytes = integerOption(values["max-excerpt-bytes"], "max-excerpt-bytes");
     const evalReservePerQuery = integerOption(values["eval-reserve-per-query"], "eval-reserve-per-query");
-    // The queries are embedded before the store opens, so a store that is not one is NotAStore before any request.
     probeStore({ home: ctx.home });
     const semantic = await prepareSemantic(ctx.host, {
       queries: positionals,

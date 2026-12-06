@@ -184,7 +184,6 @@ test("search finds a passage in other words when the stage is on, and --no-seman
   assert.equal(host.fetches.length, fetched + 2, "--no-semantic sends nothing");
   assert.match((await run(["search", "自行车", "--no-rerank", "--no-semantic"])).stdout, /^no results\n/);
 
-  // The endpoint is not configured: the same bytes as --no-semantic, and no request.
   const bare = await setup(t, { env: {} });
   assertExit(await bare.run(["index"]), 0, "index");
   const without = await bare.run(["search", "bicycle chain", "--no-rerank", "--json"]);

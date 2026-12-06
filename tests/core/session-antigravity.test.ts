@@ -197,9 +197,6 @@ test("antigravity steps become entries as mapped, and the rest is counted as unk
   const status = env.store.sessionStatus();
   assert.ok(status.present);
   const row = status.harnesses.find((harness) => harness.harness === "antigravity");
-  // Four databases; the main conversation skips another step format and an injected message of a kind nobody has seen
-  // (unknown, the marker step 98 is known and holds nothing) and a truncated payload (bad); the database of another
-  // layout is one unknown record; the empty one holds no session.
   assert.equal(row?.files, 4);
   assert.equal(row?.sessions, 2);
   assert.equal(row?.subagents, 1);

@@ -128,7 +128,6 @@ test("a compressed rollout is collected as the session it was, with the plain fi
   assert.equal(row?.gone_ms, null);
   assert.equal(env.store.readSession({ session: id }).entries, 4);
   assert.deepEqual(codexRow(env)?.skipped, { unknown: 0, bad: 0, huge: 0 });
-  // A compressed file is not read again until it changes.
   assert.deepEqual(env.store.syncSessions(env.roots), { files: 1, parsed: 0, removed: 0, unchanged: 1, missing: [] });
 });
 
@@ -140,7 +139,6 @@ test("a rollout the store held before it was compressed keeps its session and is
   const held = retained(env, MAIN.id);
   assert.equal(held.length, 4);
 
-  // The plain file is gone, and the compressed one is not there yet: the store keeps the copy and says the source is gone.
   rmSync(main.path);
   assert.equal(env.store.syncSessions(env.roots).removed, 1);
   assert.equal(codexRow(env)?.sourceGone, 1);
@@ -159,7 +157,6 @@ test("a rollout the store held before it was compressed keeps its session and is
     0,
   );
 
-  // A rollout compressed at once, with no sync between, is the same session.
   pack(other.path, other.bytes);
   env.store.syncSessions(env.roots);
   assert.equal(codexRow(env)?.sessions, 2);
@@ -169,7 +166,6 @@ test("a rollout the store held before it was compressed keeps its session and is
 test("a plain rollout and a compressed one of the same name are one session, read from the plain file", (t) => {
   const env = setup(t);
   const main = rollout(env, MAIN);
-  // A compression still being written, or one whose original was kept: the plain file is the one to read.
   writeFileSync(`${main.path}.zst`, zstdCompressSync(main.bytes).subarray(0, 30));
   assert.deepEqual(env.store.syncSessions(env.roots), { files: 1, parsed: 1, removed: 0, unchanged: 0, missing: [] });
   assert.equal(

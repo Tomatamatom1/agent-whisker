@@ -44,7 +44,6 @@ function setup(t: TestContext): Env {
   };
   for (const dir of Object.values(roots)) mkdirSync(dir, { recursive: true });
   const home = newStore(root);
-  // A day after any file here was written, so no unfinished tail is held back.
   const store = openStore({ home, now: () => Date.now() + 24 * 60 * 60 * 1000, yieldCheck: false });
   t.after(() => store.close());
   return { root, roots, install: join(root, "gemini", INSTALL), home, store };
@@ -107,7 +106,6 @@ function injected(): Step[] {
     injectedStep(at(9), "task_notification", "", 5),
     rawStep(at(10), 98, [[111, [[1, 1]]]]),
     rawStep(at(11), 99, [[112, [[1, 1]]]]),
-    // The client's own error notice (17) and file view (8): steps of a tool type with no call.
     rawStep(at(12), 17, [[24, [[3, [[2, "RESOURCE_EXHAUSTED: cider"]]]]]]),
     rawStep(at(13), 8, [[14, [[4, "a file the client viewed: cider"]]]]),
     assistantStep(at(14), { reply: "The gate hinge is rusted." }),
@@ -126,7 +124,6 @@ test("injected task notifications and agent messages are user entries of their o
     { role: "assistant", origin: null, error: false, text: "The gate hinge is rusted." },
   ]);
   assert.deepEqual(skipped(env), { unknown: 0, bad: 0, huge: 0 });
-  // What a person typed is what role user returns; the injected messages are found as dialogue and by their words.
   assert.deepEqual(
     env.store.readSession({ session: sessionOf(MAIN), whole: true, role: "user" }).items.map((item) => item.text),
     ["Why is the orchard gate stuck?"],
@@ -221,7 +218,6 @@ test("a run_command that reports a non-zero exit is a failed result and keeps it
       `${header(0)}Command output:\nCommand exited with code 9.\nthe log above is quoted`,
     ),
     toolStep(at(5), 132, call("c5", "make signal"), `${header(-1)}Command output:\nkilled`),
-    // Only a run_command's own report counts: a file the assistant viewed may hold such a line.
     toolStep(
       at(6),
       8,
@@ -239,7 +235,6 @@ test("a run_command that reports a non-zero exit is a failed result and keeps it
     [true, true, true],
   );
   assert.match(results[0]?.text ?? "", /Command exited with code 2\.[\s\S]*make: \*\*\* gate stuck/u);
-  // A long output is kept as its first and last bytes: the command's start and the final error.
   assert.match(
     results[1]?.text ?? "",
     /^Created At[\s\S]*warning: orchard row skipped[\s\S]*…[\s\S]*fatal: the gate would not open$/u,
@@ -302,7 +297,6 @@ test("a call's file or command is written before the rest of its arguments, so t
   );
   assert.equal(kept, `write_file ${already}`, "already first: as written");
   assert.equal(torn, `write_file ${notJson}`, "not JSON: as written");
-  // Said as a user finds it: the path of the long write is searchable.
   const found = env.store.searchSessions({ queries: ["plan.md"], limit: 20 });
   assert.equal(found.mode === "hits" ? found.hits.length : -1, 1);
 });

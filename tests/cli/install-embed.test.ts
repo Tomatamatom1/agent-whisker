@@ -74,7 +74,6 @@ test("the launcher carries the embedding settings after the extraction ones, and
   );
   assert.equal(probe({ AGENT_WHISKER_EMBED_MODEL: "runtime" }, '[ "$AGENT_WHISKER_EMBED_MODEL" = runtime ]'), 0);
   assert.equal(probe({ AGENT_WHISKER_EMBED_LOCAL: "" }, '[ -z "$AGENT_WHISKER_EMBED_LOCAL" ]'), 0);
-  // A launcher of an environment that sets none of them has no line for them.
   assert.equal(wrapperContent(fakeHost({ homeDir: "/unused" }), "/unused/.agent-whisker").includes("EMBED"), false);
 });
 
@@ -146,7 +145,6 @@ test("install refuses an embedding URL with a user name, a password or a credent
     assert.equal(refused.result.stdout.includes(SECRET), false, "the credential is shown");
     assert.equal(existsSync(launcherOf(machine.homeDir)), false, "a launcher was written");
   }
-  // A rerank URL's refusal keeps its own words: it names the key the key store keeps.
   const machine = fakeMachine(t);
   const rerank = machine.host({ env: { AGENT_WHISKER_RERANK_URL: `https://rerank.test/v1?token=${SECRET}` } });
   const refused = await installJson(rerank, ["--apply", "wrapper"], { keyStore: memoryKeyStore() });
@@ -169,7 +167,6 @@ test("an embedding URL without a credential passes, and one a launcher already c
     assert.ok(readFileSync(launcherOf(machine.homeDir), "utf8").includes(url));
   }
 
-  // A launcher exactly as install writes it, written for a harmless query, then the carried query changed in place.
   const machine = fakeMachine(t);
   const path = launcherOf(machine.homeDir);
   const store = memoryKeyStore();
@@ -297,7 +294,6 @@ test("the wrapper step warns of an embedding URL that is plain http to another m
   assert.ok(pending.byId.wrapper?.detail.includes(warning), pending.byId.wrapper?.detail ?? "");
   const applied = await installJson(machine.host({ env: lan }), ["--apply", "wrapper"], { keyStore: memoryKeyStore() });
   assert.equal(applied.byId.wrapper?.status, "applied", applied.byId.wrapper?.detail ?? "");
-  // A later install that does not set it sees the URL the launcher carries, and says so too.
   const later = await installJson(machine.host({ env: {} }), [], { keyStore: memoryKeyStore() });
   assert.equal(later.byId.wrapper?.status, "ok", later.byId.wrapper?.detail ?? "");
   assert.ok(later.byId.wrapper?.detail.includes(warning), later.byId.wrapper?.detail ?? "");

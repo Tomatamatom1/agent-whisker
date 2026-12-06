@@ -160,7 +160,6 @@ test("vectors of another model, or made by other revisions, are a warning, and d
 
 test("documents the endpoint refused for good are named, and not counted again as missing", async (t) => {
   const { row, run, endpoint } = await machine(t);
-  // The stage embeds the title first, so a text cut to half its length still starts with it.
   endpoint(
     embedFetch({
       concepts: CONCEPTS,
@@ -185,7 +184,6 @@ test("documents of a tier the stage never sends are not counted as missing, so t
   fileAt(join(homeDir, "private", "diary.md"), "# Diary\n\nA personal note about the bicycle.\n");
   assertExit(await run(["ingest", "private", "--tier", "personal"]), 0, "ingest personal");
   assertExit(await run(["index"]), 0, "index");
-  // Before anything is embedded the four open notes are what is missing, not the personal one.
   assert.deepEqual(await row(), {
     id: "embed",
     status: "warn",
@@ -193,7 +191,6 @@ test("documents of a tier the stage never sends are not counted as missing, so t
   });
   assertExit(await run(["index", "embed"]), 0, "index embed");
   assert.deepEqual(await row(), { id: "embed", status: "ok", detail: "test/embed: 0 ms; 4 documents embedded" });
-  // The stage widened to personal documents (a loopback address): the one it now sends is missing until it is embedded.
   const local = other({ ...TEST_EMBED_ENV, AGENT_WHISKER_EMBED_LOCAL: "on" });
   assert.deepEqual(await row(local), {
     id: "embed",
@@ -210,7 +207,6 @@ test("documents of a tier the stage never sends are not counted as missing, so t
     status: "ok",
     detail: "test/embed: 0 ms; 5 documents embedded",
   });
-  // And narrowed again, the personal vector is no longer wanted and nothing is missing.
   assert.equal((await row()).status, "ok");
   assert.equal(vectorRows(home).length, 5, "doctor drops nothing");
 });
@@ -225,7 +221,6 @@ test("a passage template other than the one the vectors were made with is a warn
     detail: `test/embed: 0 ms; the vectors were made with another passage template than AGENT_WHISKER_EMBED_PASSAGE_TEMPLATE gives, so search ignores them; ${AGAIN} again`,
   });
   assert.equal("passage" in vectorMeta(home), false, "doctor did not align meta with the other template");
-  // Vectors made with a template, and a stage that sends none.
   assertExit(
     await cli(withTemplate, ["index", "embed"], { keyStore: memoryKeyStore() }),
     0,
@@ -234,7 +229,6 @@ test("a passage template other than the one the vectors were made with is a warn
   assert.equal(vectorMeta(home).passage, "passage: {text}");
   assert.equal((await row(withTemplate)).detail, "test/embed: 0 ms; 4 documents embedded");
   assert.match((await row()).detail, /another passage template/);
-  // A query template changes no vector.
   const query = other({
     ...TEST_EMBED_ENV,
     AGENT_WHISKER_EMBED_PASSAGE_TEMPLATE: "passage: {text}",

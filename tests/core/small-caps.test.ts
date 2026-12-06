@@ -61,7 +61,6 @@ test("a PDF with letter-spaced small capitals is found by the joined word and a 
       `search ${word}`,
     );
   }
-  // The stored pieces still match every document, so the pieces of the Markdown and text files are as written.
   assert.deepEqual(matchDocs(home, "ILD"), [pdf.docId, note.docId, text].sort());
   assert.deepEqual(matchDocs(home, "ORK"), [pdf.docId, note.docId, text].sort());
   assert.deepEqual(matchDocs(home, "wildguard"), [pdf.docId]);
@@ -89,7 +88,6 @@ test("all-caps prose in a document that passes the guard gains only the words th
   assert.ok(converted.includes("acopy"), "A COPY is a pair, so its joined word is indexed");
   assert.ok(converted.includes("makeacopy"), "the all-caps word before a pair joins a window");
 
-  // The same text as a Markdown note in another store: the converted index holds exactly the joined words more.
   const other = setupSearch(t);
   ingestScoped(other.store, other.dir, "prose", prose);
   other.store.syncIndex();
@@ -131,8 +129,6 @@ test("an index built before small-caps is rebuilt at the next sync and then equa
   assert.ok(freshTerms.includes("wildguardtest"));
   assert.equal(fresh.meta.view_rev, INDEX_VIEW_REV);
 
-  // Turn the index into what the code before this rule wrote: the previous view revision, and the chunks of every
-  // converted document tokenized without the joined words.
   const db = new DatabaseSync(indexPath(home), { timeout: 5000 });
   try {
     db.exec("UPDATE index_meta SET value = 'v1' WHERE key = 'view_rev'");
@@ -163,7 +159,6 @@ test("an index built before small-caps is rebuilt at the next sync and then equa
   assert.deepEqual(comparable(rebuilt), comparable(fresh));
   assert.deepEqual(indexedTerms(home), freshTerms, "the rebuilt index holds the terms of a fresh one");
   assert.deepEqual(store.syncIndex(), { upToDate: true });
-  // And a rebuild from scratch of the same library is the same index again.
   store.syncIndex({ rebuild: true });
   assert.deepEqual(indexedTerms(home), freshTerms);
   assert.deepEqual(comparable(readIndex(home)), comparable(fresh));

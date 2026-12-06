@@ -86,7 +86,6 @@ test("personal text goes only with the local switch on and a loopback address; t
   }
   const maybe = embedSettings({ [EMBED_ENV.url]: url, [EMBED_ENV.model]: "m", [EMBED_ENV.local]: "maybe" });
   assert.match(JSON.stringify(maybe), /neither on .* nor off/);
-  // The refusal names the address without its credentials or query string.
   const cloud = embedSettings({
     [EMBED_ENV.url]: "https://user:hunter2@embed.test/v1/embeddings?key=sekrit",
     [EMBED_ENV.model]: "m",
@@ -214,7 +213,6 @@ test("an answer that is not one usable vector for each text is refused as malfor
     assert.match(answer.reason, /was not one usable vector for each text/, what);
     assert.equal(answer.refused, false, what);
   }
-  // A vector of the longest accepted length is fine.
   const longest = await embedTexts(
     { fetch: body({ data: [row(0, Array(EMBED_MAX_DIMS).fill(1))] }) },
     TARGET,

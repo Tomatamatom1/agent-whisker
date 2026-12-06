@@ -147,7 +147,6 @@ test("with the stage on, index repair makes the vectors again, byte for byte, an
   assert.match(before, /^4 rows /);
   const sent = embedRequests(host).length;
 
-  // The index and the sessions are said before the first request: the vectors may take long.
   let saidFirst = "";
   const inner = embedFetch({ concepts: CONCEPTS });
   endpoint((url, init) => {
@@ -207,7 +206,6 @@ test("index repair --json adds the sync's own object as vectors, only with the s
     ms: 0,
   });
 
-  // The same home, the stage off: the lines and the keys it had before the stage, no request, no vectors.db.
   const quiet = other({});
   const text = await quiet.run(["index", "repair"]);
   assertExit(text, 0, "index repair, not configured");
@@ -244,7 +242,6 @@ test("a refused configuration is one line, and the repair still succeeds without
 
 test("an endpoint that fails part-way leaves what it embedded, says the vectors are incomplete, and exits 1", async (t) => {
   const { home, run, endpoint, hosts } = await setup(t, { notes: BIG_NOTES });
-  // The first plan's two notes are 19 requests; every request after them finds the endpoint down.
   endpoint(endpointReplying((nth) => (nth < 19 ? "vectors" : "refuse")));
   const failed = await run(["index", "repair"]);
   assertExit(failed, 1, "index repair with the endpoint failing part-way");
@@ -269,7 +266,6 @@ test("an endpoint that fails part-way leaves what it embedded, says the vectors 
   assert.equal(json.vectors.state, "failed");
   assert.deepEqual(json.vectors.pending, { documents: 4, chunks: 600 }, "a second repair starts from nothing again");
 
-  // The next `index embed` goes on from there and completes.
   endpoint(embedFetch({ concepts: CONCEPTS }));
   assertExit(await run(["index", "embed"]), 0, "index embed after the repair");
   assert.equal(vectorRows(home).length, 4);
@@ -284,7 +280,6 @@ test("a SIGINT or SIGTERM ends the repair, and index embed, between two document
     const { home, host, run, endpoint, hosts } = await setup(t, { notes: BIG_NOTES });
     const terminal = fakeTty(false);
     host.tty = terminal.tty;
-    // The signal falls at the request fireAt of a command: the first plan's 300 chunks are 19 requests.
     let sent = 0;
     let fireAt = 24;
     const inner = embedFetch({ concepts: CONCEPTS });
@@ -305,7 +300,6 @@ test("a SIGINT or SIGTERM ends the repair, and index embed, between two document
     assert.equal(vectorRows(home).length, 2, `${signal}: the first plan's documents were kept`);
     assert.equal(terminal.listening(), 0, `${signal}: no signal listener is left`);
 
-    // index embed goes on from there, and stops the same way when the signal falls in its first plan.
     sent = 0;
     fireAt = 10;
     const again = await run(["index", "embed"]);

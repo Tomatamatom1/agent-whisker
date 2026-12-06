@@ -79,7 +79,6 @@ export const indexCommand: Command = {
       if (statusRequested) {
         const status = store.indexStatus();
         const vectors = store.vectorStatus();
-        // A store that never embedded has no vectors line and no vectors field: the stage off changes nothing.
         writeResult(ctx, vectors.present ? { ...status, vectors } : status, [
           ...statusText(status),
           ...vectorsText(vectors),
@@ -245,7 +244,6 @@ async function repair(ctx: CommandContext): Promise<number> {
     ...syncText(rebuilt.index),
     sessionsText(rebuilt.sessions),
   ];
-  // The lexical part is done and the vectors may take long: in text mode it is said before they start.
   const early = embedSettings(ctx.host.env).state === "on" && !ctx.json;
   if (early) writeResult(ctx, null, lexical);
   const { result, interrupted } = await syncWithProgress(ctx);

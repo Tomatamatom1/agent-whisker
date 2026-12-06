@@ -586,7 +586,6 @@ function leadingPaths(args: string): string {
   try {
     JSON.parse(args);
   } catch {
-    // Not JSON: there are no members to order.
     return args;
   }
   const members = topLevelMembers(args);

@@ -122,7 +122,6 @@ export function callTool(
   try {
     probeStore({ home });
   } catch {
-    // Not a store: openStore says so in its own words, and no request is sent for it.
     return onStore(undefined);
   }
   return prepareLibrarySemantic(checked, context.host).then(onStore);

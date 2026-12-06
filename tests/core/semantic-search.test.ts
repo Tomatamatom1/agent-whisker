@@ -66,7 +66,6 @@ test("a search without a semantic field is exactly what it was, with the vectors
   assert.deepEqual(after.map(strip), before.map(strip), "the vectors change nothing for a search that does not ask");
   for (const json of after) assert.doesNotMatch(json, /semantic/);
 
-  // And through the shared entry point, with the stage unconfigured, off for the call, or the environment lacking it.
   const env = { AGENT_WHISKER_RERANK: "off" };
   for (const query of [{ queries: ["bicycle"] }, { queries: ["bicycle"], rerank: false }]) {
     const pending = startLibrarySearch(store, { ...USER_OPEN, ...query }, env);
@@ -114,7 +113,6 @@ test("a hit both lists found takes both ranks, and a hit only the semantic list 
   );
   assert.ok(found.hits.slice(1).every((hit) => hit.matchedQueries.length === 0));
 
-  // Two queries: the semantic list is one list, not one per query, and the bicycle note matches only the first.
   const two = await semanticFor(host, "bicycle chain", "wick trimming");
   const both = store.search({ ...USER_OPEN, queries: ["bicycle chain", "wick trimming"], semantic: two });
   const byId = new Map(both.hits.map((hit) => [hit.docId, hit]));
@@ -156,7 +154,6 @@ test("the best chunk of a long document is the one that comes back, with its ord
 
 test("the scan scores chunks as a plain loop over the stored bytes does, best first, ties by scope, id and ordinal", async (t) => {
   const { dir, home, store } = setupSearch(t);
-  // Duplicated notes give equal scores, so the tie order is visible.
   for (const copy of ["a", "b", "c"]) ingestScoped(store, dir, `copy-${copy}`, `# Copy\n\nthe same bicycle words\n`);
   for (const [name, text] of Object.entries(NOTES)) ingestScoped(store, dir, name, text);
   ingestScoped(
@@ -207,7 +204,6 @@ test("the scan scores chunks as a plain loop over the stored bytes does, best fi
     assert.ok(scanned.applied);
     assert.deepEqual(scanned.chunks, expected.slice(0, limit), `limit ${limit}`);
   }
-  // A document that is not eligible, or whose key differs, is left out.
   const some = new Map([...eligible].slice(0, 3));
   const [firstKey, firstValue] = [...some][0] ?? [];
   assert.ok(firstKey !== undefined && firstValue !== undefined);
@@ -307,7 +303,6 @@ test("when the stage cannot apply the search is the lexical one and says why", a
     assert.ok(found.hits.every((hit) => hit.semantic === undefined));
   }
 
-  // Vectors made by other revisions of the code.
   const db = new DatabaseSync(vectorsPath(home));
   db.prepare("UPDATE meta SET value = 'e0' WHERE key = 'embed_rev'").run();
   db.close();
@@ -315,7 +310,6 @@ test("when the stage cannot apply the search is the lexical one and says why", a
   assert.match(old.semantic?.applied === false ? old.semantic.reason : "", /other revisions of the code/);
   assert.equal(JSON.stringify(old.hits), lexical);
 
-  // A vectors.db this code cannot read is a reason, not a failure of the search.
   store.close();
   const { openStore } = await import("../../packages/core/src/store.ts");
   const newer = new DatabaseSync(vectorsPath(home));
@@ -339,7 +333,6 @@ test("a store that never embedded gets no vectors file from a search, which says
   assert.match(found.semantic?.applied === false ? found.semantic.reason : "", /^no vectors yet/);
   assert.equal(found.hits.length, 1);
   assert.equal(existsSync(vectorsPath(home)), false, "a search never creates vectors.db");
-  // With the index behind and not caught up, nothing is scanned either.
   const behind = setupSearch(t);
   const skipped = behind.store.search({
     ...USER_OPEN,
