@@ -8,6 +8,7 @@ import {
   installService,
   type RecordedFailure,
   type RecordedSessions,
+  type RecordedVectors,
   runService,
   ServiceError,
   type ServiceState,
@@ -22,6 +23,7 @@ import {
   CliError,
   type Command,
   type CommandContext,
+  counted,
   describeError,
   displayField,
   EXIT,
@@ -84,8 +86,9 @@ async function run(ctx: CommandContext): Promise<number> {
 }
 
 /**
- * `service status`: serviceStatus unchanged (--json), or one sentence: whether it is running, its pid, when the last
- * tick ran and how long it took, its result, the last error, and what the session half last did (describeState).
+ * `service status`: serviceStatus unchanged (--json, where the vector half's report is state.lastVectors), or one
+ * sentence: whether it is running, its pid, when the last tick ran and how long it took, its result, the last error,
+ * what the session half last did and what the vector half last did (describeState).
  */
 function status(ctx: CommandContext): number {
   const found = serviceStatus(ctx.host);
@@ -173,8 +176,9 @@ function ensureSentence(value: EnsureOutcome | { status: "failed"; error: { code
 
 /**
  * The second half of the status sentence: pid and start time (when running), the last tick's time and how long that
- * round took, its result, the last error, and what the session half last did. Without service.json it says the service
- * has not run yet; a state file without lastRoundMs or lastSessions (an earlier service's), or with one of another
+ * round took, its result, the last error, what the session half last did and, when the semantic stage has run, what
+ * the vector half last did. Without service.json it says the service has not run yet; a state file without lastRoundMs,
+ * lastSessions or lastVectors (an earlier service's, or one of a service without the stage), or with one of another
  * form (stateFields skips it), prints without them. A last error of another form reads as none.
  */
 function describeState(state: ServiceState | null, running: boolean): string {
@@ -188,6 +192,7 @@ function describeState(state: ServiceState | null, running: boolean): string {
   const error = fields.lastError;
   parts.push(error === undefined ? "last error: none" : `last error: ${describeFailure(error)}`);
   if (fields.lastSessions !== undefined) parts.push(`sessions: ${describeSessions(fields.lastSessions)}`);
+  if (fields.lastVectors !== undefined) parts.push(`vectors: ${describeVectors(fields.lastVectors)}`);
   return parts.join("; ");
 }
 
@@ -212,6 +217,23 @@ function describeSessions(report: RecordedSessions): string {
   const missing = report.missing.length === 0 ? "" : `, no directory for ${listOf(report.missing)}`;
   const off = report.off.length === 0 ? "" : `, ${listOf(report.off)} off`;
   return `${counts}${missing}${off} at ${iso(report.atMs)}`;
+}
+
+/**
+ * The vector half's report as words: `<state> with <model>, embedded <n> documents (<m> chunks)`, then `, <n> failed`
+ * for documents the endpoint would not take, the failure's reason after a failed half, and what is pending
+ * (`nothing pending`, or its documents and chunks), with the time it ended.
+ */
+function describeVectors(report: RecordedVectors): string {
+  const { embedded, failed, pending } = report;
+  const done = `embedded ${counted(embedded.documents, "document")} (${counted(embedded.chunks, "chunk")})`;
+  const refused = failed === 0 ? "" : `, ${failed} failed`;
+  const left =
+    pending.documents === 0 && pending.chunks === 0
+      ? "nothing pending"
+      : `${counted(pending.documents, "document")} (${counted(pending.chunks, "chunk")}) pending`;
+  const why = report.reason === undefined ? "" : `: ${displayField(oneLine(report.reason))}`;
+  return `${report.state} with ${displayField(oneLine(report.model))}${why}, ${done}${refused}, ${left}, at ${iso(report.atMs)}`;
 }
 
 /** syncIndex's result as a few human-readable words. */

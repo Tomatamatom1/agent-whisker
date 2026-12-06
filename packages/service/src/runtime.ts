@@ -1,12 +1,16 @@
 // Run background indexing, query service status and provide best-effort nudges.
 // The service lock enforces one instance; session-sync and compaction failures do not undo completed document indexing.
 // What a round writes about itself (service.json, its log lines) is best effort: a round never ends the service by it.
+// When the semantic stage is configured, each round ends with a vector half that embeds what the index holds and
+// vectors.db lacks (core's syncVectors); it never holds the store across the endpoint's work, and its failure, the
+// endpoint being down above all, never ends the service or delays the next round's indexing by more than its request.
 
 import { existsSync, rmSync } from "node:fs";
 import {
   type AgentsSetting,
   type CompactFile,
   type CompactResult,
+  embedSettings,
   type Host,
   isoTime,
   nudgeStore,
@@ -17,6 +21,7 @@ import {
   StoreError,
   type SyncIndexResult,
   sessionRoots,
+  syncVectors,
 } from "@agent-whisker/core";
 import {
   ensureRunDirectory,
@@ -37,6 +42,7 @@ import type {
   ServiceSessionsReport,
   ServiceState,
   ServiceStatus,
+  ServiceVectorsReport,
 } from "./types.ts";
 
 /** Work-check interval in milliseconds: 2000. */
@@ -47,6 +53,13 @@ const DEFAULT_IDLE_MS = 60_000;
 
 /** Least time between compaction attempts on one database: 7 days. A busy attempt does not count. */
 const COMPACT_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * Longest a round's vector half goes on starting plans: 30000 milliseconds, as syncVectors checks it between plans, so
+ * a batch under way finishes. Work left then makes the next round start on the next tick, so a library embeds in
+ * the background in pieces, and nothing waits on the half longer than a batch.
+ */
+const VECTOR_BUDGET_MS = 30_000;
 
 /** Maximum Node timer delay: 2^31-1 milliseconds. Reject larger values, which setTimeout treats as 1 ms. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
@@ -68,7 +81,9 @@ const MAX_TIMER_MS = 2 ** 31 - 1;
  * Hold an exclusive service.lock transaction throughout; openStore's shared store lock lasts only
  * for each round, leaving maintenance unblocked between ticks. Create run/ (0700), service.lock
  * and service.json; rounds update document/session indexes, read harness session files and may compact the derived
- * indexes (compactHalf); log via host.err.
+ * indexes (compactHalf); with the semantic stage configured (AGENT_WHISKER_EMBED_URL and _MODEL in host.env) each round
+ * then embeds what vectors.db lacks through the endpoint (vectorHalf), the one place the service sends text out and
+ * waits on the network; log via host.err.
  */
 export async function runService(host: Host, options: RunServiceOptions): Promise<RunServiceOutcome> {
   const tickMs = checkInterval("tickMs", options.tickMs ?? DEFAULT_TICK_MS);
@@ -119,8 +134,8 @@ type Attempts = Map<CompactFile, { atMs: number; busy: boolean }>;
  */
 type Failures = { line: string | null; rounds: number; sinceMs: number; runSinceMs: number };
 
-/** This process's Failures of each half: the document half (a failed round) and the session half. */
-type Halves = { round: Failures; sessions: Failures };
+/** This process's Failures of each half: the document half (a failed round), the session half and the vector half. */
+type Halves = { round: Failures; sessions: Failures; vectors: Failures };
 
 /** Validated timing settings for serve. */
 type Timing = {
@@ -140,7 +155,10 @@ type Timing = {
  * Abort clears its timer immediately, leaving no timers on stop. Run when nudge mtime changes,
  * not only increases, so clock rollback does not hide a nudge until idleMs. Sample before work so
  * nudges arriving during work trigger another round. The startup round consumes pre-start nudges.
- * Also run after idleMs since the previous round start, or if the clock moves before that start.
+ * Also run after idleMs since the previous round start, or if the clock moves before that start, and on the next tick
+ * after a round whose vector half stopped with work left (vectorHalf). A round is runRound and then, when its document
+ * half succeeded, that vector half. An abort ends a vector half under way at once (what it embedded stays), so the
+ * loop ends as soon as it does.
  * On win32 a file `run/stop` at a tick ends the loop like an abort, after removing the file.
  */
 async function serve(host: Host, home: string, paths: ServicePaths, timing: Timing): Promise<"stopped"> {
@@ -159,9 +177,20 @@ async function serve(host: Host, home: string, paths: ServicePaths, timing: Timi
   const halves: Halves = {
     round: { line: null, rounds: 0, sinceMs: 0, runSinceMs: 0 },
     sessions: { line: null, rounds: 0, sinceMs: 0, runSinceMs: 0 },
+    vectors: { line: null, rounds: 0, sinceMs: 0, runSinceMs: 0 },
+  };
+  // Whether the last round's vector half stopped with work left: the next tick then runs a round without a nudge or idleMs.
+  let more = false;
+  // runRound is synchronous, so the first round is done before this function first waits, as runService promises.
+  const round = async (): Promise<void> => {
+    state = runRound(host, home, paths, state, timing, attempts, halves);
+    ({ state, more } =
+      state.lastError === null
+        ? await vectorHalf(host, home, paths, state, timing, halves.vectors)
+        : { state, more: false });
   };
   let seenNudge = nudgeMtime(paths);
-  if (!signal?.aborted) state = runRound(host, home, paths, state, timing, attempts, halves);
+  if (!signal?.aborted) await round();
   while (!signal?.aborted) {
     await pause(tickMs, signal);
     if (signal?.aborted) break;
@@ -175,9 +204,9 @@ async function serve(host: Host, home: string, paths: ServicePaths, timing: Timi
     const lastRun = state.lastRunMs ?? state.startedMs;
     const nudged = nudge !== null && nudge !== seenNudge;
     const idle = now - lastRun >= idleMs || now < lastRun;
-    if (!nudged && !idle) continue;
+    if (!nudged && !idle && !more) continue;
     seenNudge = nudge;
-    state = runRound(host, home, paths, state, timing, attempts, halves);
+    await round();
   }
   log(host, "service stopped");
   return "stopped";
@@ -261,6 +290,80 @@ function runRound(
   lines.unshift(succeededAgain(halves.round, "service round"));
   for (const line of lines) if (line !== null) logQuietly(host, line);
   return succeeded;
+}
+
+/**
+ * The vector half of a round: when the semantic stage is configured (embedSettings on; not configured and refused
+ * cost nothing and leave the state as it was, with no lastVectors), embed what the index holds and vectors.db lacks
+ * through core's syncVectors for at most VECTOR_BUDGET_MS, then record the result in lastVectors, written as soon as the
+ * half ends. The store opens for each step (plan, apply) and closes before the endpoint is asked again, so no shared
+ * lock is held while it works; timing.signal ends the half under way, keeping what was embedded (paused). Return the
+ * new state and whether the next round should start on the next tick: only when the half ended paused with work left.
+ * Nothing here ends the service: an endpoint that is down ends the half failed with core's reason, and a store step that
+ * throws (maintenance, a damaged or newer vectors.db), whatever it throws, is recorded as failed with its code and
+ * message, no counts (what the half wrote before it is not counted) and the last plan's pending. A failure is logged
+ * once while its reason stays the same (failedAgain) and the retry is the round's normal pace, an idle round or a
+ * nudge; the first half after failures says it succeeded (succeededAgain). Paused and done write no line. A request
+ * that does not answer holds the next round up to its deadline (Host.embedTimeouts.batchMs, 120 s), as the round's own
+ * work holds it.
+ */
+async function vectorHalf(
+  host: Host,
+  home: string,
+  paths: ServicePaths,
+  previous: ServiceState,
+  timing: Pick<Timing, "observers" | "agents" | "signal">,
+  failures: Failures,
+): Promise<{ state: ServiceState; more: boolean }> {
+  const settings = embedSettings(host.env);
+  if (settings.state !== "on") return { state: previous, more: false };
+  const { observers, agents, signal } = timing;
+  const withStore = <T>(step: (store: Pick<Store, "planVectors" | "applyVectors">) => T): T => {
+    const store = openStore({ observers, home, check: false, yieldCheck: false, agents });
+    try {
+      return step(store);
+    } finally {
+      store.close();
+    }
+  };
+  let pending = { documents: 0, chunks: 0 };
+  let report: Omit<ServiceVectorsReport, "atMs">;
+  try {
+    const result = await syncVectors(host, withStore, {
+      budgetMs: VECTOR_BUDGET_MS,
+      ...(signal === undefined ? {} : { signal }),
+      onProgress: (left) => {
+        pending = left;
+      },
+    });
+    if (result.state === "not-configured" || result.state === "refused") return { state: previous, more: false };
+    report = {
+      state: result.state,
+      model: result.model,
+      embedded: result.embedded,
+      failed: result.failed,
+      pending: result.pending,
+      ...(result.reason === undefined ? {} : { reason: result.reason }),
+    };
+  } catch (error) {
+    report = {
+      state: "failed",
+      model: settings.model,
+      embedded: { documents: 0, chunks: 0 },
+      failed: 0,
+      pending,
+      reason: describe(failureOf(error)),
+    };
+  }
+  const atMs = host.now();
+  const line =
+    report.state === "failed"
+      ? failedAgain(failures, `service vector sync failed: ${oneLine(report.reason ?? "")}`, atMs)
+      : succeededAgain(failures, "service vector sync");
+  const state: ServiceState = { ...previous, lastVectors: { atMs, ...report } };
+  publish(paths, state);
+  if (line !== null) logQuietly(host, line);
+  return { state, more: report.state === "paused" };
 }
 
 /**
@@ -468,9 +571,9 @@ function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
 
 /**
  * Write `<ISO time> agent-whisker <text>` to host.err (service.log under LaunchAgent).
- * Logs do not rotate, so log only start/stop, a half's failure when it differs from the one that half last wrote, the
- * first success after failures, crashes and compaction outcomes (at most one line per database per compaction
- * interval). Use host.now() because launchd adds no timestamps.
+ * Logs do not rotate, so log only start/stop, a half's failure (the vector half's included) when it differs from the one
+ * that half last wrote, the first success after failures, crashes and compaction outcomes (at most one line per
+ * database per compaction interval). Use host.now() because launchd adds no timestamps.
  */
 function log(host: Host, text: string): void {
   host.err(`${new Date(host.now()).toISOString()} agent-whisker ${text}\n`);

@@ -26,6 +26,25 @@ export type ServiceSessionsReport =
   | { atMs: number; error: { code: string; message: string; sinceMs?: number } };
 
 /**
+ * What the vector half of a round did (the semantic stage, core's syncVectors), atMs being host.now() when it ended:
+ * core's VectorSyncResult without its duration. state is done (nothing pending), paused (the 30 s budget or a stop
+ * ended it with work left, so the next round starts on the next tick) or failed (the endpoint failed three requests in
+ * a row, or a store step threw: reason says which). model is the model the half embedded for; embedded and failed are
+ * what this half alone embedded and recorded as failed (documents the endpoint would not take, which are not tried
+ * again until their text or the model changes); pending is what was left when it ended. After a store step's error,
+ * embedded and failed are zero (what the half wrote before it is not counted) and pending is the last plan's.
+ */
+export type ServiceVectorsReport = {
+  atMs: number;
+  state: "done" | "paused" | "failed";
+  model: string;
+  embedded: { documents: number; chunks: number };
+  failed: number;
+  pending: { documents: number; chunks: number };
+  reason?: string;
+};
+
+/**
  * Contents of `<home>/run/service.json`, published atomically by temporary-file rename.
  * pid is the lock-holder's process.pid for display only; running state uses the lock, since PIDs
  * are reused. startedMs is host.now() after locking and before work, in Unix milliseconds; each
@@ -36,8 +55,11 @@ export type ServiceSessionsReport =
  * was given it; absent when it was not given, and in a file an earlier service wrote. lastRoundMs is how long the
  * latest round took, in milliseconds, success or failure. lastSessions is the latest session half's report, kept
  * through rounds that did not reach it (a failed document half, or none yet). Those two are absent until this process's
- * first round, with a wrong agent list (lastSessions), and in a file an earlier service wrote. Stop leaves the final
- * state unchanged; status separately checks the lock to determine whether the service is still running.
+ * first round, with a wrong agent list (lastSessions), and in a file an earlier service wrote. lastVectors is the latest
+ * vector half's report, written when that half ends, after the round's own fields: absent until a half ran, so also
+ * when the semantic stage is not configured or is refused, and in a file an earlier service wrote; a service start
+ * forgets it, since the file is rewritten whole. Stop leaves the final state unchanged; status separately checks the
+ * lock to determine whether the service is still running.
  */
 export type ServiceState = {
   pid: number;
@@ -48,6 +70,7 @@ export type ServiceState = {
   version?: string;
   lastRoundMs?: number;
   lastSessions?: ServiceSessionsReport;
+  lastVectors?: ServiceVectorsReport;
 };
 
 /**

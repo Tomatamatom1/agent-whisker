@@ -206,12 +206,24 @@ export type RecordedSessions =
     }
   | { atMs: number | undefined; failure: RecordedFailure };
 
+/** What the vector half last did, as stateFields reads lastVectors (types.ts's ServiceVectorsReport, checked). */
+export type RecordedVectors = {
+  atMs: number;
+  state: "done" | "paused" | "failed";
+  model: string;
+  embedded: { documents: number; chunks: number };
+  failed: number;
+  pending: { documents: number; chunks: number };
+  reason?: string;
+};
+
 /** The fields of service.json beyond the process's own that status and doctor show, as stateFields gives them. */
 type StateFields = {
   version: string | undefined;
   lastRoundMs: number | undefined;
   lastError: RecordedFailure | undefined;
   lastSessions: RecordedSessions | undefined;
+  lastVectors: RecordedVectors | undefined;
 };
 
 /**
@@ -219,8 +231,10 @@ type StateFields = {
  * wrote, of another form: each field of its documented form (types.ts's ServiceState), undefined when it is absent or
  * of any other form, so a reader skips it rather than fails. version a string; lastRoundMs a finite number; lastError
  * an object with a string code; lastSessions an object with a finite atMs and either an error of that form or the
- * four counts (finite numbers) and missing (and off, when present) as arrays of strings. Times that are not finite
- * numbers are undefined. Pure; for `service status` and doctor's service row.
+ * four counts (finite numbers) and missing (and off, when present) as arrays of strings; lastVectors an object with a
+ * finite atMs, a state of done, paused or failed, a string model, finite counts (embedded and pending as documents and
+ * chunks, failed) and a reason that is a string when present. Times that are not finite numbers are undefined. Pure;
+ * for `service status` and doctor's service row.
  */
 export function stateFields(state: ServiceState | null): StateFields {
   const value = (state ?? {}) as Record<string, unknown>;
@@ -229,6 +243,7 @@ export function stateFields(state: ServiceState | null): StateFields {
     lastRoundMs: finite(value.lastRoundMs),
     lastError: failureOf(value.lastError, isPlainObject(value.lastError) ? value.lastError.atMs : undefined),
     lastSessions: sessionsOf(value.lastSessions),
+    lastVectors: vectorsOf(value.lastVectors),
   };
 }
 
@@ -265,6 +280,28 @@ function sessionsOf(value: unknown): RecordedSessions | undefined {
   if (files === undefined || parsed === undefined || unchanged === undefined || removed === undefined) return undefined;
   if (!strings(value.missing) || (value.off !== undefined && !strings(value.off))) return undefined;
   return { atMs, files, parsed, unchanged, removed, missing: value.missing, off: value.off ?? [] };
+}
+
+/** lastVectors as RecordedVectors, or undefined when it is not of the form the vector half writes. */
+function vectorsOf(value: unknown): RecordedVectors | undefined {
+  if (!isPlainObject(value)) return undefined;
+  const { state, model, reason } = value;
+  const atMs = finite(value.atMs);
+  const failed = finite(value.failed);
+  const embedded = counts(value.embedded);
+  const pending = counts(value.pending);
+  if (state !== "done" && state !== "paused" && state !== "failed") return undefined;
+  if (atMs === undefined || failed === undefined || embedded === undefined || pending === undefined) return undefined;
+  if (typeof model !== "string" || (reason !== undefined && typeof reason !== "string")) return undefined;
+  return { atMs, state, model, embedded, failed, pending, ...(reason === undefined ? {} : { reason }) };
+}
+
+/** A document count and a chunk count, or undefined when value is not an object of two finite numbers so named. */
+function counts(value: unknown): { documents: number; chunks: number } | undefined {
+  if (!isPlainObject(value)) return undefined;
+  const documents = finite(value.documents);
+  const chunks = finite(value.chunks);
+  return documents === undefined || chunks === undefined ? undefined : { documents, chunks };
 }
 
 /**
