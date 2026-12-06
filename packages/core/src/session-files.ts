@@ -8,7 +8,9 @@
 // final line, and reads bounded chunks because tool results can make files hundreds of megabytes.
 //
 // Emit user and assistant text, tool calls and the agent program's own summaries for indexing, and the titles a source
-// gives a session. Of tool results only failed ones and those of the row's web lookups become entries, as excerpts;
+// gives a session; user text includes what the program delivered to a session at work (a prompt typed while the agent
+// was busy, a notice that a task ended, another agent's message), each of an origin. Of tool results only failed ones
+// and those of the row's web lookups become entries, as excerpts;
 // every result, and the ids that tie results to their calls, is exposed separately for session reads. Known token
 // shapes are redacted in every text retained: entries of each role and titles. Omit reasoning, system and developer
 // messages, and images.
@@ -142,7 +144,9 @@ export const SESSION_SOURCES = [
   {
     id: "claude",
     name: "Claude Code",
-    rev: 3,
+    // rev 4 keeps what Claude Code delivers to a running session: a queued prompt, a task notification, another
+    // agent's message (CLAUDE_DELIVERIES).
+    rev: 4,
     root: { variable: "CLAUDE_CONFIG_DIR", reading: claudeReading, home: [".claude"], leaf: "projects" },
     reader: { kind: "lines", fileNamePrefix: "", line: claudeLine, links: claudeLinks },
     mainDepth: 2,
@@ -1160,12 +1164,17 @@ function summaryOf(content: unknown): LineItem | null {
   return text === null ? null : { kind: "summary", text, since: 2 };
 }
 
-// Recognized but unindexed Claude Code types. Other non-message types are unknown.
+// Recognized but unindexed Claude Code types. Other non-message types are unknown. api-request-route, data-flow-records,
+// agent-setting and worktree-state are bookkeeping of the program's own: which route and kind of credential a request
+// took, the trail of what data a response listed, which --agent a session runs as, and the git worktree it entered.
+// api-request-route has a field named credential; it is never read, so nothing a future version puts there is kept.
 const CLAUDE_IGNORED: ReadonlySet<string> = new Set([
   "agent-color",
   "agent-name",
+  "agent-setting",
   "api-request",
   "api-request-blob",
+  "api-request-route",
   "api-request-shape",
   "artifact-autoreact-ledger",
   "artifact-comment-monitor",
@@ -1173,6 +1182,7 @@ const CLAUDE_IGNORED: ReadonlySet<string> = new Set([
   "attachment",
   "bridge-session",
   "cost-state",
+  "data-flow-records",
   "file-history-delta",
   "file-history-snapshot",
   "fork-context-ref",
@@ -1188,13 +1198,63 @@ const CLAUDE_IGNORED: ReadonlySet<string> = new Set([
   "summary",
   "system",
   "tools-used",
+  "worktree-state",
 ]);
+
+/**
+ * The deliveries Claude Code makes into a session at work that are kept, by the kind of origin they name: the origin of
+ * the user entry each becomes (null for the person's own words). A kind that is not here is not kept: auto-continuation,
+ * which only tells the agent that its usage limit reset, or one a later version adds.
+ */
+const CLAUDE_DELIVERIES: ReadonlyMap<string, LineItem["origin"] | null> = new Map([
+  ["human", null],
+  ["peer", "agent-message"],
+  ["coordinator", "agent-message"],
+  ["task-notification", "task-notification"],
+]);
+
+/** The kind of origin a queued command (attachment/queued_command) is when it names none: its commandMode says. */
+const CLAUDE_QUEUED_MODES: ReadonlyMap<string, string> = new Map([
+  ["prompt", "human"],
+  ["task-notification", "task-notification"],
+]);
+
+/** The kind of origin a delivery names: the `kind` of its origin field, or the field itself when it is a string. Pure. */
+function deliveryKind(origin: unknown): string | undefined {
+  const kind = isRecord(origin) ? origin.kind : origin;
+  return typeof kind === "string" ? kind : undefined;
+}
+
+/**
+ * The user item of a delivery of this content and origin kind (CLAUDE_DELIVERIES): its text is a string, or the text
+ * blocks of a list joined by newlines. No item for a kind that is no one's words, and null (bad, as any known line
+ * without its field) for content of a kept kind that holds no text field. The item arrived mid-turn (LineItem.arrived)
+ * and began with revision 4 of the row (LineItem.since). Pure.
+ */
+function delivered(content: unknown, kind: string | undefined): LineItem[] | null {
+  if (kind === undefined || !CLAUDE_DELIVERIES.has(kind)) return [];
+  const text =
+    typeof content === "string"
+      ? content
+      : Array.isArray(content)
+        ? content
+            .filter((block) => isRecord(block) && block.type === "text" && typeof block.text === "string")
+            .map((block) => String(block.text))
+            .join("\n")
+        : null;
+  if (text === null) return null;
+  const origin = CLAUDE_DELIVERIES.get(kind) ?? null;
+  return [{ kind: "user", text, arrived: true, since: 4, ...(origin === null ? {} : { origin }) }];
+}
 
 /**
  * Interpret Claude Code user and assistant messages. For user content, emit text
  * and separate tool results, ignoring images and harness-injected meta messages; a
  * compact-summary message (isCompactSummary) is the program's summary. For assistants,
- * join adjacent text and keep tool_use calls; drop reasoning. A custom-title line is
+ * join adjacent text and keep tool_use calls; drop reasoning. What the program delivers to a session at work
+ * (CLAUDE_DELIVERIES) is a user entry of its origin: a queued_command attachment (the person's prompt typed while the
+ * agent was busy, a task notification, a message from another session or from a coordinator) and an isMeta user line
+ * that names an origin of another's words; every other attachment and isMeta line is dropped. A custom-title line is
  * the user's title, an ai-title line the generated one. Extract timestamp, cwd,
  * sessionId, and isSidechain as available. CLAUDE_IGNORED lists other recognized types.
  */
@@ -1209,8 +1269,19 @@ function claudeLine(value: Record<string, unknown>): LineVerdict {
       const summary = summaryOf(message.content);
       return summary === null ? BAD : ok(value, [summary], facts);
     }
-    if (type === "user" && value.isMeta === true) return ok(value, [], facts);
+    if (type === "user" && value.isMeta === true) {
+      // An injected line is kept only as a delivery that names an origin of another's words; the rest stays out:
+      // system reminders, skill text, local command notes, usage notices. A human origin never names one.
+      const kind = deliveryKind(value.origin);
+      const items = delivered(message.content, kind === "human" ? undefined : kind);
+      return items === null ? BAD : ok(value, items, facts);
+    }
     const items = blocksOf(message.content, type, CLAUDE_BLOCKS);
+    return items === null ? BAD : ok(value, items, facts);
+  }
+  if (type === "attachment" && isRecord(value.attachment) && value.attachment.type === "queued_command") {
+    const { prompt, origin, commandMode } = value.attachment;
+    const items = delivered(prompt, deliveryKind(origin) ?? CLAUDE_QUEUED_MODES.get(String(commandMode)));
     return items === null ? BAD : ok(value, items, facts);
   }
   if (type === "custom-title") return titled(value, "user", value.customTitle, facts);
@@ -1754,8 +1825,9 @@ function safeJson(value: unknown): string {
  * program's own condensation of the conversation before it (role assistant); result and result-error, a kept excerpt
  * of a web lookup's or a failed tool result (role tool); and on a user entry no person typed: task-notification, a
  * program's notice that a subagent or background task ended; agent-message, a message another agent sent; interrupt,
- * the program's marker that the person stopped a request. dsh's parse stores the user origins (dshLine); Claude Code's
- * and Codex's are read from the text when shown (userOriginOf), never stored.
+ * the program's marker that the person stopped a request. dsh's parse stores the user origins (dshLine), and Claude
+ * Code's, from revision 4, those of what the program delivers to a session at work (claudeLine); the other Claude Code
+ * user entries and Codex's are read from the text when shown (userOriginOf), never stored.
  */
 export type EntryOrigin = "summary" | "result" | "result-error" | "task-notification" | "agent-message" | "interrupt";
 
@@ -2315,8 +2387,9 @@ function identityOf(stats: BigIntStats): string {
  * The entry one item of a line becomes, or null for none, updating waiting, the ids of the web-lookup calls whose
  * results have not come yet. Every text is redacted (redactTokens):
  * - user and assistant text up to MESSAGE_INDEX_BYTES, a summary as an assistant entry of origin summary up to
- *   SUMMARY_INDEX_BYTES, a tool call up to TOOL_CALL_BYTES; a user entry clears waiting, a call to one of the row's
- *   webLookups with an id joins it;
+ *   SUMMARY_INDEX_BYTES, a tool call up to TOOL_CALL_BYTES; a user entry that starts a turn clears waiting (one the
+ *   program delivered to a session at work, LineItem.arrived, does not), a call to one of the row's webLookups with an
+ *   id joins it;
  * - a result with text: a failed one (error) as origin result-error, its first FAILURE_HEAD_BYTES and last
  *   FAILURE_TAIL_BYTES; the result of a waiting call as origin result, its first WEB_RESULT_BYTES; both role tool and
  *   the row's keptResults.since; any other result, none.
@@ -2341,7 +2414,7 @@ function keptEntry(
     const text = `${clipBytes(whole, FAILURE_HEAD_BYTES)}\n…\n${lastBytes(whole, FAILURE_TAIL_BYTES)}`;
     return { role: "tool", origin: "result-error", text, cut: true, since };
   }
-  if (item.kind === "user") waiting.clear();
+  if (item.kind === "user" && item.arrived !== true) waiting.clear();
   if (item.kind === "tool" && item.id !== undefined && source.keptResults.webLookups.includes(item.name ?? ""))
     waiting.add(item.id);
   const whole = redactTokens(item.text);

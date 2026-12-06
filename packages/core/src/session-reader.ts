@@ -159,6 +159,9 @@ export type RecordVerdict =
  * keptEntry derives from them, and a read with results uses them. since is the row revision that began making this
  * kind of item, when later than 1 (ParsedEntry.since). origin, on a user item only, says what wrote it when no person
  * did (session-files.ts's EntryOrigin): a notice that a subagent ended, another agent's message, or an interrupt marker.
+ * arrived, on a user item only, says the program delivered it to a session at work (a prompt typed while the agent was
+ * busy, a notice, another agent's message) instead of the person starting a turn: it does not end the wait for the
+ * result of a web lookup still running, as a user item that starts a turn does (session-files.ts's keptEntry).
  */
 export type LineItem = {
   kind: "user" | "assistant" | "tool" | "result" | "summary";
@@ -168,6 +171,7 @@ export type LineItem = {
   error?: true;
   since?: number;
   origin?: "task-notification" | "agent-message" | "interrupt";
+  arrived?: true;
 };
 
 /**

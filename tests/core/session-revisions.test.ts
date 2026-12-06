@@ -19,9 +19,10 @@ const CODEX_FILE = "2026/03/14/rollout-2026-03-14T12-00-00-2c0e2d3c-0000-4000-80
 const PI_FILE = "--Users-me-garden-compost--/2026-04-02T12-00-00-000Z_3c0e2d3c-0000-4000-8000-000000000003.jsonl";
 const CLAUDE_NATIVE = "1f0e2d3c-0000-4000-8000-000000000001";
 
-/** The stored parser revision of the three sources now, and one a newer agent-whisker would store. */
-const CURRENT = `s${sessionSource("claude").rev}`;
-const NEWER = `s${sessionSource("claude").rev + 1}`;
+/** The stored parser revision of a source now, and one a newer agent-whisker would store for any of them. */
+const currentOf = (harness: "claude" | "codex" | "pi") => `s${sessionSource(harness).rev}`;
+const CURRENT = currentOf("claude");
+const NEWER = `s${Math.max(...(["claude", "codex", "pi"] as const).map((harness) => sessionSource(harness).rev)) + 1}`;
 
 /** A session id no source row has, as a newer agent-whisker with another source would store it. */
 const LATER_ID = "later-0123456789abcdef";
@@ -338,7 +339,7 @@ test("an older revision is collected again but never replaced by a shorter parse
   for (const stored of ["s0", "s01", "1", "S1", "s1 ", "", "s-1"]) {
     onTruth(env, (db) => db.prepare("UPDATE files SET parser_rev = ? WHERE id = ?").run(stored, codex));
     assert.equal(env.store.syncSessions(env.roots).parsed, 1, JSON.stringify(stored));
-    assert.equal(revisionOf(codex), CURRENT, `${JSON.stringify(stored)} counts as 0 and is collected again`);
+    assert.equal(revisionOf(codex), currentOf("codex"), `${JSON.stringify(stored)} counts as 0 and is collected again`);
   }
 
   const pi = idOf(env, PI_FILE);
@@ -492,7 +493,7 @@ test("a file a newer agent-whisker collected meanwhile is not marked gone", (t) 
     ids.map((id) => db.prepare("SELECT parser_rev, gone_ms FROM files WHERE id = ?").get(id)),
   );
   assert.deepEqual(rows.map((row) => [row?.parser_rev, row?.gone_ms === null]).sort(), [
-    [CURRENT, false],
+    [currentOf("codex"), false],
     [NEWER, true],
   ]);
 });
