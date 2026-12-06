@@ -1,6 +1,7 @@
 // Commands to catch up the full-text index, query its status read-only, rebuild it, repair every derived file, make the
-// document vectors of the semantic stage, and correct document kinds. The status query never builds an index. Repair and kind correction run through core's
-// exclusive maintenance entry points, which this process may enter only while it holds no handle on the store.
+// document vectors of the semantic stage, and correct document kinds. The status query never builds an index. Repair
+// and kind correction run through core's exclusive maintenance entry points, which this process may enter only while it
+// holds no handle on the store.
 import {
   EMBED_ENV,
   embedSettings,

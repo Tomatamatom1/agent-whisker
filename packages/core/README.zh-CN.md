@@ -2,7 +2,7 @@
 
 [English](README.md) · 简体中文
 
-core 负责本地存储：存储的身份标识、日志、blob、reducer、作用域与层级检查、导入、文档与会话检索，以及派生索引的重建。它唯一的运行时依赖是 `jieba-wasm`（WebAssembly 中日韩分词），也不加载任何 agent 框架。会话适配器解析本机文件；只有配置了重排服务并且开启了重排时，文档检索才会联系它。
+core 负责本地存储：存储的身份标识、日志、blob、reducer、作用域与层级检查、导入、文档与会话检索，以及派生索引的重建。它唯一的运行时依赖是 `jieba-wasm`（WebAssembly 中日韩分词），也不加载任何 agent 框架。会话适配器解析本机文件；只有配置了重排服务并且开启了重排时，文档检索才会联系它，只有配置了嵌入服务时才会联系它（[语义检索](#语义检索)）。
 
 其他包通过 `src/index.ts` 中的公开 API 打开和查询存储。只有 core 向日志追加事件。留存的会话历史使用另一个单独的权威数据库。`nudgeStore({ home, nowMs })` 更新 `nudgePath(home)` 返回的文件，既不打开存储，也不获取数据库锁。`storeStamp(home)` 只对 `truth/journal.db`、`truth/journal.db-wal`、`truth/sessions.db`、`truth/sessions.db-wal` 和 `run/nudge` 做 `lstat`，返回一个指纹字符串，不打开存储，也不加锁；界面比较前后两个指纹，判断是否需要重新加载。`Host` 有一个可选的惰性字段 `tty`，只有 `tui` 用到它；MCP 服务的 stdio 不受影响。`store.ingestFile` 按[身份规则](../../docs/architecture.zh-CN.md#存储与检索)确定文件对应的文档，返回 `{ docId, version, status, removed, label }`：`status` 是 `added`、`moved`、`updated` 或 `unchanged`；`removed` 表示该文档已被移除（导入从不恢复它）；`label` 是目录和检索结果里显示为 `source` 的内容。
 
@@ -12,6 +12,7 @@ core 负责本地存储：存储的身份标识、日志、blob、reducer、作�
 
 - **权威文件**（`store.lock`、`truth/journal.db`、`truth/sessions.db`）：打开时检查 `PRAGMA application_id` 与 `PRAGMA user_version`。高于当前版本时以 `StoreTooNew` 拒绝；`truth/sessions.db` 的就地升级在写事务内完成，不兼容的旧日志格式直接拒绝，不改动磁盘。
 - **派生文件**（`derived/state.db`、`derived/index.db`、`derived/sessions.db`）：按版本号、日志身份标识、reducer 名单 `REDUCERS`（记录在投影游标里）与 `TOKENIZER_REV` 校验。较旧或不匹配的派生文件会自动从 `truth/` 重建；较新的版本以 `StoreTooNew` 拒绝（或通过 `index repair` 重建）。
+- **文档向量**（`derived/vectors.db`，只有存储做过嵌入后才存在）：和 `derived/index.db` 一样按版本检查，较旧的重建，较新的以 `StoreTooNew` 拒绝，但它的行是对照索引检查的，不随索引一起重建：见[语义检索](#语义检索)。检索从不创建它，发现它不可用时也会不用它继续。
 - **只追加历史**：重新分类或更新元数据时追加新的 `doc.put` 事件，不改写既有日志行；`truth/blobs/` 下的不可变文件始终以 SHA-256 命名。
 
 入库时把原始字节的 SHA-256 记在 `sourceHash` 中，用于确定版本和识别文件移动；只有提取的文本和大纲需要存成 blob。对于未变的 PDF 和 Word 文档，同一作用域和提取器会复用经过校验的 blob，不再运行转换器。`pruneBlobs({ home })` 在独占维护锁下删除未引用的 blob，包括旧版软件留下的冗余原件；日志中每个版本的文本和大纲都会保留，包括已移除的文档。
@@ -59,6 +60,14 @@ AGENT_WHISKER_RERANK_URL='https://api.deepseek.com/chat/completions' AGENT_WHISK
 AGENT_WHISKER_RERANK_KEY='<key>' AGENT_WHISKER_RERANK_LOCAL= AGENT_WHISKER_RERANK_THRESHOLD= \
 AGENT_WHISKER_RERANK_CHOICE_URL= AGENT_WHISKER_RERANK_CHOICE_MODEL= agent-whisker install --apply wrapper
 ```
+
+## 语义检索
+
+文档检索可以再加一个排名列表：与查询在语义上最接近的片段，这样用词与查询不同的段落（另一种语言、换一种说法）也能找到。只有同时设置了 `AGENT_WHISKER_EMBED_URL`（兼容 OpenAI 的嵌入服务的完整地址，例如 llama-server 的 `http://127.0.0.1:8080/v1/embeddings`）和 `AGENT_WHISKER_EMBED_MODEL`，它才会开启；关闭时，一次检索返回的字节与以前完全相同；服务不可用时，它返回词法命中，并带一个说明原因的 `semantic` 字段。只设置了其中一个、地址不是 `http` 或 `https`、模型名含控制字符，都会被拒绝并说明原因，不发送任何东西。请求是一次 `POST`，内容为 `{ "model": "<model>", "input": ["<text>", …] }`，带 `Content-Type: application/json`，不带密钥（需要密钥的云端服务不在这一阶段的范围内）；回答是 `{ "data": [{ "index": 0, "embedding": [<numbers>] }, …] }`，每段文本一个向量，长度相同，至多 4096 个数。数量不符、`index` 重复或缺失、向量长度不一、含非有限数、全零向量，或正文超过 8 MiB 的回答，都会被拒绝。公开文档发往已配置的服务；`personal` 文档只有在 `AGENT_WHISKER_EMBED_LOCAL` 是 `1`、`true`、`yes` 或 `on` 且地址是回环地址时才发送，与重排的规则一致；`sensitive` 文本永远不会发出；开关既不是开也不是关，或打开了但地址不是回环地址，会被拒绝并说明原因。
+
+`agent-whisker index embed`（`syncVectors`）生成向量，存在 `derived/vectors.db`，每个文档一行。一个片段被嵌入的文本是它的标题行（文档标题、不同于标题时的文件名、其上的每一级标题）用 ` / ` 连接，接一个换行，再接它保存的文本，而不是索引视图；服务返回的向量先做 L2 归一化，再以有符号字节保存，即 `round(x * 127 / max|x|)`，并附上这些字节的 float32 逆范数，所以 370,000 个 384 维片段约占 143 MB。`EMBED_REV`（现为 `e1`）记录向量由什么构成。一行只在下面几项都成立时才代表一个文档：文本哈希、大纲哈希、标题、来源和片段数与索引中它的那一行相同，且文件的 `meta` 记录的模型以及 `EMBED_REV` 和 `CHUNKER_REV` 是当前代码的：词法重建（`index --rebuild`、新的分词器或视图版本）保留所有向量，而文档改动、文件移动、换了切分器或换了模型名，会在下一次规划时恰好丢弃那些已经不对的向量。同步是“规划、嵌入、应用”的循环，每个存储步骤都是同步的，并在询问服务之前关闭：一次规划约 256 个片段，整篇文档为单位，文本按每次请求 16 条、同时四个请求发送；服务拒绝的请求（HTTP 400、413 或 422）改为逐条重发，单条被拒的文本缩短一半后再发，最多三次，仍被拒就把该文档记为 `failed`，在它改变之前不再尝试；连续三次请求失败，或连续三轮没有完成任何文档，以 `failed` 结束；预算用完或收到信号以 `paused` 结束，已嵌入的部分保留。
+
+开启这一阶段的检索，把查询和问题放在一个请求里嵌入（4 秒，取它们向量的均值再归一化），在与词法列表相同的快照里扫描它能看到的文档的向量，在 WebAssembly SIMD 内核（`vector-kernel.wat`，其字节由一个测试与编译后的源码核对）里把每个片段的得分算作有符号字节的点积乘以它的逆范数，再把最好的 50 个片段（深度检索为 200 个）作为又一个列表融合，权重与一条查询相同，即 `1 / (60 + rank)`。这个列表不是子查询：只由它找到的命中，`matchedQueries` 为空，其文本从开头截取，`semantic: true` 标记每个由它排过名的命中。结果在 `semantic` 里说明 `{ applied: true, candidates }` 或 `{ applied: false, reason }`：还没有向量、向量属于另一个模型、版本或长度、较新版本写的 `vectors.db` 或已损坏的文件、落后的索引，或服务不可用、太慢（`Host.embedTimeouts`）、回答无意义。进程里不缓存向量，检索也从不创建 `vectors.db`。
 
 ## 添加一种文件类型
 

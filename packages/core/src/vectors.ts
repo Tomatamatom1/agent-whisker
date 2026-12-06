@@ -72,7 +72,7 @@ const sameKey = (a: VectorKey, b: VectorKey): boolean =>
   a.chunks === b.chunks;
 
 /** A length rounded up to a multiple of 16, which the kernel reads in. */
-export function paddedDims(length: number): number {
+function paddedDims(length: number): number {
   return Math.ceil(length / 16) * 16;
 }
 
@@ -80,7 +80,7 @@ export function paddedDims(length: number): number {
  * x as signed bytes of length dims (the tail zero): q[j] = round(x[j] * 127 / max|x|), and the float32 inverse of q's
  * norm, so that dot(query, q) * inv orders chunks as cosine does. null for a vector of zeros. x.length <= dims.
  */
-export function quantize(x: Float32Array, dims: number): { q: Int8Array; inv: number } | null {
+function quantize(x: Float32Array, dims: number): { q: Int8Array; inv: number } | null {
   let max = 0;
   for (const value of x) max = Math.max(max, Math.abs(value));
   if (!(max > 0)) return null;
@@ -482,7 +482,7 @@ function writeRow(
  * scope and id, each with the key index.db holds for it (a row of another key is a vector of other text, so it is left
  * out).
  */
-export type VectorQuery = {
+type VectorQuery = {
   model: string;
   vector: Float32Array;
   limit: number;
@@ -490,9 +490,9 @@ export type VectorQuery = {
 };
 
 /** A chunk the scan kept, with its score: the dot product of the quantized vectors times the chunk's inverse norm. */
-export type ScannedChunk = { scope: string; docId: string; ordinal: number; score: number };
+type ScannedChunk = { scope: string; docId: string; ordinal: number; score: number };
 
-export type VectorScan = { applied: true; chunks: ScannedChunk[] } | { applied: false; reason: string };
+type VectorScan = { applied: true; chunks: ScannedChunk[] } | { applied: false; reason: string };
 
 /** The key of a document in VectorQuery.eligible. */
 export const eligibleKey = idOf;

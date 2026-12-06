@@ -20,7 +20,7 @@ export const EMBED_ENV = {
 } as const;
 
 /** Deadline of the request that embeds a search's queries: a local server may still be loading the model. */
-export const EMBED_QUERY_TIMEOUT_MS = 4_000;
+const EMBED_QUERY_TIMEOUT_MS = 4_000;
 
 /** Deadline of each request that embeds document text while vectors are made. */
 export const EMBED_BATCH_TIMEOUT_MS = 120_000;
@@ -98,7 +98,7 @@ export function embedSettings(env: Env): EmbedSettings {
  * why not. refused: the endpoint answered 400, 413 or 422, so it will not take this input (too long, say), as against
  * being down, slow, or wrong about its address or its answer. A failure never throws.
  */
-export type EmbedResult =
+type EmbedResult =
   | { ok: true; vectors: Float32Array[]; dims: number }
   | { ok: false; reason: string; refused: boolean };
 

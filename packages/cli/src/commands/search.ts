@@ -6,8 +6,8 @@
 // it is opt-in here so the default output, which eval tools parse, keeps its bytes. The semantic stage (embed.ts) is on
 // when AGENT_WHISKER_EMBED_URL and _MODEL are set and --no-semantic is not given: the queries are embedded before the
 // store opens, so no handle is held across that request, and the result says when the stage was asked for and did not
-// apply. A result whose file here moved on
-// since it entered the library carries core's source mark (sourceMarks), as in MCP, checked only for printed results.
+// apply. A result whose file here moved on since it entered the library carries core's source mark (sourceMarks), as in
+// MCP, checked only for printed results.
 import {
   type DocKind,
   type DocumentRef,

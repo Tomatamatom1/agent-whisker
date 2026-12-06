@@ -83,7 +83,7 @@ const STORE_NAMES_ALLOWED = {
   "packages/cli/src/commands/sessions.ts": ["truth/sessions.db: "],
   "packages/service/src/runtime.ts": ["index.db", "sessions.db"],
 };
-const STORE_NAME = /(?:^|[/\\])(?:store\.lock|truth|derived|(?:journal|state|index|sessions)\.db)(?:[/\\]|$)/u;
+const STORE_NAME = /(?:^|[/\\])(?:store\.lock|truth|derived|(?:journal|state|index|sessions|vectors)\.db)(?:[/\\]|$)/u;
 const HOME_VARIABLES = new Set<string>(
   SESSION_SOURCES.flatMap(({ root }) =>
     [root.variable, "directory" in root ? root.directory : null].filter((name) => name != null),
@@ -331,9 +331,10 @@ test("outside core, strings name the store's files only as the listed messages a
     STORE_NAMES_ALLOWED,
   );
   assert.deepEqual(
-    inspect("join(home, 'truth', 'journal.db'); `/derived/x` + home; 'store.lock'; 'untruthful'; // derived/")
-      .storeNames,
-    ["/derived/x", "journal.db", "store.lock", "truth"],
+    inspect(
+      "join(home, 'truth', 'journal.db'); `/derived/x` + home; 'store.lock'; 'vectors.db'; 'untruthful'; // derived/",
+    ).storeNames,
+    ["/derived/x", "journal.db", "store.lock", "truth", "vectors.db"],
   );
 });
 test("tests reach the developer's own home only through fake-machine's existence guard", () => {

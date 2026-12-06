@@ -51,6 +51,10 @@
 
 `index repair` 用于修复错误信息或 `doctor` 报告为损坏的派生文件：这时会出现一条 `error: Corrupt:`，提到 `state.db`、`index.db` 或 `sessions.db`，以及这个命令。它在维护屏障下删除 `derived/`，然后从 `truth/` 重建状态、文档索引，以及（留存了会话时）会话索引，其中会话索引通过一次普通的会话同步重建，这次同步也会像 `sessions sync` 那样收集新的会话内容；然后打印它重建了什么。它最多等待 30 秒，让后台服务、MCP 服务和其他命令做完手上对存储的操作；否则以 `BarrierTimeout` 失败，并说明后台服务是否在运行。健康的存储从来不需要它。`error: StorageFailed:` 不是损坏，这个命令也帮不上忙：存储中的某个文件无法打开、读取或写入，这一行会写出是哪个文件以及系统给出的原因（权限、磁盘已满、I/O 错误）；解决之后再运行原来的命令。
 
+`agent-whisker index embed` 生成[语义检索](../core/README.zh-CN.md#语义检索)的文档向量：先让索引追上最新状态，再把索引里有而 `derived/vectors.db` 里没有的内容分批嵌入，每批几百个片段，直到没有待处理的内容，并且在服务工作期间不持有任何锁。它需要 `AGENT_WHISKER_EMBED_URL` 和 `AGENT_WHISKER_EMBED_MODEL`（没有设置或设置有误时是用法错误，退出码 2，并说明原因），可以从上次停下的地方继续。它打印嵌入了什么；使用 `--json` 时输出结果 `{ state, model, embedded, failed, pending, ms }`；终端是交互式时，在 stderr 上显示一行进度。没有待处理内容时退出码为 0；服务连续三次请求失败时退出码为 1 且 `state: "failed"`，已嵌入的部分保留，并打印还有什么待处理。服务不肯接收的文档记为失败，在它改变之前不再尝试。一旦有了向量，`index status` 会加一行 `vectors:`（模型、向量长度、文档数和片段数、失败数），其 `--json` 里加上 `vectors`。
+
+只要两个变量都设置了，`search` 就会启用这一阶段：它在存储打开之前嵌入查询和 `--question`，所以请求期间不持有锁，并把最近的片段作为又一个列表加入。`--no-semantic` 在这一次调用里不用它。只由向量找到的命中显示 `queries: none (found by meaning)`；`--json` 带有 `semantic`（`{ applied, candidates }` 或 `{ applied: false, reason }`），由它排过名的命中带 `semantic: true`；要求了这一阶段却没有生效时（服务不可用或太慢、还没有向量、模型不同），文本输出的末尾有 `note: semantic search not applied: <reason>`。没有设置变量时，什么都不变，也不发送任何请求。
+
 运行 `agent-whisker index gc` 会在独占维护锁下回收未使用的 blob 文件。它可以删除旧版留下的 PDF 和 Word 原件副本，不会删除源文件或任何版本的提取文本和大纲。使用 `--json` 时，`checked` 是检查的 blob 文件数，`removed` 是删除数，`reclaimedBytes` 是被删文件的字节数之和。临时文件和空分片目录也会清理，但不计入这些统计。
 
 ## 各 agent 程序
