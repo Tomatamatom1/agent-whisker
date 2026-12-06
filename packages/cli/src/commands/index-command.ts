@@ -204,12 +204,8 @@ function vectorsText(vectors: VectorStatus): string[] {
     vectors.passage === DEFAULT_PASSAGE_TEMPLATE
       ? ""
       : `, passage template ${JSON.stringify(displayField(vectors.passage))}`;
-  const made =
-    vectors.model === ""
-      ? "none made yet"
-      : `${displayField(vectors.model)}, ${counted(vectors.dims, "dimension")}, ${counted(vectors.documents, "document")} (${counted(vectors.chunks, "chunk")}), ${vectors.failed} failed${template}`;
   return [
-    `vectors: ${made}`,
+    `vectors: ${displayField(vectors.model)}, ${counted(vectors.dims, "dimension")}, ${counted(vectors.documents, "document")} (${counted(vectors.chunks, "chunk")}), ${vectors.failed} failed${template}`,
     ...(vectors.current
       ? []
       : ["vectors: made by other revisions of the code; agent-whisker index embed makes them again"]),

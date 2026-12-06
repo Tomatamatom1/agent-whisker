@@ -91,4 +91,5 @@ export { CJK_WEAK_COVERAGE, cjkCoverage, queryRuns, queryWords } from "./tokeniz
 export { isPlainObject } from "./validation.ts";
 export type { VectorSyncResult } from "./vector-sync.ts";
 export { syncVectors } from "./vector-sync.ts";
-export type { VectorStatus } from "./vectors.ts";
+export type { VectorFit, VectorStatus } from "./vectors.ts";
+export { vectorFit } from "./vectors.ts";

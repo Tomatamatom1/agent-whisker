@@ -34,6 +34,7 @@ import {
   sessionRoots,
   unreadSessions,
   type VectorStatus,
+  vectorFit,
 } from "@agent-whisker/core";
 import {
   foreignPlist,
@@ -320,24 +321,25 @@ function heldVectorsText(ctx: CommandContext, answers: boolean): { warn: boolean
   if ("unreadable" in read) return { warn: true, text: `the vectors cannot be read: ${read.unreadable}` };
   const { vectors, pending } = read;
   const makes = (more: string) => (answers ? `; agent-whisker index embed makes them${more}` : "");
-  if (!vectors.present || vectors.model === "") {
+  if (!vectors.present) {
     return pending.documents === 0
       ? { warn: false, text: "" }
       : { warn: true, text: `no vectors yet for ${counted(pending.documents, "indexed document")}${makes("")}` };
   }
-  if (vectors.model !== settings.model) {
+  const fit = vectorFit(vectors, { model: settings.model, passage: settings.passageTemplate });
+  if (fit === "other-model") {
     return {
       warn: true,
       text: `the vectors are of ${vectors.model}, not ${settings.model}, so search ignores them${makes(" again")}`,
     };
   }
-  if (vectors.passage !== settings.passageTemplate) {
+  if (fit === "other-passage") {
     return {
       warn: true,
       text: `the vectors were made with another passage template than ${EMBED_ENV.passageTemplate} gives, so search ignores them${makes(" again")}`,
     };
   }
-  if (!vectors.current) {
+  if (fit === "other-revisions") {
     return {
       warn: true,
       text: `the vectors were made by other revisions of the code, so search ignores them${makes(" again")}`,

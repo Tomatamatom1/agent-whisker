@@ -44,7 +44,8 @@ const STATUS_SCHEMA = 1;
  *   100) and lastSyncFinished. null when the index database does not exist yet or is unavailable.
  * - vectors: what the semantic stage's vectors hold, the object `index status --json` gives (vectorStatus's, present
  *   true): model, passage, dims, current, documents, chunks, failed. The field is absent, not null, when the store
- *   never embedded (no vectors.db, or none made yet), so the line of a store that never used the stage is what it was.
+ *   never embedded (no vectors.db, or one no plan has touched), so the line of a store that never used the stage is
+ *   what it was.
  *   It comes right after index.
  * - service: `{ running, lastRunMs, lastError }`. running can be true while lastRunMs is null: the service has just
  *   started and not finished a tick.
@@ -180,14 +181,14 @@ function readStore(home: string, cwd: string, settings: EmbedSettings): StoreRea
 }
 
 /**
- * store.vectorStatus() when the store has embedded; undefined when it never did, and when vectors.db cannot be read: an
+ * store.vectorStatus() when the store has vectors; undefined when it has none, and when vectors.db cannot be read: an
  * optional file's damage must not blank the device, project and index (doctor's embed row says what is wrong with it).
  * Throws what is not a StoreError.
  */
 function heldVectors(store: Store): HeldVectors | undefined {
   try {
     const vectors = store.vectorStatus();
-    return vectors.present && vectors.model !== "" ? vectors : undefined;
+    return vectors.present ? vectors : undefined;
   } catch (error) {
     if (error instanceof StoreError) return undefined;
     throw error;

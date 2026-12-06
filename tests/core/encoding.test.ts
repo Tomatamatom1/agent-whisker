@@ -509,6 +509,7 @@ test("the public entry exposes only the implemented part of the spec's interface
       "tierOfId",
       "unreadSessions",
       "validateExtractFields",
+      "vectorFit",
       "writeFileAtomic",
     ],
     "core's public entry changed: an export there is API every package may use; keep a helper inside the package that needs it, or add a deliberate export to this list",

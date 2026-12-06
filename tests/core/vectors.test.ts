@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { blobPath } from "../../packages/core/src/blobs.ts";
 import { CHUNKER_REV } from "../../packages/core/src/chunk.ts";
 import { DEFAULT_PASSAGE_TEMPLATE } from "../../packages/core/src/embed.ts";
-import { EMBED_REV } from "../../packages/core/src/vectors.ts";
+import { EMBED_REV, vectorFit } from "../../packages/core/src/vectors.ts";
 import { fakeVector, TEST_EMBED_ENV } from "../helpers/fake-embed.ts";
 import { ingestScoped, setupSearch } from "./search-helpers.ts";
 import { throwsStoreError } from "./store-helpers.ts";
@@ -59,6 +59,33 @@ test("a store that never embedded has no vectors file, and a plan makes it with 
     chunks: 0,
     failed: 0,
   });
+});
+
+test("a vectors file no plan has touched holds nothing: its status is not present", (t) => {
+  const { home, store } = notes(t);
+  const key = { textHash: "made-up", outlineHash: "made-up", title: "Made up", source: "made-up.md", chunks: 1 };
+  assert.deepEqual(
+    store.applyVectors({
+      model: MODEL,
+      passage: PASSAGE,
+      documents: [{ scope: "user", docId: "made-up", key, failed: "made up" }],
+    }),
+    { written: 0, chunks: 0, failed: 0, stale: 1 },
+  );
+  assert.equal(existsSync(vectorsPath(home)), true, "the apply made the file");
+  assert.deepEqual(vectorMeta(home), {});
+  assert.deepEqual(store.vectorStatus(), { present: false });
+});
+
+test("vectorFit names the first thing that differs, in the order model, passage template, revisions", () => {
+  const made = { model: "m", passage: "{text}", current: true };
+  const wanted = { model: "m", passage: "{text}" };
+  assert.equal(vectorFit(made, wanted), "fits");
+  assert.equal(vectorFit({ ...made, current: false }, wanted), "other-revisions");
+  assert.equal(vectorFit({ ...made, current: false }, { ...wanted, passage: "{title} {text}" }), "other-passage");
+  assert.equal(vectorFit({ ...made, current: false }, { ...wanted, model: "n" }), "other-model");
+  assert.equal(vectorFit(made, { model: "n", passage: "{title} {text}" }), "other-model");
+  assert.equal(vectorFit({ ...made, model: "" }, wanted), "other-model");
 });
 
 test("a chunk's embedded text is its heading lines joined with ' / ', a newline, and its stored text", (t) => {

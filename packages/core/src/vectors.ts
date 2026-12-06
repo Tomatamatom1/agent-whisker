@@ -46,9 +46,9 @@ export type VectorKey = { textHash: string; outlineHash: string; title: string; 
 export type VectorWork = { scope: string; docId: string; key: VectorKey; texts: string[] };
 
 /**
- * What vectors.db holds. model is "" before the first plan and dims 0 before the first vector. passage is the template
- * the vectors were made with: DEFAULT_PASSAGE_TEMPLATE for a file with no passage row, which every file made before
- * templates existed is.
+ * What vectors.db holds. present is false for no file, and for a file no plan has touched (it names no model yet), which
+ * holds nothing; dims is 0 from the first plan to the first vector. passage is the template the vectors were made with:
+ * DEFAULT_PASSAGE_TEMPLATE for a file with no passage row, which every file made before templates existed is.
  */
 export type VectorStatus =
   | { present: false }
@@ -57,7 +57,7 @@ export type VectorStatus =
       model: string;
       passage: string;
       dims: number;
-      /** meta's revisions are the code's (a file with no meta yet has nothing out of date). */
+      /** meta names the code's revisions, both of them. */
       current: boolean;
       /** Rows with status embedded, and their chunks. */
       documents: number;
@@ -114,9 +114,9 @@ function readMeta(db: DatabaseSync): Map<string, string> {
   );
 }
 
-/** Whether meta names the code's revisions: both, or neither (a file no plan has touched). */
+/** Whether meta names the code's revisions, both of them. */
 function revisionsCurrent(meta: ReadonlyMap<string, string>): boolean {
-  return (meta.get("embed_rev") ?? EMBED_REV) === EMBED_REV && (meta.get("chunker_rev") ?? CHUNKER_REV) === CHUNKER_REV;
+  return meta.get("embed_rev") === EMBED_REV && meta.get("chunker_rev") === CHUNKER_REV;
 }
 
 /** The passage template meta names: the default for a file with no passage row, made before templates existed. */
@@ -124,17 +124,34 @@ function passageOf(meta: ReadonlyMap<string, string>): string {
   return meta.get("passage") ?? DEFAULT_PASSAGE_TEMPLATE;
 }
 
+/** What a vectors.db was made with, as VectorStatus gives it: all that vectorFit asks of it. */
+type Made = Pick<Extract<VectorStatus, { present: true }>, "model" | "passage" | "current">;
+
+/** What meta names the vectors were made with; model is "" for a file no plan has touched. */
+function madeOf(meta: ReadonlyMap<string, string>): Made {
+  return { model: meta.get("model") ?? "", passage: passageOf(meta), current: revisionsCurrent(meta) };
+}
+
+/**
+ * How stored vectors stand to the settings wanted: fits (the model, the passage template and the code's revisions are
+ * those wanted), or the first of other-model, other-passage and other-revisions that does not hold, in that order. The
+ * one place the question is decided: a plan, an apply and a scan act on it, and the command line words it.
+ */
+export type VectorFit = "fits" | "other-model" | "other-passage" | "other-revisions";
+
+/** How vectors made as made (a VectorStatus that is present, or meta's own) stand to wanted: a VectorFit. Pure. */
+export function vectorFit(made: Made, wanted: { model: string; passage: string }): VectorFit {
+  if (made.model !== wanted.model) return "other-model";
+  if (made.passage !== wanted.passage) return "other-passage";
+  return made.current ? "fits" : "other-revisions";
+}
+
 /**
  * Whether meta names model, passage and both of the code's revisions: what a plan makes it, and apply and scan require.
  * An absent passage row is the default template, so the vectors of a store made before templates stay valid.
  */
 function alignedWith(meta: ReadonlyMap<string, string>, model: string, passage: string): boolean {
-  return (
-    meta.get("model") === model &&
-    passageOf(meta) === passage &&
-    meta.get("embed_rev") === EMBED_REV &&
-    meta.get("chunker_rev") === CHUNKER_REV
-  );
+  return vectorFit(madeOf(meta), { model, passage }) === "fits";
 }
 
 /**
@@ -145,24 +162,26 @@ function alignedWith(meta: ReadonlyMap<string, string>, model: string, passage: 
 export function storeVectorStatus(ctx: CallContext): VectorStatus {
   try {
     return (
-      readVectorsDb(ctx, (db) => {
+      readVectorsDb(ctx, (db): VectorStatus => {
         const meta = readMeta(db);
+        if (!meta.has("model")) return { present: false };
         const count = (status: string) =>
           db
             .prepare("SELECT count(*) AS n, coalesce(sum(chunks), 0) AS chunks FROM doc_vectors WHERE status = ?")
             .get(status);
         const embedded = count("embedded");
+        const { model, passage, current } = madeOf(meta);
         return {
-          present: true as const,
-          model: meta.get("model") ?? "",
-          passage: passageOf(meta),
+          present: true,
+          model,
+          passage,
           dims: Number(meta.get("dims") ?? 0),
-          current: revisionsCurrent(meta),
+          current,
           documents: Number(embedded?.n ?? 0),
           chunks: Number(embedded?.chunks ?? 0),
           failed: Number(count("failed")?.n ?? 0),
         };
-      }) ?? { present: false as const }
+      }) ?? { present: false }
     );
   } catch (error) {
     throw vectorsError(error);
@@ -654,17 +673,19 @@ function unusable(error: unknown): VectorScan {
 function scan(db: DatabaseSync, query: VectorQuery): VectorScan {
   const meta = readMeta(db);
   const dims = Number(meta.get("dims") ?? 0);
-  if (!meta.has("model") || dims === 0) return { applied: false, reason: NO_VECTORS };
-  if (meta.get("model") !== query.model) {
-    return { applied: false, reason: `the vectors are of the model ${meta.get("model")}, not ${query.model}` };
+  const made = madeOf(meta);
+  if (made.model === "" || dims === 0) return { applied: false, reason: NO_VECTORS };
+  const fit = vectorFit(made, query);
+  if (fit === "other-model") {
+    return { applied: false, reason: `the vectors are of the model ${made.model}, not ${query.model}` };
   }
-  if (passageOf(meta) !== query.passage) {
+  if (fit === "other-passage") {
     return {
       applied: false,
       reason: "the vectors were made with another passage template (agent-whisker index embed makes them again)",
     };
   }
-  if (!alignedWith(meta, query.model, query.passage)) {
+  if (fit === "other-revisions") {
     return {
       applied: false,
       reason: "the vectors were made by other revisions of the code (agent-whisker index embed makes them again)",

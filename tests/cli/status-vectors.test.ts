@@ -58,6 +58,22 @@ test("a store that never embedded has no vectors row and no vectors field, and s
   assert.equal(existsSync(vectorsPath(home)), false, "status made no vectors.db");
 });
 
+test("a vectors.db no plan has touched reads as no vectors: index status and status print what they print without the file", async (t) => {
+  const { home, run } = await machine(t);
+  const outputs = async () =>
+    Promise.all(
+      [["index", "status"], ["index", "status", "--json"], ["status"], ["status", "--json"]].map(
+        async (argv) => (await run(argv)).stdout,
+      ),
+    );
+  const without = await outputs();
+  assertExit(await run(["index", "embed"]), 0, "index embed");
+  const db = new DatabaseSync(vectorsPath(home));
+  db.exec("DELETE FROM doc_vectors; DELETE FROM meta;");
+  db.close();
+  assert.deepEqual(await outputs(), without);
+});
+
 test("after index embed, a vectors row follows the index row, and --json has the vectors object between index and service", async (t) => {
   const { run } = await machine(t);
   assertExit(await run(["index", "embed"]), 0, "index embed");
