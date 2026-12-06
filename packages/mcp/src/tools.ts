@@ -3,13 +3,17 @@
 // session tools to tools/sessions.ts), close it, and turn what the tool returns or throws into a tool result. Each
 // module under tools/ holds one part: the definitions, the arguments, the results, each store's tools, the lines
 // between the two stores, and what several of them share.
-// The handle is closed before library_search waits for reranking, so no shared lock is held while the gateway
-// answers; a schema failure is answered before the store is opened.
+// The handle is closed before library_search waits for reranking, and opens only after its queries are embedded, so no
+// shared lock is held while the gateway or the embedding endpoint answers; a schema failure is answered before the
+// store is opened.
 import {
+  embedSettings,
   extractConfigured,
   finishLibrarySearch,
   isPlainObject,
   openStore,
+  probeStore,
+  type QuerySemantic,
   type Store,
   StoreError,
 } from "@agent-whisker/core";
@@ -17,7 +21,7 @@ import { checkArguments, INVALID_ARGUMENTS } from "./tools/arguments.ts";
 import type { ToolContext } from "./tools/context.ts";
 import { TOOL_DEFINITIONS, type ToolName } from "./tools/definitions.ts";
 import { EXTRACTION_TOOL_DEFINITION, runExtract } from "./tools/extract.ts";
-import { type LaterSearch, runTool } from "./tools/library.ts";
+import { type LaterSearch, prepareLibrarySemantic, runTool } from "./tools/library.ts";
 import { errorResult, storeErrorResult, type ToolResult, textResult } from "./tools/results.ts";
 import { shown } from "./tools/text.ts";
 
@@ -43,7 +47,11 @@ export function crossStoreUpgrade(tool: unknown, value: unknown): StoreError | n
 /**
  * Execute tools/call with raw `{ name, arguments? }` params; omitted arguments defaults to `{}`.
  * context supplies the environment (ToolContext). Search reranking and optional field extraction can return
- * a Promise; neither holds the store open while waiting for an HTTP response.
+ * a Promise; neither holds the store open while waiting for an HTTP response. A library_search with the semantic
+ * stage configured (AGENT_WHISKER_EMBED_URL and _MODEL, or either alone, which core refuses with a reason) first
+ * embeds its queries through the endpoint, after a probe that the store has its layout (so no request precedes a
+ * NotAStore), and only then opens the store; with the stage not configured it takes the path it always took,
+ * synchronously up to its reranking. It never makes vectors or vectors.db: the server only reads them.
  * Unknown names or malformed params throw UnknownToolError (-32602). Schema failures return
  * isError `InvalidArgument: <description>` before opening the store. Prior resolveHome errors are
  * returned; otherwise openStore({ home, check: false, yieldCheck: false }) never creates a store.
@@ -83,29 +91,41 @@ export function callTool(
     if (!(error instanceof StoreError) || (signalUpgrade && error.code === "StoreTooNew")) throw error;
     return storeErrorResult(error, home);
   };
-  let store: Store;
+  /** Open the store, run the tool on the handle and close it; library_search's reranking then runs without it. */
+  const onStore = (semantic: QuerySemantic | undefined): ToolResult | Promise<ToolResult> => {
+    let store: Store;
+    try {
+      store = openStore({
+        home,
+        check: false,
+        yieldCheck: false,
+        ...(context.agents === undefined ? {} : { agents: context.agents }),
+      });
+    } catch (error) {
+      return failure(error);
+    }
+    let later: LaterSearch;
+    try {
+      if (name === EXTRACTION_TOOL_DEFINITION.name) return runExtract(store, checked, context).then(success, failure);
+      const outcome = runTool(store, name, checked, context, semantic);
+      if (!("later" in outcome)) return success(outcome.value);
+      later = outcome.later;
+    } catch (error) {
+      return failure(error);
+    } finally {
+      store.close();
+    }
+    return finishLibrarySearch(later.pending, context.host).then((found) => success(later.shape(found)));
+  };
+  if (name !== "library_search" || embedSettings(context.host.env).state === "not-configured")
+    return onStore(undefined);
   try {
-    store = openStore({
-      home,
-      check: false,
-      yieldCheck: false,
-      ...(context.agents === undefined ? {} : { agents: context.agents }),
-    });
-  } catch (error) {
-    return failure(error);
+    probeStore({ home });
+  } catch {
+    // Not a store: openStore says so in its own words, and no request is sent for it.
+    return onStore(undefined);
   }
-  let later: LaterSearch;
-  try {
-    if (name === EXTRACTION_TOOL_DEFINITION.name) return runExtract(store, checked, context).then(success, failure);
-    const outcome = runTool(store, name, checked, context);
-    if (!("later" in outcome)) return success(outcome.value);
-    later = outcome.later;
-  } catch (error) {
-    return failure(error);
-  } finally {
-    store.close();
-  }
-  return finishLibrarySearch(later.pending, context.host).then((found) => success(later.shape(found)));
+  return prepareLibrarySemantic(checked, context.host).then(onStore);
 }
 
 /** Extract the tool name from params; throw UnknownToolError, naming the tools, if unrecognized. */

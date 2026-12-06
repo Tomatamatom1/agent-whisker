@@ -4,7 +4,8 @@
 // Passage results state each document's identity once (docs) and widen the leading hits; core decides both rules.
 // Library answers give each document's file time here and mark one whose file moved on (core's markSource), checking
 // only the documents they name. library_search ends its reads on the handle before reranking: callTool closes the
-// handle and only then waits for the gateway.
+// handle and only then waits for the gateway. It embeds its queries before the handle opens (prepareLibrarySemantic),
+// so no lock is held across that request either.
 import { isAbsolute, join } from "node:path";
 import {
   CJK_WEAK_COVERAGE,
@@ -20,6 +21,8 @@ import {
   markSource,
   onDiskPath,
   type PendingLibrarySearch,
+  prepareSemantic,
+  type QuerySemantic,
   type ResolvedProject,
   type SourceMark,
   type Store,
@@ -130,6 +133,11 @@ export type LaterSearch = { pending: PendingLibrarySearch; shape(found: LibraryS
  * projects the search did not cover, read on the open handle; it counts the matched passages that could not be read
  * (core's dropped) on any answer; stale appears only when true, with STALE_INDEX_NOTE.
  * rerank: false asks core for no judge.
+ * semantic, the query vector prepareLibrarySemantic made before the handle opened, goes to core as the search's
+ * semantic list; the answer then carries `semantic: { applied: true, candidates }` or `{ applied: false, reason }` after
+ * rerank, core's report as it is (its reasons are worded from status codes, never from a body or a credential), and
+ * no field at all when the stage is not configured. A hit only that list found has an empty matched_queries, and its
+ * text, where a limit cuts it, is cut from its start; no hit says which list found it.
  * A call without queries searches its question as the one query, and its note says so (QUERIES_FROM_QUESTION).
  * A call the judge ranked without a question has its note name the query the judge ranked by, queries[i]
  * (questionFromQueries): core's fallbackQuestion, the first with text, or a later one in natural phrasing (CJK, a
@@ -169,6 +177,7 @@ export function runTool(
   name: ToolName,
   args: Record<string, unknown>,
   context: ToolContext,
+  semantic?: QuerySemantic,
 ): { value: unknown } | { later: LaterSearch } {
   if (name === "session_search" || name === "session_read") {
     const off = context.agents?.ok ? context.agents.off : [];
@@ -187,9 +196,7 @@ export function runTool(
   };
 
   if (name === "library_search") {
-    // checkArguments let queries stand in for question, or a question with text for queries (standsIn). A question
-    // longer than a query may be (up to 4096 bytes against 1024) stands in cut (standInQuery); the judge reads it whole.
-    const queries = (args.queries as string[] | undefined) ?? [standInQuery(args.question as string)];
+    const queries = queriesOf(args);
     const questioned = typeof args.question === "string" && args.question.trim() !== "";
     // Outside a registered project the narrowest view is the user scope, what an omitted scope searches there.
     const searchScopes =
@@ -209,6 +216,7 @@ export function runTool(
         ...(args.folder === undefined ? {} : { folder: args.folder as string }),
         ...(args.max_excerpt_bytes === undefined ? {} : { maxExcerptBytes: args.max_excerpt_bytes as number }),
         ...(args.rerank === undefined ? {} : { rerank: args.rerank as boolean }),
+        ...(semantic === undefined ? {} : { semantic }),
         widen: true,
       },
       context.host.env,
@@ -273,6 +281,7 @@ export function runTool(
         // Only an index that could not be caught up is worth a word; the note says what that means.
         ...(found.stale ? { stale: true } : {}),
         rerank: found.rerank,
+        ...(found.semantic === undefined ? {} : { semantic: found.semantic }),
         ...(found.confident === false ? { confident: false } : {}),
         ...noteField(note),
         ...("documents" in found
@@ -648,6 +657,31 @@ export function standInQuery(question: string): string {
     if (space > head.length / 2) return head.slice(0, space).trim();
   }
   return head.trim();
+}
+
+/**
+ * The queries a library_search runs: those given, else its question as the one query. checkArguments let queries stand
+ * in for question, or a question with text for queries (standsIn). A question longer than a query may be (up to 4096
+ * bytes against 1024) stands in cut (standInQuery); the judge reads it whole.
+ */
+function queriesOf(args: Record<string, unknown>): string[] {
+  return (args.queries as string[] | undefined) ?? [standInQuery(args.question as string)];
+}
+
+/**
+ * The semantic stage's part of a library_search, to run before the store opens: core's prepareSemantic over the
+ * queries the search runs and its question, one request to the embedding endpoint, never rejecting. undefined when the
+ * stage is not configured, which leaves the search lexical with no semantic field; otherwise the query vector, or why
+ * there is none. Reads nothing of the store.
+ */
+export function prepareLibrarySemantic(
+  args: Record<string, unknown>,
+  host: ToolContext["host"],
+): Promise<QuerySemantic | undefined> {
+  return prepareSemantic(host, {
+    queries: queriesOf(args),
+    ...(typeof args.question === "string" ? { question: args.question } : {}),
+  });
 }
 
 /** The sentence on a library_search that gave no queries: its question was searched as the one query (standsIn). */

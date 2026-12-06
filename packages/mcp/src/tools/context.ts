@@ -7,15 +7,16 @@ import type { AgentsSetting, Host, StoreError, Tier } from "@agent-whisker/core"
 export const MCP_MAX_TIER: Tier = "personal";
 
 /**
- * callTool environment: store path (or resolveHome error), this call's absolute working directory, reranking and
- * extraction Host fields: env (switches, gateway address/model/key), rerankKey (the key kept for the URL's address when
- * env has none), fetch (requests), run (qpdf PDF slicing for library_extract), now (timing), and homeDir, against which
+ * callTool environment: store path (or resolveHome error), this call's absolute working directory, reranking, semantic
+ * and extraction Host fields: env (switches, gateway and embedding endpoint addresses/models, the rerank key), rerankKey
+ * (the key kept for the URL's address when env has none), fetch (requests), embedTimeouts (the embedding request's
+ * deadline, overridden in tests), run (qpdf PDF slicing for library_extract), now (timing), and homeDir, against which
  * the library tools resolve `~/` locations to check a document's file.
  */
 export type ToolContext = {
   home: string | StoreError;
   cwd: string;
-  host: Pick<Host, "env" | "rerankKey" | "fetch" | "run" | "now" | "homeDir">;
+  host: Pick<Host, "env" | "rerankKey" | "fetch" | "embedTimeouts" | "run" | "now" | "homeDir">;
   /** The agent programs the session tools work with (core's agentsSetting); default all. */
   agents?: AgentsSetting;
 };
