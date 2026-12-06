@@ -1,7 +1,7 @@
-// Commands to catch up the full-text index, query its status read-only, rebuild it, repair every derived file, make the
-// document vectors of the semantic stage, and correct document kinds. The status query never builds an index. Repair
-// and kind correction run through core's exclusive maintenance entry points, which this process may enter only while it
-// holds no handle on the store.
+// Commands to catch up the full-text index, query its status read-only, rebuild it, repair every derived file (the
+// document vectors of the semantic stage included, when it is configured), make those vectors, and correct document
+// kinds. The status query never builds an index. Repair and kind correction run through core's exclusive maintenance
+// entry points, which this process may enter only while it holds no handle on the store.
 import {
   EMBED_ENV,
   embedSettings,
@@ -94,42 +94,97 @@ export const indexCommand: Command = {
 
 /**
  * `index embed`: catch the index up, then make the vectors of what it holds that the stage lacks, to completion
- * (syncVectors), a store step at a time, so no lock is held while the endpoint works. Progress goes to stderr when
- * the terminal is interactive. Prints the result (the sync's own object with --json) and exits 0 when done. Not
- * configured and refused are usage errors with the reason; paused exits 0 and says what is left; failed (the
- * endpoint failed three requests in a row) prints what was embedded and what is pending and exits 1. What was embedded
- * stays whatever happens, so the next run goes on from there. The store is opened first, so an uninitialised data
- * directory is NotAStore before anything else is looked at.
+ * (syncWithProgress). Prints the result (the sync's own object with --json) and exits 0 when done. Not configured and
+ * refused are usage errors with the reason; failed (the endpoint failed three requests in a row) prints what was
+ * embedded and what is pending and exits 1; an interrupt (SIGINT or SIGTERM) ends it between two documents, prints the
+ * same and exits 130 or 143. What was embedded stays whatever happens, so the next run goes on from there. The store is
+ * opened first, so an uninitialised data directory is NotAStore before anything else is looked at.
  */
 async function embed(ctx: CommandContext): Promise<number> {
   const settings = embedSettings(ctx.host.env);
   withStore(ctx, (store) => {
     if (settings.state === "on") store.syncIndex();
   });
-  const progress = ctx.host.tty?.isTTY() === true;
-  const result = await syncVectors(ctx.host, (step) => withStore(ctx, step), {
-    onProgress: progress
-      ? (pending) =>
-          ctx.host.err(`\rembedding: ${counted(pending.documents, "document")} left (${pending.chunks} chunks)\u001b[K`)
-      : () => {},
-  });
-  if (progress) ctx.host.err("\r\u001b[K");
+  const { result, interrupted } = await syncWithProgress(ctx);
   if (result.state === "not-configured") {
     throw new UsageError(`embedding is not configured: set ${EMBED_ENV.url} and ${EMBED_ENV.model}`);
   }
   if (result.state === "refused") throw new UsageError(result.reason);
-  writeResult(ctx, result, embedText(result));
+  writeResult(ctx, result, embedText(result, interrupted));
+  return syncExit(result, interrupted);
+}
+
+/** Exit codes after the signals that end a sync: 128 and the signal's number, as a shell reports them. */
+const SIGNAL_EXIT = { SIGINT: 130, SIGTERM: 143 } as const;
+
+/** The signal that ended a sync early, or null when none did. */
+type Interrupt = keyof typeof SIGNAL_EXIT | null;
+
+/**
+ * syncVectors to the end, one store step at a time (withStore), so no lock is held while the endpoint works. A stage
+ * that is not configured or is refused returns at once, touching neither the store nor the signals. Progress goes to
+ * stderr when the terminal is interactive. A SIGINT or SIGTERM aborts the sync, which ends it between two documents
+ * with what it embedded kept (state paused); the handlers go once one has come, so a second signal stops the process
+ * at once. interrupted names that signal. Throws what a store step throws.
+ */
+async function syncWithProgress(ctx: CommandContext): Promise<{ result: VectorSyncResult; interrupted: Interrupt }> {
+  const settings = embedSettings(ctx.host.env);
+  if (settings.state !== "on") return { result: settings, interrupted: null };
+  const progress = ctx.host.tty?.isTTY() === true;
+  const controller = new AbortController();
+  let interrupted: Interrupt = null;
+  const handlers: (() => void)[] = [];
+  const release = (): void => {
+    for (const remove of handlers.splice(0)) remove();
+  };
+  for (const signal of Object.keys(SIGNAL_EXIT) as (keyof typeof SIGNAL_EXIT)[]) {
+    const remove = ctx.host.tty?.onSignal(signal, () => {
+      interrupted ??= signal;
+      controller.abort();
+      release();
+    });
+    if (remove !== undefined) handlers.push(remove);
+  }
+  try {
+    const result = await syncVectors(ctx.host, (step) => withStore(ctx, step), {
+      signal: controller.signal,
+      onProgress: progress
+        ? (pending) =>
+            ctx.host.err(
+              `\rembedding: ${counted(pending.documents, "document")} left (${pending.chunks} chunks)\u001b[K`,
+            )
+        : () => {},
+    });
+    return { result, interrupted: result.state === "paused" ? interrupted : null };
+  } finally {
+    release();
+    if (progress) ctx.host.err("\r\u001b[K");
+  }
+}
+
+/** The exit status of a vector sync that ran: 0 when done, 1 when the endpoint failed, a signal's when it stopped it. */
+function syncExit(
+  result: Exclude<VectorSyncResult, { state: "not-configured" | "refused" }>,
+  interrupted: Interrupt,
+): number {
+  if (interrupted !== null) return SIGNAL_EXIT[interrupted];
   return result.state === "failed" ? EXIT.failure : EXIT.ok;
 }
 
-/** The lines of a finished or stopped `index embed`: what was embedded and failed, how long it took, what is left. */
-function embedText(result: Exclude<VectorSyncResult, { state: "not-configured" | "refused" }>): string[] {
+/**
+ * The lines of a finished or stopped sync: what was embedded and failed, how long it took, why it stopped when it did
+ * not finish, and what is left.
+ */
+function embedText(
+  result: Exclude<VectorSyncResult, { state: "not-configured" | "refused" }>,
+  interrupted: Interrupt,
+): string[] {
   const seconds = (result.ms / 1000).toFixed(1);
   const lines = [
     `embedded ${counted(result.embedded.documents, "document")} (${counted(result.embedded.chunks, "chunk")}) with ${displayField(result.model)} in ${seconds} s`,
   ];
-  if (result.failed > 0)
-    lines.push(`${counted(result.failed, "document")} could not be embedded and are recorded as failed`);
+  if (result.failed > 0) lines.push(`${counted(result.failed, "document")} could not be embedded (recorded as failed)`);
+  if (interrupted !== null) lines.push(`stopped by ${interrupted} before the end`);
   if (result.state === "failed") lines.push(`the embedding endpoint failed: ${displayField(result.reason ?? "")}`);
   lines.push(
     result.pending.documents === 0
@@ -155,17 +210,58 @@ function vectorsText(vectors: VectorStatus): string[] {
 }
 
 /**
- * `index repair`, for derived files an error or doctor reports damaged: rebuildDerived
- * deletes derived/ under the exclusive maintenance barrier, waiting up to 30 seconds for other processes to give the
- * store up; then, on a handle opened afterwards with the host's clock, syncIndex replays the journal into a new
- * state.db and builds index.db, and syncSessions builds derived/sessions.db from truth/sessions.db, collecting the
- * session files as `sessions sync` does. Without retained sessions it syncs none, so it starts no retention.
- * Prints { index, sessions } (sessions null without retained sessions), or a line for each of the three steps.
- * Throws rebuildDerived's errors (NotAStore → 3; BarrierTimeout saying what holds the store, see underBarrier) and the
- * handle's (Busy, Corrupt of truth/, …); a failure after the deletion leaves derived/ for the next open to rebuild.
+ * `index repair`, for derived files an error or doctor reports damaged: rebuildDerived deletes derived/ under the
+ * exclusive maintenance barrier, waiting up to 30 seconds for other processes to give the store up; then, on a handle
+ * opened afterwards with the host's clock (rebuildLexical), syncIndex replays the journal into a new state.db and
+ * builds index.db, and syncSessions builds derived/sessions.db from truth/sessions.db, collecting the session files as
+ * `sessions sync` does. Without retained sessions it syncs none, so it starts no retention. Then, when the semantic
+ * stage is configured, the vectors that went with derived/ are made again from the rebuilt index (syncWithProgress, as
+ * `index embed` does, with no handle open while the endpoint works).
+ * Prints { index, sessions } (sessions null without retained sessions), or a line for each of the three steps. With the
+ * stage on, the lines of the lexical part come at once, before the vectors start, then the sync's lines, and --json
+ * adds the sync's own object as vectors; refused, { state: "refused", reason } and one line saying the vectors were not
+ * rebuilt; not configured, nothing more, so the command is what it was before the stage.
+ * The exit status is 0 when the lexical part succeeded and the vectors are whole (a document the endpoint refused for
+ * good is recorded as failed, as `index embed` does), or the stage is off or refused. When the vectors are not whole
+ * the store is usable but derived/ is not back, so the status is the sync's own (1 when the endpoint failed, 130 or 143
+ * after SIGINT or SIGTERM) and the output says so plainly (INCOMPLETE); a script that runs the repair sees that it did
+ * not finish, and what was embedded stays for `index embed`. Throws rebuildDerived's errors (NotAStore → 3;
+ * BarrierTimeout saying what holds the store, see underBarrier) and the handle's (Busy, Corrupt of truth/, …); a
+ * failure after the deletion leaves derived/ for the next open to rebuild.
  */
-function repair(ctx: CommandContext): number {
+async function repair(ctx: CommandContext): Promise<number> {
   underBarrier(ctx, () => rebuildDerived({ home: ctx.home }));
+  const rebuilt = rebuildLexical(ctx);
+  const lexical = [
+    "derived/ was removed and rebuilt from truth/",
+    ...syncText(rebuilt.index),
+    sessionsText(rebuilt.sessions),
+  ];
+  // The lexical part is done and the vectors may take long: in text mode it is said before they start.
+  const early = embedSettings(ctx.host.env).state === "on" && !ctx.json;
+  if (early) writeResult(ctx, null, lexical);
+  const { result, interrupted } = await syncWithProgress(ctx);
+  if (result.state === "not-configured") {
+    writeResult(ctx, rebuilt, lexical);
+    return EXIT.ok;
+  }
+  const tail =
+    result.state === "refused"
+      ? [`the vectors were not rebuilt: ${result.reason}`]
+      : [...embedText(result, interrupted), ...(result.state === "done" ? [] : [INCOMPLETE])];
+  writeResult(ctx, { ...rebuilt, vectors: result }, early ? tail : [...lexical, ...tail]);
+  return result.state === "refused" ? EXIT.ok : syncExit(result, interrupted);
+}
+
+/** What `index repair` says after a sync that did not finish: the rest of derived/ is whole, the vectors are not. */
+const INCOMPLETE =
+  "the vectors are incomplete: the rest of derived/ is rebuilt and search works, finding by meaning only among the documents embedded so far";
+
+/**
+ * The lexical part of `index repair`, on a handle opened after rebuildDerived and closed before the vectors start:
+ * syncIndex, and syncSessions when the store has retained sessions.
+ */
+function rebuildLexical(ctx: CommandContext): { index: SyncIndexResult; sessions: SyncSessionsResult | null } {
   const store = openStore({
     observers: ctx.observers,
     home: ctx.home,
@@ -179,12 +275,7 @@ function repair(ctx: CommandContext): number {
     const sessions = store.sessionStatus().present
       ? store.syncSessions(sessionRoots(ctx.host.env, ctx.host.homeDir))
       : null;
-    writeResult(ctx, { index, sessions }, [
-      "derived/ was removed and rebuilt from truth/",
-      ...syncText(index),
-      sessionsText(sessions),
-    ]);
-    return EXIT.ok;
+    return { index, sessions };
   } finally {
     store.close();
   }
