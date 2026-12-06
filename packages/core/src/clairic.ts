@@ -13,14 +13,17 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { isErrno } from "./db.ts";
+import { answerText, displayUrl } from "./endpoint.ts";
 import { invalidArgument, StoreError } from "./errors.ts";
 import { checkNotExcluded } from "./exclude.ts";
 import { type Host, RUN_NOT_STARTED_CODE } from "./host.ts";
 import type { Tier } from "./ids.ts";
-import { answerText, displayUrl } from "./rerank.ts";
 import { type DocumentSource, onDiskPath } from "./sources.ts";
 import type { Store } from "./store.ts";
 import { isPlainObject } from "./validation.ts";
+
+/** Bytes of one extraction answer read at most, as for the reranking gateway (rerank.ts): a longer body fails the call. */
+const ANSWER_MAX_BYTES = 1_048_576;
 
 export const EXTRACT_ENV = {
   enabled: "AGENT_WHISKER_EXTRACT",
@@ -293,7 +296,7 @@ function request(host: ExtractHost, input: Options) {
             status = response.status;
             throw new Error();
           }
-          const data: unknown = JSON.parse((await answerText(response.body)) ?? "");
+          const data: unknown = JSON.parse((await answerText(response.body, ANSWER_MAX_BYTES)) ?? "");
           if (!record(data) || !record(data.answers)) throw new Error();
           const answers: Record<string, Record<string, unknown>> = Object.fromEntries(
             Object.entries(data.answers).map(([name, answer]) => {

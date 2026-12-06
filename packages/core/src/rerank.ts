@@ -15,6 +15,7 @@
 // or logs.
 
 import { createHash } from "node:crypto";
+import { answerText, displayUrl, errorCode, isLoopback, OFF_WORDS, ON_WORDS } from "./endpoint.ts";
 import { invalidArgument } from "./errors.ts";
 import { densestWord } from "./excerpt.ts";
 import { clipBytes } from "./extract.ts";
@@ -213,9 +214,6 @@ function effortOf(mode: string): Effort | null {
   return null;
 }
 
-/** The words of AGENT_WHISKER_RERANK_LOCAL that switch it on, compared trimmed and in lower case. */
-const ON_WORDS: ReadonlySet<string> = new Set(["on", "1", "true", "yes"]);
-
 /** What the rerank configuration adds to the first stage: the second stage, if any, and the loopback tier switch. */
 type Cascade = { choice: Omit<Gateway, "key"> | null; local: boolean };
 
@@ -274,13 +272,6 @@ function cascadeOf(env: Env, stage1: Omit<Gateway, "key">): Cascade | { problem:
     }
   }
   return { choice, local };
-}
-
-/** Whether url parses and its host is localhost, in 127.0.0.0/8 or [::1]. Pure. */
-function isLoopback(url: string): boolean {
-  if (!URL.canParse(url)) return false;
-  const { hostname } = new URL(url);
-  return hostname === "localhost" || hostname === "[::1]" || /^127\.\d+\.\d+\.\d+$/u.test(hostname);
 }
 
 /**
@@ -373,9 +364,6 @@ function thresholdOf(env: Env, format: Format): number | null | undefined {
   const value = Number(raw);
   return Number.isFinite(value) ? value : undefined;
 }
-
-/** The values of AGENT_WHISKER_RERANK that switch reranking off, compared trimmed and in lower case. */
-const OFF_WORDS: ReadonlySet<string> = new Set(["off", "0", "false", "no"]);
 
 /**
  * Reranking is enabled unless the environment value, surrounding space trimmed and in lower case, is one of OFF_WORDS.
@@ -1873,7 +1861,7 @@ async function postJson(
     signal,
   });
   if (response.status !== 200) return { ok: false, kind: "status", status: response.status };
-  const body = await answerText(response.body);
+  const body = await answerText(response.body, ANSWER_MAX_BYTES);
   if (body === null) return { ok: false, kind: "large" };
   try {
     return { ok: true, value: JSON.parse(body) };
@@ -1913,24 +1901,6 @@ async function exchangePool(
   if (!reply.ok) return reply;
   const answer = parseRanking(reply.value, passages.length);
   return answer === null ? { ok: false, kind: "malformed" } : { ok: true, ...answer };
-}
-
-/**
- * A 200 answer's body as text, decoded as Response.text() decodes it (a leading BOM dropped, invalid UTF-8
- * replaced), or null once it is longer than ANSWER_MAX_BYTES: leaving the loop there cancels the rest of the stream.
- * A stream error rejects, for withDeadline to report.
- */
-export async function answerText(body: ReadableStream<Uint8Array> | null): Promise<string | null> {
-  if (body === null) return "";
-  const decoder = new TextDecoder();
-  let bytes = 0;
-  let text = "";
-  for await (const chunk of body) {
-    bytes += chunk.byteLength;
-    if (bytes > ANSWER_MAX_BYTES) return null;
-    text += decoder.decode(chunk, { stream: true });
-  }
-  return text + decoder.decode();
 }
 
 /**
@@ -2017,32 +1987,6 @@ function describeFailure(outcome: Failure, callTimeoutMs = RERANK_CALL_TIMEOUT_M
       return `${format === "rerank" ? "the rerank server's" : "the gateway's"} answer was longer than ${ANSWER_MAX_BYTES} bytes`;
     case "stopped":
       return "stopped";
-  }
-}
-
-/**
- * Extract a network error code from cause.code, code, or the error name.
- * Allow only short alphanumeric or underscore codes; otherwise use unknown.
- */
-function errorCode(error: unknown): string {
-  const cause = error instanceof Error ? error.cause : undefined;
-  const name = error instanceof Error ? error.name : undefined;
-  for (const candidate of [field(cause, "code"), field(error, "code"), name]) {
-    if (typeof candidate === "string" && /^[A-Za-z0-9_]{1,40}$/.test(candidate)) return candidate;
-  }
-  return "unknown";
-}
-
-/**
- * Keep only scheme, host, port, and path for display. Credentials and query
- * strings may contain secrets. Never echo an unparseable URL.
- */
-export function displayUrl(url: string): string {
-  try {
-    const parsed = new URL(url);
-    return `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
-  } catch {
-    return "(not a valid URL)";
   }
 }
 
