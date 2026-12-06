@@ -380,17 +380,18 @@ export class App {
     const page = this.model.sessions;
     const range = RANGES[page.range] ?? 0;
     const since = range === 0 ? [] : ["--since", new Date(this.now() - range * 86_400_000).toISOString().slice(0, 10)];
-    const words = page.query.trim() === "" ? [] : [page.query.trim()];
+    const query = page.query.trim();
     const answer = await this.call("cli", [
       "sessions",
       "search",
-      ...words,
+      ...(query !== "" && !query.startsWith("-") ? [query] : []),
       "--group",
       "session",
       "--limit",
       "100",
       ...(page.harness === null ? [] : ["--harness", page.harness]),
       ...since,
+      ...(query.startsWith("-") ? ["--", query] : []),
     ]);
     if (!answer.ok) {
       page.error = answer.code === "NotAStore" ? this.model.t("libNotInit") : answer.message;
@@ -1058,7 +1059,12 @@ export class App {
     }
     search.real = real;
     if (search.mode === "library") {
-      const answer = await this.call("cli", ["search", text, "--limit", "10", ...(real ? [] : ["--no-rerank"])]);
+      const answer = await this.call(
+        "cli",
+        text.startsWith("-")
+          ? ["search", "--limit", "10", ...(real ? [] : ["--no-rerank"]), "--", text]
+          : ["search", text, "--limit", "10", ...(real ? [] : ["--no-rerank"])],
+      );
       if (this.model.search !== search) return;
       if (!answer.ok) {
         search.error = answer.message;
@@ -1078,7 +1084,12 @@ export class App {
       }));
       search.avoided = json.avoided ?? null;
     } else {
-      const answer = await this.call("cli", ["sessions", "search", text, "--limit", "10"]);
+      const answer = await this.call(
+        "cli",
+        text.startsWith("-")
+          ? ["sessions", "search", "--limit", "10", "--", text]
+          : ["sessions", "search", text, "--limit", "10"],
+      );
       if (this.model.search !== search) return;
       if (!answer.ok) {
         search.error = answer.message;

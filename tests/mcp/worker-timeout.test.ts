@@ -12,9 +12,9 @@ import { fakeHost } from "../helpers/fake-host.ts";
 /** The longest rerank deadline in rerank.ts: a chat endpoint with thinking, RERANK_CHAT_THINKING_TOTAL_TIMEOUT_MS. */
 const LONGEST_RERANK_MS = 35_000;
 
-test("the default worker deadline is 45 seconds, longer than the longest rerank deadline", () => {
-  assert.equal(DEFAULT_WORKER_TIMEOUT_MS, 45_000);
-  assert.ok(DEFAULT_WORKER_TIMEOUT_MS > LONGEST_RERANK_MS);
+test("the default worker deadline is 120 seconds, longer than multi-batch rerank and query embedding", () => {
+  assert.equal(DEFAULT_WORKER_TIMEOUT_MS, 120_000);
+  assert.ok(DEFAULT_WORKER_TIMEOUT_MS > LONGEST_RERANK_MS * 3);
 });
 
 test("a forwarded call outlives a thinking judge and closes the worker only at the deadline", async (t) => {

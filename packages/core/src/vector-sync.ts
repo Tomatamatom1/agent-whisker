@@ -3,10 +3,10 @@
 // is one call to withStore, which opens the store, does one synchronous step and closes it, so the CLI and the service
 // release their shared lock while the endpoint works. Idempotent: it converges to the same vectors however often it is
 // stopped and run again, and two processes that sync at once embed the same documents twice and write the same rows.
-import { EMBED_BATCH_TIMEOUT_MS, type EmbedOn, embedTexts } from "./embed.ts";
+import { EMBED_BATCH_TIMEOUT_MS, type EmbedOn, embedTexts, fillTemplate } from "./embed.ts";
 import type { Host } from "./host.ts";
 import type { Store } from "./store.ts";
-import type { EmbeddedDocument, VectorWork } from "./vectors.ts";
+import { type EmbeddedDocument, eligibleKey, type VectorWork, vectorFit } from "./vectors.ts";
 
 /** Texts one request carries while vectors are made. */
 export const REQUEST_TEXTS = 16;
@@ -71,7 +71,9 @@ export type VectorSyncResult = {
 export async function syncVectors(
   host: Pick<Host, "fetch" | "now" | "embedTimeouts">,
   settings: EmbedOn,
-  withStore: <T>(step: (store: Pick<Store, "planVectors" | "applyVectors">) => T) => T,
+  withStore: <T>(
+    step: (store: Pick<Store, "planVectors" | "applyVectors"> & Partial<Pick<Store, "vectorStatus">>) => T,
+  ) => T,
   options: {
     budgetMs?: number;
     signal?: AbortSignal;
@@ -86,6 +88,7 @@ export async function syncVectors(
   let failed = 0;
   const streak = { failures: 0, reason: "" };
   let stalled = 0;
+  const deferred = new Set<string>();
   const finish = (
     state: "done" | "paused" | "failed",
     pending: { documents: number; chunks: number },
@@ -100,9 +103,40 @@ export async function syncVectors(
     pending,
     ms: host.now() - started,
   });
+  // Do not wipe stored vectors of another model or passage before checking that the new endpoint answers.
+  const existing = withStore((store) => store.vectorStatus?.());
+  if (
+    existing?.present &&
+    existing.documents + existing.failed > 0 &&
+    vectorFit(existing, { model, passage }) !== "fits"
+  ) {
+    const probeMs = host.embedTimeouts?.batchMs ?? EMBED_BATCH_TIMEOUT_MS;
+    const probeText = fillTemplate(passage, { title: "agent-whisker", text: "agent-whisker" });
+    const probe = await embedTexts(host, { url: settings.url, model }, [probeText], probeMs, options.signal);
+    if (!probe.ok) {
+      return finish(
+        options.signal?.aborted ? "paused" : "failed",
+        { documents: existing.documents + existing.failed, chunks: existing.chunks },
+        probe.reason,
+      );
+    }
+  }
   for (let first = true; ; first = false) {
     const retry = first && options.retry === true;
-    const plan = withStore((store) => store.planVectors({ model, passage, maxTier, retry }));
+    let plan = withStore((store) =>
+      store.planVectors({
+        model,
+        passage,
+        maxTier,
+        retry,
+        ...(deferred.size === 0 ? {} : { skip: deferred }),
+      }),
+    );
+    if (plan.pending.documents > 0 && plan.work.length === 0 && deferred.size > 0) {
+      // Every document not yet deferred has been handled; retry the deferred ones up to the failure limit.
+      deferred.clear();
+      plan = withStore((store) => store.planVectors({ model, passage, maxTier }));
+    }
     options.onProgress?.(plan.pending);
     if (plan.pending.documents === 0) return finish("done", plan.pending);
     const over = options.budgetMs !== undefined && host.now() - started >= options.budgetMs;
@@ -110,12 +144,14 @@ export async function syncVectors(
     // Every document the plan took was unreadable and is now recorded as failed: the next plan takes the next ones.
     if (plan.work.length === 0) continue;
     const batch = await embedBatch(host, { url: settings.url, model }, plan.work, options.signal, streak);
+    for (const id of batch.deferred) deferred.add(id);
     const applied = withStore((store) => store.applyVectors({ model, passage, documents: batch.documents }));
     embedded.documents += applied.written;
     embedded.chunks += applied.chunks;
     shortened += applied.shortened;
     failed += applied.failed;
-    stalled = applied.written + applied.failed > 0 || options.signal?.aborted ? 0 : stalled + 1;
+    const unattemptedLeft = batch.deferred.length > 0 && plan.pending.documents > deferred.size && !batch.halted;
+    stalled = applied.written + applied.failed > 0 || options.signal?.aborted || unattemptedLeft ? 0 : stalled + 1;
     if (batch.halted || stalled >= FAILURES_IN_A_ROW) {
       const pending = withStore((store) => store.planVectors({ model, passage, maxTier, maxChunks: 1 })).pending;
       return finish("failed", pending, streak.reason || "no document could be completed");
@@ -123,8 +159,8 @@ export async function syncVectors(
   }
 }
 
-/** The documents of a batch that came out whole, or failed for good, and whether the endpoint's failures ended it. */
-type Batch = { documents: EmbeddedDocument[]; halted: boolean };
+/** The documents of a batch that came out whole, or failed for good, those deferred, and whether failures ended it. */
+type Batch = { documents: EmbeddedDocument[]; deferred: string[]; halted: boolean };
 
 /** The endpoint's failures in a row, kept across batches, and the last one's reason. */
 type Streak = { failures: number; reason: string };
@@ -206,8 +242,10 @@ async function embedBatch(
       const half = [...text].slice(0, Math.floor([...text].length / 2)).join("");
       if (cuts === HALVINGS || half === "") {
         if (refused) return end(job, { failed: answer.reason });
+        const firstForDoc = slots[job.slot]?.end === null;
         end(job, "pending");
-        return fail(answer.reason);
+        if (firstForDoc) fail(answer.reason);
+        return;
       }
       if (!alive(job)) return;
       text = half;
@@ -252,13 +290,17 @@ async function embedBatch(
   await Promise.all(Array.from({ length: Math.min(REQUESTS_AT_ONCE, requests.length) }, worker));
 
   const documents: Batch["documents"] = [];
+  const deferred: string[] = [];
   for (const { doc, vectors, shortened, end: how } of slots) {
     const { scope, docId, key } = doc;
-    if (how === "pending") continue;
+    if (how === "pending") {
+      deferred.push(eligibleKey(scope, docId));
+      continue;
+    }
     if (how !== null) documents.push({ scope, docId, key, failed: how.failed });
     else if (vectors.every((vector): vector is Float32Array => vector !== undefined)) {
       documents.push({ scope, docId, key, vectors, shortened });
     }
   }
-  return { documents, halted: halt.signal.aborted };
+  return { documents, deferred, halted: halt.signal.aborted };
 }

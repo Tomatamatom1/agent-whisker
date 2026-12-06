@@ -233,10 +233,13 @@ const RERANK_KEY_INSTEAD = `, and give the key in ${RERANK_ENV.key}, which insta
 /** What a query's fix adds for a rerank URL: where the kept key goes. */
 const RERANK_KEY_SENT = " and which is sent as a bearer token";
 
+const EXTRACT_KEY_INSTEAD = `, and give any key in ${EXTRACT_ENV.key} at runtime`;
+
 /** The URLs the launcher may carry, each with what its texts call it, in the order they are looked at. */
 export const LAUNCHER_URLS: readonly LauncherUrl[] = [
   { name: RERANK_ENV.url, what: "a rerank URL", instead: RERANK_KEY_INSTEAD, queryNote: RERANK_KEY_SENT },
   { name: RERANK_ENV.choiceUrl, what: "a rerank choice URL", instead: RERANK_KEY_INSTEAD, queryNote: RERANK_KEY_SENT },
+  { name: EXTRACT_ENV.url, what: "an extraction URL", instead: EXTRACT_KEY_INSTEAD, queryNote: RERANK_KEY_SENT },
   {
     name: EMBED_ENV.url,
     what: "an embedding URL",
@@ -308,12 +311,17 @@ export function keptCredentialText(wrapper: string, url: string | undefined, car
  * included. A warning, never a refusal: a reranker or an embedding server on another machine of one's own network is a
  * setup people run. Names the origin only, never the path, query or user name. Pure.
  */
-export function plainHttpText(url: string | undefined, what: "rerank" | "embedding" = "rerank"): string {
+export function plainHttpText(url: string | undefined, what: "rerank" | "embedding" | "extraction" = "rerank"): string {
   if (url === undefined || !URL.canParse(url)) return "";
   const { protocol, hostname, origin } = new URL(url);
   const loopback = hostname === "localhost" || hostname === "[::1]" || /^127\.\d+\.\d+\.\d+$/.test(hostname);
   if (protocol !== "http:" || loopback) return "";
-  const sent = what === "rerank" ? "queries, passages and any key" : "queries and document text";
+  const sent =
+    what === "rerank"
+      ? "queries, passages and any key"
+      : what === "extraction"
+        ? "document pages and any key"
+        : "queries and document text";
   return `the ${what} address ${origin} is plain http to another machine, so ${sent} travel unencrypted; an https or loopback address avoids that`;
 }
 

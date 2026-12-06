@@ -310,21 +310,21 @@ test("a document with three letter-spaced pairs passes the small-caps guard and 
   assert.equal(profileText('(A BC) "D EF"\nG HI, J KL').smallCapsPairs, 4);
 });
 
-test("small-caps joins each pair and every window of two to four words of a run, once, at the run's end", () => {
+test("small-caps joins each pair and every window of two to four words of a run, once, at the chunk's end", () => {
   assert.deepEqual(smallCapsWords("the W ILD G UARD T EST set"), [
     {
-      at: "the W ILD G UARD T EST",
+      at: "the W ILD G UARD T EST set",
       words: ["WILD", "GUARD", "TEST", "WILDGUARD", "GUARDTEST", "WILDGUARDTEST"],
     },
   ]);
-  assert.equal(indexView("a R ELATED W ORK b", SMALL), "a R ELATED W ORK RELATED  WORK  RELATEDWORK  b");
-  assert.deepEqual(smallCapsWords("see R ELATED here"), [{ at: "see R ELATED", words: ["RELATED"] }]);
+  assert.equal(indexView("a R ELATED W ORK b", SMALL), "a R ELATED W ORK b RELATED  WORK  RELATEDWORK ");
+  assert.deepEqual(smallCapsWords("see R ELATED here"), [{ at: "see R ELATED here", words: ["RELATED"] }]);
   assert.deepEqual(smallCapsWords("the AGENT B ENCH suite"), [
-    { at: "the AGENT B ENCH", words: ["BENCH", "AGENTBENCH"] },
+    { at: "the AGENT B ENCH suite", words: ["BENCH", "AGENTBENCH"] },
   ]);
   assert.deepEqual(smallCapsWords("A BB C DD E FF G HH I JJ."), [
     {
-      at: "A BB C DD E FF G HH I JJ",
+      at: "A BB C DD E FF G HH I JJ.",
       words: [
         "ABB",
         "CDD",
@@ -346,15 +346,16 @@ test("small-caps joins each pair and every window of two to four words of a run,
   assert.deepEqual(smallCapsWords("W ILD W ILD W ILD"), [
     { at: "W ILD W ILD W ILD", words: ["WILD", "WILDWILD", "WILDWILDWILD"] },
   ]);
-  assert.deepEqual(
-    smallCapsWords("W ILD G UARD and T EST").map((group) => group.at),
-    ["W ILD G UARD", "W ILD G UARD and T EST"],
-  );
+  assert.deepEqual(smallCapsWords("W ILD G UARD and T EST"), [
+    { at: "W ILD G UARD and T EST", words: ["WILD", "GUARD", "WILDGUARD", "TEST"] },
+  ]);
 });
 
 test("small-caps leaves all-caps prose and unguarded documents alone", () => {
-  assert.deepEqual(smallCapsWords("MAKE A COPY OF THE FILE"), [{ at: "MAKE A COPY", words: ["ACOPY", "MAKEACOPY"] }]);
-  assert.deepEqual(smallCapsWords("A COPY OF THE FILE"), [{ at: "A COPY", words: ["ACOPY"] }]);
+  assert.deepEqual(smallCapsWords("MAKE A COPY OF THE FILE"), [
+    { at: "MAKE A COPY OF THE FILE", words: ["ACOPY", "MAKEACOPY"] },
+  ]);
+  assert.deepEqual(smallCapsWords("A COPY OF THE FILE"), [{ at: "A COPY OF THE FILE", words: ["ACOPY"] }]);
   for (const chunk of ["THE FILE OF AB CD", "W ild g uard", "W-ILD G-UARD", "WILD GUARD TEST"]) {
     assert.deepEqual(smallCapsWords(chunk), [], JSON.stringify(chunk));
   }

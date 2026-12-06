@@ -73,6 +73,10 @@ function work(): void {
     Atomics.notify(header, L.events);
   };
   try {
+    if (size <= 0) {
+      settle(2, new Error("empty zstd stream"));
+      return;
+    }
     const input = createReadStream("", { fd, start: 0, end: size - 1, autoClose: false, highWaterMark: L.slotBytes });
     const zstd = createZstdDecompress({ chunkSize: L.slotBytes });
     // Stopping never destroys `input`: that would close the descriptor, which the reading thread owns.

@@ -254,7 +254,14 @@ type StoredRow = { scope: string; docId: string; key: VectorKey };
  */
 export function storePlanVectors(
   ctx: CallContext,
-  options: { model: string; passage: string; maxTier: "open" | "personal"; maxChunks?: number; retry?: boolean },
+  options: {
+    model: string;
+    passage: string;
+    maxTier: "open" | "personal";
+    maxChunks?: number;
+    retry?: boolean;
+    skip?: ReadonlySet<string>;
+  },
 ): { work: VectorWork[]; pending: { documents: number; chunks: number } } {
   const { model, passage, maxTier } = options;
   const maxChunks = options.maxChunks ?? PLAN_CHUNKS;
@@ -273,7 +280,7 @@ export function storePlanVectors(
   } catch (error) {
     throw vectorsError(error);
   }
-  const found = readIndex(ctx, (index) => compareWithIndex(index, stored, tiersUpTo(maxTier), maxChunks));
+  const found = readIndex(ctx, (index) => compareWithIndex(index, stored, tiersUpTo(maxTier), maxChunks, options.skip));
   if (found.found === null) return { work: [], pending: { documents: 0, chunks: 0 } };
   const { drop, wanted, pending } = found.found;
   const unreadable: { doc: Wanted; note: string }[] = [];
@@ -447,6 +454,7 @@ function compareWithIndex(
   stored: ReadonlyMap<string, StoredRow>,
   tiers: readonly string[],
   maxChunks: number,
+  skip?: ReadonlySet<string>,
 ): { drop: StoredRow[]; wanted: Wanted[]; pending: { documents: number; chunks: number } } {
   const claimed = new Set<string>();
   const wanted: Wanted[] = [];
@@ -463,14 +471,15 @@ function compareWithIndex(
     const scope = String(row.scope);
     const docId = String(row.doc_id);
     const key = keyOf(row);
-    const have = stored.get(eligibleKey(scope, docId));
+    const id = eligibleKey(scope, docId);
+    const have = stored.get(id);
     if (have !== undefined && sameKey(have.key, key)) {
-      claimed.add(eligibleKey(scope, docId));
+      claimed.add(id);
       continue;
     }
     pending.documents++;
     pending.chunks += key.chunks;
-    if (taken < maxChunks) {
+    if (taken < maxChunks && !skip?.has(id)) {
       wanted.push({ scope, docId, key });
       taken += key.chunks;
     }
@@ -629,7 +638,7 @@ function vectorBlob(vectors: readonly Float32Array[], dims: number): Uint8Array 
   const blob = new Uint8Array(vectors.length * (dims + 4));
   const view = new DataView(blob.buffer);
   for (const [i, vector] of vectors.entries()) {
-    const quantized = vector.length > dims ? null : quantize(vector, dims);
+    const quantized = paddedDims(vector.length) !== dims ? null : quantize(vector, dims);
     if (quantized === null) return null;
     blob.set(new Uint8Array(quantized.q.buffer), i * dims);
     view.setFloat32(vectors.length * dims + i * 4, quantized.inv, true);
@@ -739,13 +748,15 @@ function scan(db: DatabaseSync, query: VectorQuery): VectorScan {
       reason: `the query vector has ${query.vector.length} numbers and the stored vectors ${dims}`,
     };
   }
+  if (query.eligible.size === 0) return { applied: true, chunks: [] };
   const quantized = quantize(query.vector, dims);
   if (quantized === null) return { applied: false, reason: "the query vector is all zeros" };
   setKernelQuery(quantized.q);
   const kept = new Best(query.limit);
+  const readBlob = db.prepare("SELECT vectors FROM doc_vectors WHERE rowid = ?");
   const rows = db
     .prepare(
-      "SELECT scope, doc_id, text_hash, outline_hash, title, source, chunks, vectors FROM doc_vectors WHERE status = 'embedded'",
+      "SELECT rowid, scope, doc_id, text_hash, outline_hash, title, source, chunks FROM doc_vectors WHERE status = 'embedded'",
     )
     .iterate();
   for (const row of rows) {
@@ -753,8 +764,9 @@ function scan(db: DatabaseSync, query: VectorQuery): VectorScan {
     const docId = String(row.doc_id);
     const key = keyOf(row);
     const wanted = query.eligible.get(eligibleKey(scope, docId));
-    const blob = row.vectors;
-    if (wanted === undefined || !sameKey(wanted, key) || !(blob instanceof Uint8Array)) continue;
+    if (wanted === undefined || !sameKey(wanted, key)) continue;
+    const blob = readBlob.get(Number(row.rowid))?.vectors;
+    if (!(blob instanceof Uint8Array)) continue;
     if (blob.byteLength !== key.chunks * (dims + 4)) continue;
     const scores = scoreRows(blob, key.chunks, dims);
     for (let ordinal = 0; ordinal < key.chunks; ordinal++)

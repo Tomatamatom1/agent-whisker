@@ -84,8 +84,16 @@ type Page = { start: number; end: number };
 /** A non-empty line of a page: the byte offset where it starts, its key, and its loose key. */
 type Line = { start: number; key: string; loose: string };
 
-/** A page's non-empty lines in order, and the starts of its lines by key and by non-empty loose key. */
-type PageIndex = { lines: Line[]; byKey: Map<string, number[]>; byLoose: Map<string, number[]> };
+/** A page's non-empty lines in order, the starts of its lines by key and by non-empty loose key, and cached matches. */
+type PageIndex = {
+  lines: Line[];
+  byKey: Map<string, number[]>;
+  byLoose: Map<string, number[]>;
+  cache: Map<string, number | null>;
+};
+
+/** Total inner-loop line comparisons allowed across one document's bookmarks before falling back to page starts. */
+const MAX_RUN_STEPS = 250_000;
 
 /** A visit of a qpdf outline entry: its depth (1 for top level) and the placed index of its section's parent. */
 type Visit = { node: unknown; depth: number; parent: number | undefined };
@@ -109,6 +117,7 @@ export function bookmarkSections(text: string, outlines: readonly unknown[]): Co
   const pages = pageTable(bytes);
   const indexes: (PageIndex | undefined)[] = [];
   const placed: { page: number; section: ConvertedSection }[] = [];
+  const budget = { left: MAX_RUN_STEPS };
   const stack: Visit[] = outlines.map((node) => ({ node, depth: 1, parent: undefined })).reverse();
   for (let item = stack.pop(); item !== undefined; item = stack.pop()) {
     const { node, depth, parent } = item;
@@ -123,7 +132,7 @@ export function bookmarkSections(text: string, outlines: readonly unknown[]): Co
     const title = storedTitle(node.title);
     const index = indexes[page - 1] ?? indexPage(bytes, where);
     indexes[page - 1] = index;
-    let start = headingStart(matchKey(title), index) ?? where.start;
+    let start = headingStart(matchKey(title), index, budget) ?? where.start;
     const up = parent === undefined ? undefined : placed[parent];
     if (up !== undefined && up.page === page && up.section.start > start) start = up.section.start;
     placed.push({ page, section: { level: Math.min(depth, MAX_HEADING_LEVEL), title, start } });
@@ -141,35 +150,43 @@ export function bookmarkSections(text: string, outlines: readonly unknown[]): Co
  * own line ambiguous, and an exact match beats one that ignores a number prefix. Two or more candidates in the tier
  * mean the page start. `page` is the index of the bookmark's target page.
  */
-function headingStart(target: string, page: PageIndex): number | undefined {
+function headingStart(target: string, page: PageIndex, budget: { left: number }): number | undefined {
   if (fewerThanTwoCodePoints(target)) return undefined;
+  const cached = page.cache.get(target);
+  if (cached !== undefined) return cached ?? undefined;
   const { lines, byKey, byLoose } = page;
   const loose = looseKey(target);
   const candidates =
     nonEmpty(byKey.get(target)) ??
-    nonEmpty(runStarts(lines, target, false)) ??
-    (loose === "" ? undefined : (nonEmpty(byLoose.get(loose)) ?? nonEmpty(runStarts(lines, loose, true))));
-  return candidates?.length === 1 ? candidates[0] : undefined;
+    nonEmpty(runStarts(lines, target, false, budget)) ??
+    (loose === "" ? undefined : (nonEmpty(byLoose.get(loose)) ?? nonEmpty(runStarts(lines, loose, true, budget))));
+  const resolved = candidates?.length === 1 ? (candidates[0] ?? null) : null;
+  page.cache.set(target, resolved);
+  return resolved ?? undefined;
 }
 
 /**
  * Starts of the lines where a run of two or more consecutive non-empty lines spells `target`: the first line's key
  * (its loose key when `loose`) followed by the following lines' keys, joined. A loose run starts only on a line with a
- * letter; on any other line its empty loose key would repeat the run that starts on the next line. Each start
- * compares at most the target's length, so the work is the page's lines times the target's length.
+ * letter; on any other line its empty loose key would repeat the run that starts on the next line. Stops as soon as two
+ * starts are found (ambiguous) or the document's step budget runs out.
  */
-function runStarts(lines: readonly Line[], target: string, loose: boolean): number[] {
+function runStarts(lines: readonly Line[], target: string, loose: boolean, budget: { left: number }): number[] {
+  if (budget.left <= 0) return [];
   const starts: number[] = [];
   for (const [i, line] of lines.entries()) {
+    if (--budget.left <= 0) return [];
     const first = loose ? line.loose : line.key;
     if (first === "" || first.length >= target.length || !target.startsWith(first)) continue;
     let length = first.length;
     for (let j = i + 1; j < lines.length; j++) {
+      if (--budget.left <= 0) return [];
       const next = lines[j]?.key ?? "";
       if (!target.startsWith(next, length)) break;
       length += next.length;
       if (length === target.length) {
         starts.push(line.start);
+        if (starts.length > 1) return starts;
         break;
       }
     }
@@ -183,7 +200,7 @@ function runStarts(lines: readonly Line[], target: string, loose: boolean): numb
  * the text, so decoding the page alone is exact. One pass over the page's bytes.
  */
 function indexPage(bytes: Buffer, page: Page): PageIndex {
-  const index: PageIndex = { lines: [], byKey: new Map(), byLoose: new Map() };
+  const index: PageIndex = { lines: [], byKey: new Map(), byLoose: new Map(), cache: new Map() };
   let start = page.start;
   for (const text of bytes.toString("utf8", page.start, page.end).split("\n")) {
     const key = matchKey(text);

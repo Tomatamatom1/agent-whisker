@@ -279,20 +279,33 @@ export function markGone(db: DatabaseSync, id: string, path: string, now: number
   });
 }
 
+/** Whether a and b are the same path or a plain/compressed (.zst) sibling pair of the same session file. */
+function sameOrZstSibling(a: unknown, b: string): boolean {
+  return a === b || a === `${b}.zst` || `${String(a)}.zst` === b;
+}
+
 /**
  * Whether the retained row already holds this version of the file: its stamp, at the source's current revision; or a
  * version rejected as shorter, under any revision (the kinds of entry the retained copy knows are counted the same
- * under a later one, so the same bytes would be rejected again). Neither holds once the source disappeared and returned.
+ * under a later one, so the same bytes would be rejected again), including a compressed `.zst` sibling when the plain
+ * source is gone. Neither holds once the source disappeared and returned.
  */
 function wasScanned(row: Record<string, unknown> | undefined, file: SessionFile): boolean {
-  return (
-    row !== undefined &&
+  if (row === undefined) return false;
+  if (
     row.path === file.path &&
     row.gone_ms === null &&
-    ((standingOf(row.harness, row.parser_rev) === "current" &&
-      row.size === file.size &&
-      row.mtime_us === file.mtimeUs) ||
-      (row.rejected_size === file.size && row.rejected_mtime_us === file.mtimeUs))
+    standingOf(row.harness, row.parser_rev) === "current" &&
+    row.size === file.size &&
+    row.mtime_us === file.mtimeUs
+  ) {
+    return true;
+  }
+  return (
+    sameOrZstSibling(row.path, file.path) &&
+    (row.path === file.path ? row.gone_ms === null : !sourcePresent(String(row.path))) &&
+    row.rejected_size === file.size &&
+    row.rejected_mtime_us === file.mtimeUs
   );
 }
 
@@ -369,6 +382,12 @@ export function collectFile(
     if (old !== undefined && !mayReplace(parsed, revisionOf(old.parser_rev), Number(old.entries))) {
       if (old.path === parsed.path) {
         db.prepare("UPDATE files SET gone_ms = NULL, rejected_size = ?, rejected_mtime_us = ? WHERE id = ?").run(
+          parsed.size,
+          parsed.mtimeUs,
+          id,
+        );
+      } else if (sameOrZstSibling(old.path, parsed.path) && !sourcePresent(String(old.path))) {
+        db.prepare("UPDATE files SET rejected_size = ?, rejected_mtime_us = ? WHERE id = ?").run(
           parsed.size,
           parsed.mtimeUs,
           id,

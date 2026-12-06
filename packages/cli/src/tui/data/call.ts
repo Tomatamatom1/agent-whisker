@@ -48,7 +48,12 @@ export function hostRunner(host: Host, run: EmbeddedCli, taskstatePath: string, 
         const err: string[] = [];
         const { tty: _tty, ...rest } = host;
         const inner: Host = { ...rest, out: (text) => void out.push(text), err: (text) => void err.push(text) };
-        const exit = await run([...argv, "--json", "--cwd", cwd], inner);
+        const sep = argv.indexOf("--");
+        const full =
+          sep === -1
+            ? [...argv, "--json", "--cwd", cwd]
+            : [...argv.slice(0, sep), "--json", "--cwd", cwd, ...argv.slice(sep)];
+        const exit = await run(full, inner);
         // A command may fail and still answer JSON on stdout (doctor exits 1 when a check fails): the answer counts.
         if (exit !== 0 && out.join("").trim() === "") return errorOf(err.join(""), exit);
         return parsed(out.join(""));

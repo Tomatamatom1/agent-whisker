@@ -193,8 +193,8 @@ export function describeError(error: unknown): { code: string; message: string }
  * source text the user wants to read, shown as is, as with cat).
  */
 export function displayField(text: string): string {
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are exactly what it looks for.
-  return text.replace(/[\u0000-\u001f\u007f-\u009f]/g, "?");
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control and BiDi override characters are what it looks for.
+  return text.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "?");
 }
 
 /** `<n> <one>` or `<n> <many>`, many defaulting to one with an `s` (`1 line`, `2 lines`). No side effects. */

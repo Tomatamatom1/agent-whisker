@@ -678,9 +678,18 @@ export function prepareLibrarySemantic(
   args: Record<string, unknown>,
   host: ToolContext["host"],
 ): Promise<QuerySemantic | undefined> {
+  const queries = queriesOf(args);
+  if (
+    queries.length === 0 ||
+    queries.some((q) => typeof q !== "string" || !q.isWellFormed() || Buffer.byteLength(q) > 1024)
+  ) {
+    return Promise.resolve(undefined);
+  }
   return prepareSemantic(host, {
-    queries: queriesOf(args),
-    ...(typeof args.question === "string" ? { question: args.question } : {}),
+    queries,
+    ...(typeof args.question === "string" && args.question.isWellFormed() && Buffer.byteLength(args.question) <= 8192
+      ? { question: args.question }
+      : {}),
   });
 }
 

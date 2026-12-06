@@ -7,6 +7,7 @@ import { basename, dirname } from "node:path";
 import {
   AGENTS_ENV,
   EMBED_ENV,
+  EXTRACT_ENV,
   HARNESS_NAMES,
   type Harness,
   type Host,
@@ -554,10 +555,12 @@ const STEPS: readonly Step[] = [
       }
       const choiceUrl = host.env[RERANK_ENV.choiceUrl] ?? facts?.values[RERANK_ENV.choiceUrl];
       const forChoice = kept !== null && choiceUrl !== undefined && kept.origin === rerankOrigin(choiceUrl);
+      const extractUrl = host.env[EXTRACT_ENV.url] ?? facts?.values[EXTRACT_ENV.url];
       const embedUrl = host.env[EMBED_ENV.url] ?? facts?.values[EMBED_ENV.url];
       const rerankNotes = joinParts([
         plainHttpText(url),
         plainHttpText(choiceUrl),
+        plainHttpText(extractUrl, "extraction"),
         plainHttpText(embedUrl, "embedding"),
         forChoice ? "" : keptKeyText(kept, url),
       ]);

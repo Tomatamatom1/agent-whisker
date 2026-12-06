@@ -103,8 +103,11 @@ const VERSION_OR_MEASURE = /^v?\d*(?:\.\d+)+(?:[a-z]+|[-+.][a-z\d.-]+)?$/iu;
 export function namedPaths(text: string, cwd: string, homeDir: string): string[] {
   const found: string[] = [];
   const take = (raw: string) => {
+    let end = raw.length;
+    while (end > 0 && ".,:;!?".includes(raw[end - 1] ?? "")) end--;
+    if (end === 0 || end > 4160) return;
     const span = raw
-      .replace(/[.,:;!?]+$/u, "")
+      .slice(0, end)
       .replace(/:\d+(?::\d+)?$/u, "")
       .replaceAll("\\", "/");
     if (/[\0?#]/u.test(span) || raw.startsWith("//") || span.includes("://") || /^www\.[^/]+\//iu.test(span)) return;

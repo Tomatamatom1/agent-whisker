@@ -452,6 +452,7 @@ export type Store = {
     maxTier: "open" | "personal";
     maxChunks?: number;
     retry?: boolean;
+    skip?: ReadonlySet<string>;
   }): {
     work: VectorWork[];
     pending: { documents: number; chunks: number };

@@ -85,11 +85,11 @@ const RPC_ERRORS = Object.freeze({
 const SERVER_BUSY_MESSAGE = "Server busy: too many tool calls are waiting for roots/list";
 
 /**
- * Default deadline of one call forwarded to the hot-reload worker (workerTimeoutMs): longer than the longest rerank
- * deadline, a chat endpoint's 35 seconds with thinking (rerank.ts), so the worker never cuts off a search the judge is
+ * Default deadline of one call forwarded to the hot-reload worker (workerTimeoutMs): longer than three serial
+ * loopback chat-judge batches (3 * 35 seconds) plus query embedding, so the worker never cuts off a search the judge is
  * still answering, and than extraction's.
  */
-export const DEFAULT_WORKER_TIMEOUT_MS = 45_000;
+export const DEFAULT_WORKER_TIMEOUT_MS = 120_000;
 
 /** Options for createMcpServer. */
 type McpServerOptions = {
@@ -118,7 +118,7 @@ type McpServerOptions = {
   outputStallMs?: number;
   /**
    * Positive safe-integer deadline in milliseconds for one tool call forwarded to the hot-reload worker (after the
-   * store was upgraded under this server), default DEFAULT_WORKER_TIMEOUT_MS (45 seconds); a call still unanswered
+   * store was upgraded under this server), default DEFAULT_WORKER_TIMEOUT_MS (120 seconds); a call still unanswered
    * then closes the worker and answers as the store error would. Tests inject a short one.
    */
   workerTimeoutMs?: number;
@@ -248,7 +248,8 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     // not bytes. Buffers keep writableLength in bytes on every stream, matching the threshold.
     let line: Buffer;
     try {
-      line = Buffer.from(`${JSON.stringify(message)}\n`, "utf8");
+      const json = JSON.stringify(message).replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
+      line = Buffer.from(`${json}\n`, "utf8");
     } catch (error) {
       log(`could not serialise a message: ${describe(error)}`);
       return;

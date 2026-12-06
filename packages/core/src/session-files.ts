@@ -1385,8 +1385,9 @@ function claudeLine(value: Record<string, unknown>): LineVerdict {
     return items === null ? BAD : ok(value, items, facts);
   }
   if (type === "attachment" && isRecord(value.attachment) && value.attachment.type === "queued_command") {
-    const { prompt, origin, commandMode } = value.attachment;
-    const items = delivered(prompt, deliveryKind(origin) ?? CLAUDE_QUEUED_MODES.get(String(commandMode)));
+    const { prompt, origin, commandMode, isMeta } = value.attachment;
+    const kind = deliveryKind(origin) ?? (isMeta === true ? undefined : CLAUDE_QUEUED_MODES.get(String(commandMode)));
+    const items = delivered(prompt, kind);
     return items === null ? BAD : ok(value, items, facts);
   }
   if (type === "custom-title") return titled(value, "user", value.customTitle, facts);
@@ -2650,14 +2651,17 @@ export function pastesShown(text: string): string {
     .replace(PASTED_TAG, " ");
 }
 
+const CLAUDE_AGENT_ENVELOPE =
+  /^(?:Another Claude session sent a message:|The coordinator sent a message while you were working:)\s*\n/u;
+
 /**
  * The report of a message another Claude Code session sent: the text after the agent-message opening tag, without a
- * first line `[Subagent hand-back] … follows:` and the closing tag; the text without its first line when there is no
- * opening tag. Pure.
+ * first line `[Subagent hand-back] … follows:` and the closing tag; when there is no opening tag, the text without a
+ * leading Claude envelope line when present, or the text itself. Pure.
  */
 function agentReport(text: string): string {
   const opened = /<agent-message(?:\s[^>]*)?>/u.exec(text);
-  const body = opened === null ? text.slice(text.indexOf("\n") + 1) : text.slice(opened.index + opened[0].length);
+  const body = opened === null ? text.replace(CLAUDE_AGENT_ENVELOPE, "") : text.slice(opened.index + opened[0].length);
   const report = body
     .replace(/<\/agent-message>\s*$/u, "")
     .replace(/^\s*\[Subagent hand-back\][^\n]*\n/u, "")

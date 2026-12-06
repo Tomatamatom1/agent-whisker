@@ -57,7 +57,8 @@ const SMALL_CAPS_MIN_PAIRS = 3;
 // T EST" for WildGuardTest, "R ELATED W ORK" for Related Work. A pair is one capital, a space and two or more capitals,
 // with no letter or digit on either side. The scans are linear: a pair starts only where no letter or digit precedes,
 // and the capitals it reads never hold another start.
-const SMALL_CAPS_PAIR = /(?<![\p{L}\p{N}])[A-Z] [A-Z]{2,}(?![\p{L}\p{N}])/gu;
+const SMALL_CAPS_PAIR = /(?<![\p{L}\p{N}\p{M}_'’-])[A-Z] ([A-Z]{2,})(?![\p{L}\p{N}\p{M}_'’-])/gu;
+const SMALL_CAPS_IGNORED = /^(?:II|III|IV|VI|VII|VIII|IX|XI|XII|PREPRINT)$/;
 
 /**
  * Reads the whole extracted text of one document and returns the evidence the operator guards need (ViewProfile).
@@ -68,7 +69,9 @@ export function profileText(text: string): ViewProfile {
   let hits = 0;
   for (const _ of text.matchAll(TEX_SIGNATURE)) hits++;
   let pairs = 0;
-  for (const _ of text.matchAll(SMALL_CAPS_PAIR)) pairs++;
+  for (const match of text.matchAll(SMALL_CAPS_PAIR)) {
+    if (!SMALL_CAPS_IGNORED.test(match[1] ?? "")) pairs++;
+  }
   return {
     texSignatureHits: hits,
     texLigatures: hits >= TEX_SIGNATURE_MIN_HITS,
@@ -231,29 +234,32 @@ function invisibleBreaks(chunk: string): ViewInsertion[] {
 // ---------------------------------------------------------------------------
 
 // A run: an optional all-caps word just before the first pair (AGENT B ENCH), then pairs separated by single spaces.
-const SMALL_CAPS_RUN = /(?<![\p{L}\p{N}])(?:([A-Z]{2,}) )?([A-Z] [A-Z]{2,}(?: [A-Z] [A-Z]{2,})*)(?![\p{L}\p{N}])/gu;
+// Hyphens, underscores, apostrophes and combining marks keep compound or inflected words (A POST-COMPLETION, USER'S)
+// from matching at their join.
+const SMALL_CAPS_RUN =
+  /(?<![\p{L}\p{N}\p{M}_'’-])(?:([A-Z]{2,}) )?([A-Z] [A-Z]{2,}(?: [A-Z] [A-Z]{2,})*)(?![\p{L}\p{N}\p{M}_'’-])/gu;
 // The most consecutive words of a run that one joined window spans.
 const SMALL_CAPS_WINDOW = 4;
 
 /**
- * Inserts, at the end of each run of small-caps pairs, every pair joined (WILD, GUARD, TEST) and every joined window of
- * two to four consecutive words of the run, the leading all-caps word included (WILDGUARD, GUARDTEST, WILDGUARDTEST,
- * AGENTBENCH), each word once. Fires only when the profile passes the guard.
+ * Appends, at the end of the chunk so no stored adjacent phrase is split, every pair joined (WILD, GUARD, TEST) and
+ * every joined window of two to four consecutive words of each run, the leading all-caps word included (WILDGUARD,
+ * GUARDTEST, WILDGUARDTEST, AGENTBENCH), each word once in encounter order. Fires only when the profile passes the
+ * guard.
  */
 function smallCaps(chunk: string, profile: ViewProfile): ViewInsertion[] {
   if (!profile.smallCaps) return [];
-  const insertions: ViewInsertion[] = [];
+  const joined = new Set<string>();
   for (const match of chunk.matchAll(SMALL_CAPS_RUN)) {
     const [, leading, pairs = ""] = match;
     const letters = pairs.split(" ");
     const words: string[] = leading === undefined ? [] : [leading];
     for (let i = 0; i < letters.length; i += 2) words.push(`${letters[i]}${letters[i + 1]}`);
-    const joined = new Set(leading === undefined ? words : words.slice(1));
+    for (const word of leading === undefined ? words : words.slice(1)) joined.add(word);
     for (let size = 2; size <= SMALL_CAPS_WINDOW; size++) {
       for (let i = 0; i + size <= words.length; i++) joined.add(words.slice(i, i + size).join(""));
     }
-    const position = match.index + match[0].length;
-    for (const word of joined) insertions.push({ position, word, operator: "small-caps" });
   }
-  return insertions;
+  const position = chunk.length;
+  return [...joined].map((word) => ({ position, word, operator: "small-caps" as const }));
 }

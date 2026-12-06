@@ -262,14 +262,54 @@ const CLASS_ESCAPE = /^\\(?:[dDsSwW]|[pP]\{.*\})$/su;
  * - everything else is copied as it is.
  * Pure; checks nothing.
  */
+/**
+ * Positions in tokens where a space run forms a whole branch of a group repeated with greedy `*` or `+`, such as
+ * `a( )+b`, `key( )*=` or `( |\t)+end`. Writing `\s` instead of `\s+` there keeps the matched language and span
+ * identical (`(\s+)+` === `(\s)+`, `(A|\s+)+` === `(A|\s)+`) without nested-quantifier backtracking. Pure.
+ */
+function repeatedBranchSpaces(tokens: readonly Token[]): Set<number> {
+  const stack: { open: number; bars: number[] }[] = [];
+  const out = new Set<number>();
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i] as Token;
+    if (token.kind === "group") stack.push({ open: i, bars: [] });
+    else if (token.kind === "syntax" && token.text === "|") stack.at(-1)?.bars.push(i);
+    else if (token.kind === "syntax" && token.text === ")") {
+      const frame = stack.pop();
+      const next = tokens[i + 1];
+      if (frame === undefined || next?.kind !== "quantifier" || (next.text !== "+" && next.text !== "*")) continue;
+      const bounds = [frame.open, ...frame.bars, i];
+      for (let b = 0; b + 1 < bounds.length; b++) {
+        const start = (bounds[b] ?? 0) + 1;
+        const end = bounds[b + 1] ?? 0;
+        if (start >= end) continue;
+        let onlySpaces = true;
+        for (let k = start; k < end; k++) {
+          if (tokens[k]?.kind !== "char" || tokens[k]?.text !== " ") {
+            onlySpaces = false;
+            break;
+          }
+        }
+        if (onlySpaces) out.add(start);
+      }
+    }
+  }
+  return out;
+}
+
 function emit(tokens: readonly Token[]): string {
+  const singleBranch = repeatedBranchSpaces(tokens);
   let out = "";
   for (let at = 0; at < tokens.length; at++) {
     const token = tokens[at] as Token;
     if (token.kind === "char" && token.text === " ") {
       let last = at;
       while (tokens[last + 1]?.kind === "char" && tokens[last + 1]?.text === " ") last++;
-      out += tokens[last + 1]?.kind === "quantifier" ? `${last > at ? "\\s+" : ""}\\s` : "\\s+";
+      out += singleBranch.has(at)
+        ? "\\s"
+        : tokens[last + 1]?.kind === "quantifier"
+          ? `${last > at ? "\\s+" : ""}\\s`
+          : "\\s+";
       at = last;
     } else if (token.kind === "char") out += SYNTAX_CHARACTERS.has(token.text) ? `\\${token.text}` : token.text;
     else if (token.kind === "escape") out += escapeSource(token.text, false);

@@ -1787,11 +1787,12 @@ async function judgeChat(
     const scores = tags.map((tag) => (answer.scores.get(tag) ?? 0) / 100);
     const limit = threshold ?? RERANK_THRESHOLD;
     let winner: number | undefined;
-    if (answer.best === "none") {
+    const chosen = answer.best === "none" ? -1 : tags.indexOf(answer.best);
+    if (chosen < 0 || (threshold !== null && (answer.none >= 50 || (scores[chosen] ?? 0) < threshold))) {
       const cap = underThreshold(limit);
       for (const [index, score] of scores.entries()) scores[index] = Math.min(score, cap);
     } else {
-      winner = tags.indexOf(answer.best);
+      winner = chosen;
       scores[winner] = Math.max(limit, ...scores);
     }
     return {

@@ -193,6 +193,12 @@ function wellFormed(e) {
   const needsFor = e.kind === "run" || e.kind === "conclusion" || e.kind === "withdrawal";
   const forOk = typeof e.for === "string" ? EXPECTATION_ID.test(e.for) : e.for == null && !needsFor;
   if (!forOk) return false;
+  if (e.kind === "run") {
+    return (
+      e.targets === undefined ||
+      (Array.isArray(e.targets) && e.targets.every((t) => t !== null && typeof t === "object" && typeof t.path === "string"))
+    );
+  }
   if (e.kind === "withdrawal") return e.by == null || (typeof e.by === "string" && EXPECTATION_ID.test(e.by));
   if (e.kind !== "conclusion") return true;
   const ids = Array.isArray(e.basis) ? e.basis : [];
@@ -798,6 +804,16 @@ function gitState() {
 function run(o, tail) {
   if (!o.for) fail("run needs --for <E>");
   if (!tail.length) fail("run needs a command after --");
+  for (const t of o.target || []) {
+    const p = path.resolve(t);
+    let st = null;
+    try {
+      st = fs.statSync(p);
+    } catch (err) {
+      if (err?.code !== "ENOENT") fail(`cannot stat --target ${t}: ${err?.message ?? err}`);
+    }
+    if (st !== null && !st.isFile()) fail(`--target must name a regular file: ${t}`);
+  }
   const command = tail.length === 1 ? tail[0] : tail.map(shq).join(" ");
   let shell = fs.existsSync("/bin/bash") ? "/bin/bash" : true;
   let direct = null; // Windows, words given separately: what to spawn, with no shell

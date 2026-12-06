@@ -762,8 +762,9 @@ function itemsWithResults(
           results.set(owner, list);
           continue;
         }
-        // A user message ends a turn: no result of an earlier call comes after it.
-        if (item.kind === "user" && !holdsResult) waiting.clear();
+        // A human user message ends a turn: no result of an earlier call comes after it; an arrived delivery may sit
+        // between a tool call and its result.
+        if (item.kind === "user" && item.arrived !== true && !holdsResult) waiting.clear();
         if (ordinal > to && waiting.size === 0) return true;
         const entry = shownAt.get(ordinal);
         if (item.kind === "tool") {

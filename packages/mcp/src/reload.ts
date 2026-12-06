@@ -1,4 +1,4 @@
-import { createInterface } from "node:readline";
+import { StringDecoder } from "node:string_decoder";
 import { pathToFileURL } from "node:url";
 import { type Host, isPlainObject } from "@agent-whisker/core";
 
@@ -20,7 +20,8 @@ export function createReloadPeer(
   clientVersion: string,
   timeoutMs: number,
 ) {
-  const lines = createInterface({ input: transport.stdout, crlfDelay: Infinity });
+  const decoder = new StringDecoder("utf8");
+  let buffered = "";
   const pending = new Map<number, Pending>();
   let closed = false;
   let nextId = 0;
@@ -31,12 +32,12 @@ export function createReloadPeer(
   function close(): void {
     if (closed) return;
     closed = true;
+    buffered = "";
     for (const entry of pending.values()) {
       clearTimeout(entry.timer);
       entry.reject(new Error("MCP worker unavailable"));
     }
     pending.clear();
-    lines.close();
     try {
       transport.close();
     } catch {}
@@ -60,11 +61,16 @@ export function createReloadPeer(
     });
   }
 
-  lines.on("line", (line) => {
+  function onLine(raw: string): void {
     if (closed) return;
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    if (line === "") return;
     try {
       const message: unknown = JSON.parse(line);
-      if (!isPlainObject(message) || message.jsonrpc !== "2.0") return close();
+      if (!isPlainObject(message) || message.jsonrpc !== "2.0") {
+        close();
+        return;
+      }
       if ("method" in message) {
         if (!("id" in message)) return;
         if (message.method === "roots/list") {
@@ -86,15 +92,36 @@ export function createReloadPeer(
         typeof error.message === "string"
       )
         entry.reject(new WorkerRpcError(error));
-      else return close();
+      else {
+        close();
+        return;
+      }
       clearTimeout(entry.timer);
       pending.delete(id);
     } catch {
       close();
     }
+  }
+
+  // Split strictly on LF, never U+2028/U+2029 (which node:readline treats as line breaks inside JSON strings).
+  transport.stdout.on("data", (chunk: Buffer | string) => {
+    if (closed) return;
+    buffered += typeof chunk === "string" ? chunk : decoder.write(chunk);
+    let newline = buffered.indexOf("\n");
+    while (newline !== -1 && !closed) {
+      const line = buffered.slice(0, newline);
+      buffered = buffered.slice(newline + 1);
+      onLine(line);
+      newline = buffered.indexOf("\n");
+    }
   });
-  lines.on("close", close);
-  lines.on("error", close);
+  transport.stdout.on("end", () => {
+    if (!closed) {
+      buffered += decoder.end();
+      if (buffered !== "") onLine(buffered);
+      close();
+    }
+  });
   transport.stdout.on("error", close);
   transport.stdout.on("close", close);
   transport.stdin.on("error", close);
