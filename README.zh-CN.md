@@ -129,7 +129,7 @@ agent-whisker tui --page sessions
 {"name":"session_search","arguments":{"queries":["upload retry budget"],"project":true}}
 ```
 
-可选端点在读取时起作用。设置 `AGENT_WHISKER_RERANK_URL` 与 `AGENT_WHISKER_RERANK_MODEL` 后，搜索会为 `open` 级文档库候选打分（本地 `llama-server` 分组比较可在地址末尾加 `#choice`）。判定 `confident: false` 时，`hits` 为 `[]`，弱候选仅作为定位信息出现在 `more` 中。设置 `AGENT_WHISKER_EXTRACT_URL` 后，`agent-whisker extract` 与 MCP `library_extract` 可从 1–4 个指定 PDF 页或图片中提取带类型的字段。远程提取端点只接收 `open` 文档，本机回环端点还可以接收 `personal` 文档。设置 `AGENT_WHISKER_EMBED_URL` 与 `AGENT_WHISKER_EMBED_MODEL` 后，嵌入端点会把你的文档嵌入一次（`agent-whisker index embed`），也嵌入每一次查询，检索再把最近的段落作为又一个列表加入，这样措辞和查询不同的段落也能找到（[语义检索](packages/core/README.zh-CN.md#语义检索)）。下面的命令用 `System One: Decide` 做筛选，用 `Clairic-Flash` 做提取：
+可选端点在读取时起作用。设置 `AGENT_WHISKER_RERANK_URL` 与 `AGENT_WHISKER_RERANK_MODEL` 后，搜索会为 `open` 级文档库候选打分（本地 `llama-server` 分组比较可在地址末尾加 `#choice`）。判定 `confident: false` 时，`hits` 为 `[]`，弱候选仅作为定位信息出现在 `more` 中。设置 `AGENT_WHISKER_EXTRACT_URL` 后，`agent-whisker extract` 与 MCP `library_extract` 可从 1–4 个指定 PDF 页或图片中提取带类型的字段。远程提取端点只接收 `open` 文档，本机回环端点还可以接收 `personal` 文档。设置 `AGENT_WHISKER_EMBED_URL` 与 `AGENT_WHISKER_EMBED_MODEL` 后，嵌入端点会把你的文档嵌入一次（`agent-whisker index embed`），也嵌入每一次查询，检索再把最近的段落作为又一个列表加入，这样措辞和查询不同的段落也能找到（[语义检索](packages/core/README.zh-CN.md#语义检索)）。需要在被嵌入的文本前后加固定文字的模型，从 `AGENT_WHISKER_EMBED_QUERY_TEMPLATE` 和 `AGENT_WHISKER_EMBED_PASSAGE_TEMPLATE` 取得，指南里给出了 EmbeddingGemma-2 的写法。下面的命令用 `System One: Decide` 做筛选，用 `Clairic-Flash` 做提取：
 
 ```sh
 export AGENT_WHISKER_RERANK_URL='http://127.0.0.1:8788/v1/systemone#choice'

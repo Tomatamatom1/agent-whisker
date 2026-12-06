@@ -172,6 +172,24 @@ test("with the stage on, index repair makes the vectors again, byte for byte, an
   hosts.assertAll();
 });
 
+test("with the two templates set, index repair makes the vectors again from the filled text, passage row and bytes included", async (t) => {
+  const templates = {
+    ...TEST_EMBED_ENV,
+    AGENT_WHISKER_EMBED_QUERY_TEMPLATE: "task: search result | query: {text}",
+    AGENT_WHISKER_EMBED_PASSAGE_TEMPLATE: "title: {title} | text: {text}",
+  };
+  const { home, host, run, hosts } = await setup(t, { env: templates });
+  assertExit(await run(["index", "embed"]), 0, "index embed");
+  assert.equal(vectorMeta(home).passage, "title: {title} | text: {text}");
+  const before = vectorsDigest(home);
+  assertExit(await run(["index", "repair"]), 0, "index repair");
+  assert.equal(vectorsDigest(home), before, "the same rows, the passage row, and the bytes");
+  const sent = embedRequests(host).flatMap((request) => request.input);
+  assert.equal(sent.length, 8, "four chunks went out for the embed and four for the repair");
+  assert.ok(sent.every((text) => text.startsWith("title: ") && text.includes(" | text: ")));
+  hosts.assertAll();
+});
+
 test("index repair --json adds the sync's own object as vectors, only with the stage configured", async (t) => {
   const { home, run, other, hosts } = await setup(t);
   const done = await run(["index", "repair", "--json"]);
