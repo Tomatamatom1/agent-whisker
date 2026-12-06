@@ -1,7 +1,7 @@
 // The two embedding templates through the command line: what `index embed` sends for each chunk and `search` for the
 // query, the passage template on `index status` (a line when it is not the default, always in --json), the refusals,
-// and what `status` says is still to embed. A fake endpoint answers every request (tests/helpers/fake-embed.ts); nothing
-// reaches the network, and every store is in the temporary directory.
+// and what `status` says is still to embed. A fake endpoint answers every request (tests/helpers/fake-embed.ts);
+// nothing reaches the network, and every store is in the temporary directory.
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";

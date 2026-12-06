@@ -4,7 +4,8 @@
 // A row stands for an indexed document only while its key (text_hash, outline_hash, title, source, chunks) equals the
 // index.db docs row's and meta holds the code's revisions, the model and the passage template the text was made with.
 // Nothing else is trusted, so a lexical rebuild keeps every vector, and a changed document, a renamed file, another
-// chunker, another model or another passage template loses exactly the vectors that are wrong. Every function here is synchronous, and none holds a store handle across a network wait.
+// chunker, another model or another passage template loses exactly the vectors that are wrong. Every function here is
+// synchronous, and none holds a store handle across a network wait.
 import type { DatabaseSync } from "node:sqlite";
 import { getBlob } from "./blobs.ts";
 import { CHUNKER_REV, chunkDocument, headingPath } from "./chunk.ts";
@@ -27,10 +28,11 @@ import { INDEX_SCHEMA, VECTORS_SCHEMA } from "./schema.ts";
 import { KERNEL_MAX_DIMS, scoreRows, setKernelQuery } from "./vector-kernel.ts";
 
 /**
- * Revision of what a vector is made of: the embedded text of a chunk (the passage template filled with its heading lines
- * joined with " / " and its stored text, not the index view; by default the heading line, a newline, the text) and the quantization (L2-normalized, then q[j] = round(x[j] * 127 /
- * max|x|) as signed bytes, with the inverse norm of q as a float32). A change to either raises it, which drops every
- * vector at the next plan. meta also holds CHUNKER_REV, so a new chunker does the same.
+ * Revision of what a vector is made of: the embedded text of a chunk (the passage template filled with its heading
+ * lines joined with " / " and its stored text, not the index view; by default the heading line, a newline, the text)
+ * and the quantization (L2-normalized, then q[j] = round(x[j] * 127 / max|x|) as signed bytes, with the inverse norm of
+ * q as a float32). A change to either raises it, which drops every vector at the next plan. meta also holds
+ * CHUNKER_REV, so a new chunker does the same.
  */
 export const EMBED_REV = "e1";
 
@@ -188,9 +190,10 @@ type StoredRow = { rowid: number; key: VectorKey };
  * One planning step, synchronous: bring meta to (model, passage, EMBED_REV, CHUNKER_REV), deleting every row when any
  * differs; delete the rows whose document is no longer indexed, is past maxTier, has no chunks or no longer matches its
  * key; then return the next documents to embed, whole documents only, about maxChunks chunks (default 256; at least one
- * document), with the text of each chunk: the passage template filled with its heading line and its text. A document whose blobs cannot be read or chunked into the count index.db
- * holds is recorded as failed (it is tried again when its key changes) and left out. pending counts every document
- * and chunk still to embed after this call's deletions, this batch included.
+ * document), with the text of each chunk: the passage template filled with its heading line and its text. A document
+ * whose blobs cannot be read or chunked into the count index.db holds is recorded as failed (it is tried again when its
+ * key changes) and left out. pending counts every document and chunk still to embed after this call's deletions, this
+ * batch included.
  *
  * Reads index.db in one read snapshot and requires it usable, as readIndex does: an unusable index gives no work and
  * deletes nothing, since what it holds cannot be told. Opens or creates vectors.db. Throws InvalidArgument for bad
@@ -250,9 +253,9 @@ export function storePlanVectors(
  * store.vectorPending(): what a plan for model, passage and maxTier would still embed, counted without writing anything
  * and without creating vectors.db or index.db. It is the plan's own comparison (compareWithIndex) of the indexed
  * documents of the tiers up to maxTier with the stored rows' keys, run read-only on the handle's open connections or
- * read-only peeks. Every stored row counts as missing when vectors.db is absent or empty, or was made for another model,
- * passage template or revision of the code (a plan deletes them all); a failed row counts as done, as in a plan. A
- * document whose blobs a plan finds unreadable is counted here, since only reading them tells; index.db is read as it
+ * read-only peeks. Every stored row counts as missing when vectors.db is absent or empty, or was made for another
+ * model, passage template or revision of the code (a plan deletes them all); a failed row counts as done, as in a plan.
+ * A document whose blobs a plan finds unreadable is counted here, since only reading them tells; index.db is read as it
  * stands, so documents a sync would add are not counted, and an absent or empty index has none. Throws InvalidArgument
  * for bad options, StoreTooNew, Corrupt (naming the repair), StorageFailed or Busy.
  */
@@ -474,10 +477,10 @@ type Embedded = { scope: string; docId: string; key: VectorKey } & (
 
 /**
  * Keep the vectors of documents just embedded. A document is written only if meta still names model, passage and the
- * code's revisions and index.db still holds the document under the same key; otherwise it is skipped and counted in stale. A
- * document that comes with a failure, or whose vectors do not have the length the stored ones have (the model changed
- * under its name), is written as failed with the reason: written counts rows with vectors (chunks, their chunks),
- * failed the rows without.
+ * code's revisions and index.db still holds the document under the same key; otherwise it is skipped and counted in
+ * stale. A document that comes with a failure, or whose vectors do not have the length the stored ones have (the model
+ * changed under its name), is written as failed with the reason: written counts rows with vectors (chunks, their
+ * chunks), failed the rows without.
  * Idempotent: applying the same result twice leaves one row per document. vectors must hold one vector per chunk of its
  * key, all of one length of at most KERNEL_MAX_DIMS, which is a caller's mistake otherwise (InvalidArgument).
  */
@@ -600,8 +603,8 @@ function writeRow(
 
 /**
  * A scan's question: the vector of the model and the passage template the stored vectors must have been made with, how
- * many chunks to keep, and the documents it may take them from, by scope and id, each with the key index.db holds for it
- * (a row of another key is a vector of other text, so it is left out).
+ * many chunks to keep, and the documents it may take them from, by scope and id, each with the key index.db holds for
+ * it (a row of another key is a vector of other text, so it is left out).
  */
 type VectorQuery = {
   model: string;
@@ -627,10 +630,11 @@ function compareScanned(a: ScannedChunk, b: ScannedChunk): number {
 /**
  * Score every chunk of the eligible documents against the query and keep the best limit, in order. Reads vectors.db
  * through the handle's open connection or a read-only peek, never creating it, in one read snapshot, a row at a time:
- * no vectors are cached in the process, since an MCP server per agent session each holding them would cost more than
- * a scan from SQLite's page cache. Not applied, with the reason, when the file is absent or empty, belongs to another
- * model, was made with another passage template, was made by other revisions of the code, holds vectors of another length than the query's, or cannot be used
- * (newer than this code, damaged, locked): a search then goes on with its lexical lists. Another error propagates.
+ * no vectors are cached in the process, since an MCP server per agent session each holding them would cost more than a
+ * scan from SQLite's page cache. Not applied, with the reason, when the file is absent or empty, belongs to another
+ * model, was made with another passage template, was made by other revisions of the code, holds vectors of another
+ * length than the query's, or cannot be used (newer than this code, damaged, locked): a search then goes on with its
+ * lexical lists. Another error propagates.
  */
 export function scanVectors(ctx: CallContext, query: VectorQuery): VectorScan {
   const opened = ctx.openedVectors();

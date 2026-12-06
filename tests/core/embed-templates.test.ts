@@ -1,5 +1,5 @@
-// Tests the two embedding templates (core/src/embed.ts, vectors.ts, vector-sync.ts): how a template is read, checked and
-// filled with text that looks like placeholders, what the stage sends for a query and for a chunk, how vectors.db
+// Tests the two embedding templates (core/src/embed.ts, vectors.ts, vector-sync.ts): how a template is read, checked
+// and filled with text that looks like placeholders, what the stage sends for a query and for a chunk, how vectors.db
 // remembers the passage template that made its vectors (and keeps what an older store holds), and the exact pending
 // count that goes with it. The endpoint is a fake (tests/helpers/fake-embed.ts); nothing reaches the network.
 import assert from "node:assert/strict";

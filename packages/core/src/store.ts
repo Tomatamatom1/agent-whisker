@@ -449,9 +449,9 @@ export type Store = {
   };
   /**
    * Keep the vectors of documents a plan asked for and the endpoint answered (storeApplyVectors): only those whose
-   * model, passage template, revisions and key still stand are written, the rest counted in stale; a document that could not be
-   * embedded is recorded as failed, with the reason. Idempotent. Throw InvalidArgument for vectors that are not one
-   * per chunk of equal length, StoreTooNew, Corrupt, StorageFailed or Busy.
+   * model, passage template, revisions and key still stand are written, the rest counted in stale; a document that
+   * could not be embedded is recorded as failed, with the reason. Idempotent. Throw InvalidArgument for vectors that
+   * are not one per chunk of equal length, StoreTooNew, Corrupt, StorageFailed or Busy.
    */
   applyVectors(result: Parameters<typeof storeApplyVectors>[1]): ReturnType<typeof storeApplyVectors>;
   /**

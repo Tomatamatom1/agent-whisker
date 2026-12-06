@@ -29,7 +29,7 @@ export const EMBED_ENV = {
 /** What is sent for a query when no template is set: the query itself. */
 export const DEFAULT_QUERY_TEMPLATE = "{text}";
 
-/** What is sent for a chunk when no template is set: its heading line, a newline, then its text (what the stage sent before templates). */
+/** What is sent for a chunk when no template is set: its heading line, a newline, then its text (as before). */
 export const DEFAULT_PASSAGE_TEMPLATE = "{title}\n{text}";
 
 /** The longest template the stage accepts, in characters. */
@@ -163,8 +163,8 @@ export function templateProblem(template: string, kind: "query" | "passage"): st
 
 /**
  * The text a template makes: template with {text} replaced by parts.text and {title} by parts.title (nothing when there
- * is none). The template is split at its placeholders and the pieces joined, so no replace runs over text that came from
- * a document or a query: {title}, {text} or $& inside a chunk stay as they are. Pure.
+ * is none). The template is split at its placeholders and the pieces joined, so no replace runs over text that came
+ * from a document or a query: {title}, {text} or $& inside a chunk stay as they are. Pure.
  */
 export function fillTemplate(template: string, parts: { title?: string; text: string }): string {
   return template
@@ -349,12 +349,12 @@ export type QuerySemantic = { model: string; passage: string; vector: Float32Arr
 
 /**
  * Embed the search's texts (its queries, and its question when it has one: blank, repeated, malformed and over-long
- * ones left out, each through the query template) in one request and return the normalized mean of their vectors, as one
- * list's query, with the model and the passage template in force. The limit on a text's length is checked on the text
- * itself, before the template. undefined when
- * the stage is not configured or the call switched it off (query.semantic false): the search then has no semantic
- * field and is exactly the lexical one. A configured stage that cannot answer is { skipped: reason }, which the
- * search reports. The request has Host.embedTimeouts.queryMs or EMBED_QUERY_TIMEOUT_MS. Never rejects.
+ * ones left out, each through the query template) in one request and return the normalized mean of their vectors, as
+ * one list's query, with the model and the passage template in force. The limit on a text's length is checked on the
+ * text itself, before the template. undefined when the stage is not configured or the call switched it off
+ * (query.semantic false): the search then has no semantic field and is exactly the lexical one. A configured stage that
+ * cannot answer is { skipped: reason }, which the search reports. The request has Host.embedTimeouts.queryMs or
+ * EMBED_QUERY_TIMEOUT_MS. Never rejects.
  */
 export async function prepareSemantic(
   host: Pick<Host, "env" | "fetch" | "embedTimeouts">,

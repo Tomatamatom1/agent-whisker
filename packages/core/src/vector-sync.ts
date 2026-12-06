@@ -44,16 +44,17 @@ export type VectorSyncResult =
     };
 
 /**
- * Embed what the index holds and vectors.db lacks. withStore opens the store for one synchronous step and closes it;
- * no handle is held while the endpoint works. Stops when nothing is pending, when budgetMs has passed (checked between
+ * Embed what the index holds and vectors.db lacks. withStore opens the store for one synchronous step and closes it; no
+ * handle is held while the endpoint works. Stops when nothing is pending, when budgetMs has passed (checked between
  * plans, so a batch under way finishes and a plan is read before it is dropped), when signal aborts (a request under
  * way is abandoned, and what was embedded of whole documents is kept), or when the endpoint fails three requests in a
  * row. A plan asks for about 256 chunks; its texts go out in requests of 16, four at a time. A request the endpoint
  * refuses (HTTP 400, 413 or 422) is sent again one text at a time; a text refused alone is sent again at half its
  * length (cut on a character boundary), at most three times, and then its document is recorded as failed with the
- * endpoint's reason, so it is not tried on every round and is tried again when its key, the model or the passage template changes. A
- * server that is down or slow is not a refusal: it counts toward the three failures in a row, and the documents it
- * left incomplete stay pending. Never rejects for an endpoint's failure; a store step's error propagates.
+ * endpoint's reason, so it is not tried on every round and is tried again when its key, the model or the passage
+ * template changes. A server that is down or slow is not a refusal: it counts toward the three failures in a row, and
+ * the documents it left incomplete stay pending. Never rejects for an endpoint's failure; a store step's error
+ * propagates.
  */
 export async function syncVectors(
   host: Pick<Host, "env" | "fetch" | "now" | "embedTimeouts">,

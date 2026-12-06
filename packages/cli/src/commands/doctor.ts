@@ -303,9 +303,9 @@ async function embedCheck(ctx: CommandContext): Promise<CheckReport> {
 
 /**
  * What the embed row says of the vectors, for a configured stage: what the stage would embed that vectors.db lacks (the
- * exact count, store.vectorPending, read-only and creating no file: so documents of a tier the stage never sends are not
- * counted), or what is wrong with the vectors, and, when the endpoint answered (answers), the command that makes them:
- * while it is down that command cannot work. The row names, in this order, vectors of another model than the
+ * exact count, store.vectorPending, read-only and creating no file: so documents of a tier the stage never sends are
+ * not counted), or what is wrong with the vectors, and, when the endpoint answered (answers), the command that makes
+ * them: while it is down that command cannot work. The row names, in this order, vectors of another model than the
  * configured one, vectors made with another passage template than the configured one, vectors made by other revisions
  * of the code (each with the command that makes them again, search ignores them meanwhile), documents the endpoint
  * refused for good, and documents still to embed. { warn: false, text: "" } when the data directory is not a store or

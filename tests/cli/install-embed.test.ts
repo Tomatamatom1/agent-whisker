@@ -1,11 +1,11 @@
 // The semantic stage's five settings (AGENT_WHISKER_EMBED_URL, _MODEL, _LOCAL and the two templates) travel in the
 // launcher as the rerank ones do, in both launcher shapes, with the runtime environment taking precedence; a later
 // install without them keeps them. The two templates are free text (braces, a pipe, a colon, a quote, CJK) and come
-// back from both launchers as they went in; an embedding URL that is plain http to another machine is a warning of
-// the wrapper step. The launcher is readable by every local user, so an embedding URL with a user name, a password or a credential
-// in its query is refused as a rerank URL is, with the one difference that the stage sends no key: the refusal says to
-// use an address that needs none. A launcher that already carries such a query is left as it is and doctor warns of it,
-// without the value. Every URL and value here is made up.
+// back from both launchers as they went in; an embedding URL that is plain http to another machine is a warning of the
+// wrapper step. The launcher is readable by every local user, so an embedding URL with a user name, a password or a
+// credential in its query is refused as a rerank URL is, with the one difference that the stage sends no key: the
+// refusal says to use an address that needs none. A launcher that already carries such a query is left as it is and
+// doctor warns of it, without the value. Every URL and value here is made up.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -200,7 +200,7 @@ test("an embedding URL without a credential passes, and one a launcher already c
   assert.equal(text.stdout.includes(SECRET) || text.stderr.includes(SECRET), false, "text shows the value");
 });
 
-/** A query template of the characters a shell or a replace would trip over, one of them shaped like a parameter expansion. */
+/** A query template of characters a shell or a replace would trip over, one shaped like a parameter expansion. */
 const ODD_QUERY = ['it\'s a $& {text} \\ "query" 中文 ', "$", "{HOME} `x`"].join("");
 
 /** EmbeddingGemma-2's two templates, as its model card gives them. */

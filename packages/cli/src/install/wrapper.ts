@@ -304,9 +304,9 @@ export function keptCredentialText(wrapper: string, url: string | undefined, nam
 }
 
 /**
- * The sentence doctor's rerank and embed rows and the wrapper step add for a URL that is plain http to a host other than
- * loopback (localhost, 127.0.0.0/8, [::1]): for a rerank URL (the default) queries, passages and any key go over the
- * network unencrypted, for an embedding URL queries and document text do. "" for any other URL, an unparseable one
+ * The sentence doctor's rerank and embed rows and the wrapper step add for a URL that is plain http to a host other
+ * than loopback (localhost, 127.0.0.0/8, [::1]): for a rerank URL (the default) queries, passages and any key go over
+ * the network unencrypted, for an embedding URL queries and document text do. "" for any other URL, an unparseable one
  * included. A warning, never a refusal: a reranker or an embedding server on another machine of one's own network is a
  * setup people run. Names the origin only, never the path, query or user name. Pure.
  */
