@@ -4,7 +4,7 @@
 // Requests use Host.fetch and send only text an eligible tier allows (embedSettings), never a key: a local server needs
 // none, and a keyed cloud endpoint is outside this stage. Reasons name an address only through displayUrl and never
 // repeat a response body.
-import { answerText, displayUrl, errorCode, isLoopback, OFF_WORDS, ON_WORDS } from "./endpoint.ts";
+import { displayUrl, type Failure, isLoopback, OFF_WORDS, ON_WORDS, postJson, withDeadline } from "./endpoint.ts";
 import type { Host } from "./host.ts";
 import { isPlainObject } from "./validation.ts";
 import { KERNEL_MAX_DIMS } from "./vector-kernel.ts";
@@ -182,15 +182,6 @@ type EmbedResult =
   | { ok: true; vectors: Float32Array[]; dims: number }
   | { ok: false; reason: string; refused: boolean };
 
-/** Why an exchange did not give vectors, before it is worded. */
-type Failure =
-  | { kind: "unreachable"; code: string }
-  | { kind: "timeout" }
-  | { kind: "stopped" }
-  | { kind: "status"; status: number }
-  | { kind: "large" }
-  | { kind: "malformed" };
-
 /**
  * One request for texts.length vectors: POST { model, input: texts } to target.url, no key, and read the answer's
  * { data: [{ index, embedding }] } within deadlineMs and the optional stop signal. An answer is refused (malformed)
@@ -209,8 +200,8 @@ export async function embedTexts(
   if (texts.length === 0 || texts.length > EMBED_MAX_INPUTS) {
     throw new RangeError(`an embeddings request carries 1 to ${EMBED_MAX_INPUTS} texts, not ${texts.length}`);
   }
-  const outcome = await exchange(host, target, texts, deadlineMs, stop);
-  if (!("kind" in outcome)) return outcome;
+  const outcome = await withDeadline((signal) => embeddings(host, target, texts, signal), stop, deadlineMs);
+  if (outcome.ok) return outcome;
   return { ok: false, reason: describeFailure(outcome, deadlineMs), refused: refusal(outcome) };
 }
 
@@ -219,65 +210,20 @@ function refusal(outcome: Failure): boolean {
   return outcome.kind === "status" && (outcome.status === 400 || outcome.status === 413 || outcome.status === 422);
 }
 
-/**
- * Run the request with a deadline and a stop signal. Race the abort because a fetch implementation may ignore its
- * signal. Clear the timer, detach the stop listener, and abort the request before returning, so a non-200 response
- * releases its body.
- */
-async function exchange(
-  host: Pick<Host, "fetch">,
-  target: { url: string; model: string },
-  texts: readonly string[],
-  deadlineMs: number,
-  stop: AbortSignal | undefined,
-): Promise<{ ok: true; vectors: Float32Array[]; dims: number } | Failure> {
-  if (stop?.aborted) return { kind: "stopped" };
-  const controller = new AbortController();
-  let cause: "timeout" | "stopped" | null = null;
-  const abort = (why: "timeout" | "stopped"): void => {
-    cause ??= why;
-    controller.abort();
-  };
-  const timer = setTimeout(() => abort("timeout"), deadlineMs);
-  const onStop = (): void => abort("stopped");
-  stop?.addEventListener("abort", onStop, { once: true });
-  const aborted = new Promise<never>((_, reject) => {
-    controller.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
-  });
-  try {
-    return await Promise.race([send(host, target, texts, controller.signal), aborted]);
-  } catch (error) {
-    if (cause !== null) return { kind: cause };
-    return { kind: "unreachable", code: errorCode(error) };
-  } finally {
-    clearTimeout(timer);
-    stop?.removeEventListener("abort", onStop);
-    controller.abort();
-  }
-}
-
-async function send(
+async function embeddings(
   host: Pick<Host, "fetch">,
   target: { url: string; model: string },
   texts: readonly string[],
   signal: AbortSignal,
 ): Promise<{ ok: true; vectors: Float32Array[]; dims: number } | Failure> {
-  const response = await host.fetch(target.url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ model: target.model, input: texts }),
+  const reply = await postJson(
+    host.fetch,
+    { url: target.url, headers: { "Content-Type": "application/json" }, maxBytes: ANSWER_MAX_BYTES },
+    { model: target.model, input: texts },
     signal,
-  });
-  if (response.status !== 200) return { kind: "status", status: response.status };
-  const body = await answerText(response.body, ANSWER_MAX_BYTES);
-  if (body === null) return { kind: "large" };
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(body);
-  } catch {
-    return { kind: "malformed" };
-  }
-  return vectorsOf(parsed, texts.length) ?? { kind: "malformed" };
+  );
+  if (!reply.ok) return reply;
+  return vectorsOf(reply.value, texts.length) ?? { ok: false, kind: "malformed" };
 }
 
 /**

@@ -13,7 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { isErrno } from "./db.ts";
-import { answerText, displayUrl } from "./endpoint.ts";
+import { answerText, displayUrl, isLoopback } from "./endpoint.ts";
 import { invalidArgument, StoreError } from "./errors.ts";
 import { checkNotExcluded } from "./exclude.ts";
 import { type Host, RUN_NOT_STARTED_CODE } from "./host.ts";
@@ -62,20 +62,9 @@ export function extractConfigured(env: Host["env"]): boolean {
   return !off(env) && Boolean(env[EXTRACT_ENV.url]?.trim());
 }
 
-/**
- * Whether url is an http or https address whose host is loopback as rerank.ts's isLoopback counts it: localhost,
- * any address in 127.0.0.0/8, or [::1]. Pure; an unparseable URL is not loopback.
- */
+/** Whether url is an http or https address whose host is loopback (isLoopback). Pure; an unparseable URL is not loopback. */
 export function isLoopbackExtractUrl(url: string): boolean {
-  try {
-    const { protocol, hostname } = new URL(url);
-    return (
-      (protocol === "http:" || protocol === "https:") &&
-      (hostname === "localhost" || hostname === "[::1]" || hostname === "::1" || /^127\.\d+\.\d+\.\d+$/u.test(hostname))
-    );
-  } catch {
-    return false;
-  }
+  return URL.canParse(url) && /^https?:$/u.test(new URL(url).protocol) && isLoopback(url);
 }
 
 function record(value: unknown): value is Record<string, unknown> {

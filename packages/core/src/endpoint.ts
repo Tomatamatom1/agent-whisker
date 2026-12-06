@@ -1,6 +1,8 @@
 // What every outbound HTTP endpoint of core shares, whether it reranks (rerank.ts), extracts (clairic.ts) or embeds
-// (embed.ts): which addresses are loopback, how an address is shown, how a bounded answer body is read and how a
-// failed request is named. A leaf module, so that none of those imports another for these.
+// (embed.ts): which addresses are loopback, how an address is shown, how a bounded answer body is read, how a request
+// is posted and held to a deadline, and how a failed request is named. A leaf module, so that none of those imports
+// another for these.
+import type { HostFetch } from "./host.ts";
 import { isPlainObject } from "./validation.ts";
 
 /** The words of an on-off setting that switch it on, compared trimmed and in lower case. */
@@ -59,4 +61,78 @@ export function errorCode(error: unknown): string {
     if (typeof candidate === "string" && /^[A-Za-z0-9_]{1,40}$/.test(candidate)) return candidate;
   }
   return "unknown";
+}
+
+/**
+ * A failed exchange: a network, status, timeout, response-format, response-size, or cancellation failure. retry marks
+ * a malformed chat answer worth one more request: blank content (a known slip of json mode) or a finish_reason of
+ * insufficient_system_resource.
+ */
+export type Failure =
+  | { ok: false; kind: "unreachable"; code: string }
+  | { ok: false; kind: "status"; status: number }
+  | { ok: false; kind: "malformed"; retry?: true }
+  | { ok: false; kind: "timeout" | "large" | "stopped" };
+
+/**
+ * Run one exchange with a deadline and an optional shared stop signal; return its outcome, or a Failure instead of
+ * rejecting. Race the abort because a fetch implementation may ignore its signal. Promise.race handles a later
+ * rejection from the losing promise. Clear the timer, detach the stop listener, and abort the request before returning.
+ */
+export async function withDeadline<T extends { ok: true }>(
+  send: (signal: AbortSignal) => Promise<T | Failure>,
+  stop: AbortSignal | undefined,
+  timeoutMs: number,
+): Promise<T | Failure> {
+  if (stop?.aborted) return { ok: false, kind: "stopped" };
+  const controller = new AbortController();
+  let cause: "timeout" | "stopped" | null = null;
+  const abort = (why: "timeout" | "stopped"): void => {
+    cause ??= why;
+    controller.abort();
+  };
+  const timer = setTimeout(() => abort("timeout"), timeoutMs);
+  const onStop = (): void => abort("stopped");
+  stop?.addEventListener("abort", onStop, { once: true });
+  const aborted = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+  });
+  try {
+    return await Promise.race([send(controller.signal), aborted]);
+  } catch (error) {
+    if (cause !== null) return { ok: false, kind: cause };
+    return { ok: false, kind: "unreachable", code: errorCode(error) };
+  } finally {
+    clearTimeout(timer);
+    stop?.removeEventListener("abort", onStop);
+    // A non-200 response still needs to release its body and connection.
+    controller.abort();
+  }
+}
+
+/**
+ * POST body as JSON to request.url with request.headers and read a bounded JSON reply: a status failure for any answer
+ * but 200, large for a body over request.maxBytes, malformed for one that is not JSON. Fetch and response-read errors
+ * propagate to withDeadline.
+ */
+export async function postJson(
+  fetchFn: HostFetch,
+  request: { url: string; headers: Readonly<Record<string, string>>; maxBytes: number },
+  body: object,
+  signal: AbortSignal,
+): Promise<{ ok: true; value: unknown } | Failure> {
+  const response = await fetchFn(request.url, {
+    method: "POST",
+    headers: request.headers,
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (response.status !== 200) return { ok: false, kind: "status", status: response.status };
+  const text = await answerText(response.body, request.maxBytes);
+  if (text === null) return { ok: false, kind: "large" };
+  try {
+    return { ok: true, value: JSON.parse(text) };
+  } catch {
+    return { ok: false, kind: "malformed" };
+  }
 }

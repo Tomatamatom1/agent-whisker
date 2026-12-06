@@ -15,7 +15,7 @@
 // or logs.
 
 import { createHash } from "node:crypto";
-import { answerText, displayUrl, errorCode, isLoopback, OFF_WORDS, ON_WORDS } from "./endpoint.ts";
+import { displayUrl, type Failure, isLoopback, OFF_WORDS, ON_WORDS, postJson, withDeadline } from "./endpoint.ts";
 import { invalidArgument } from "./errors.ts";
 import { densestWord } from "./excerpt.ts";
 import { clipBytes } from "./extract.ts";
@@ -1119,17 +1119,6 @@ const PROBE_PASSAGE = {
 type Passage = { document: string; section: string; passage: string };
 
 /**
- * A failed exchange: a network, status, timeout, response-format, response-size, or cancellation failure. retry marks
- * a malformed chat answer worth one more request: blank content (a known slip of json mode) or a finish_reason of
- * insufficient_system_resource.
- */
-type Failure =
-  | { ok: false; kind: "unreachable"; code: string }
-  | { ok: false; kind: "status"; status: number }
-  | { ok: false; kind: "malformed"; retry?: true }
-  | { ok: false; kind: "timeout" | "large" | "stopped" };
-
-/**
  * Scores in pool order, failed scores, input tokens, the chosen passage's index, and a chat endpoint's cached tokens.
  * tournament marks scores a choice tournament gave (judgeByChoice), which has compared every candidate it scored.
  */
@@ -1659,7 +1648,7 @@ function chatUserContent(pool: readonly ChatPassage[], tags: readonly string[], 
 }
 
 /**
- * The body of a chat request (the model is added by postJson): CHAT_SYSTEM and the user message, then thinking
+ * The body of a chat request (the model is added by postGateway): CHAT_SYSTEM and the user message, then thinking
  * disabled at temperature 0 for effort none, or reasoning_effort for the others; json mode, the effort's token cap,
  * and no streaming. No user_id: DeepSeek keeps a separate prompt cache per user_id. Pure.
  */
@@ -1702,7 +1691,7 @@ async function exchangeChat(
   tags: readonly string[],
   signal: AbortSignal,
 ): Promise<ChatOutcome> {
-  const reply = await postJson(fetchFn, gateway, body, signal);
+  const reply = await postGateway(fetchFn, gateway, body, signal);
   if (!reply.ok) return reply;
   const choices = field(reply.value, "choices");
   const choice = Array.isArray(choices) ? choices[0] : undefined;
@@ -1831,63 +1820,19 @@ function pause(ms: number, stop: AbortSignal): Promise<void> {
   });
 }
 
-/**
- * Run one exchange with a deadline and a shared stop signal; return its outcome, or a Failure instead of rejecting.
- * Race the abort because a fetch implementation may ignore its signal. Promise.race handles a later rejection from
- * the losing promise. Clear the timer, detach the stop listener, and abort the request before returning.
- */
-async function withDeadline<T extends { ok: true }>(
-  send: (signal: AbortSignal) => Promise<T | Failure>,
-  stop: AbortSignal,
-  timeoutMs: number,
-): Promise<T | Failure> {
-  if (stop.aborted) return { ok: false, kind: "stopped" };
-  const controller = new AbortController();
-  let cause: "timeout" | "stopped" | null = null;
-  const abort = (why: "timeout" | "stopped"): void => {
-    cause ??= why;
-    controller.abort();
-  };
-  const timer = setTimeout(() => abort("timeout"), timeoutMs);
-  const onStop = (): void => abort("stopped");
-  stop.addEventListener("abort", onStop, { once: true });
-  const aborted = new Promise<never>((_, reject) => {
-    controller.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
-  });
-  try {
-    return await Promise.race([send(controller.signal), aborted]);
-  } catch (error) {
-    if (cause !== null) return { ok: false, kind: cause };
-    return { ok: false, kind: "unreachable", code: errorCode(error) };
-  } finally {
-    clearTimeout(timer);
-    stop.removeEventListener("abort", onStop);
-    // A non-200 response still needs to release its body and connection.
-    controller.abort();
-  }
-}
-
-/** Read a bounded JSON reply. Fetch and response-read errors propagate to withDeadline. */
-async function postJson(
+/** Read a bounded JSON reply to the gateway's model and payload. Fetch and response-read errors propagate to withDeadline. */
+function postGateway(
   fetchFn: HostFetch,
   gateway: Gateway,
   payload: object,
   signal: AbortSignal,
 ): Promise<{ ok: true; value: unknown } | Failure> {
-  const response = await fetchFn(gateway.url, {
-    method: "POST",
-    headers: headersOf(gateway),
-    body: JSON.stringify({ model: gateway.model, ...payload }),
+  return postJson(
+    fetchFn,
+    { url: gateway.url, headers: headersOf(gateway), maxBytes: ANSWER_MAX_BYTES },
+    { model: gateway.model, ...payload },
     signal,
-  });
-  if (response.status !== 200) return { ok: false, kind: "status", status: response.status };
-  const body = await answerText(response.body, ANSWER_MAX_BYTES);
-  if (body === null) return { ok: false, kind: "large" };
-  try {
-    return { ok: true, value: JSON.parse(body) };
-  } catch {
-    return { ok: false, kind: "malformed" };
-  }
+  );
 }
 
 async function gatewayAnswers(
@@ -1897,7 +1842,7 @@ async function gatewayAnswers(
   questions: object,
   signal: AbortSignal,
 ): Promise<{ ok: true; answers: Record<string, unknown>; inputTokens: number } | Failure> {
-  const reply = await postJson(fetchFn, gateway, { state, questions }, signal);
+  const reply = await postGateway(fetchFn, gateway, { state, questions }, signal);
   if (!reply.ok) return reply;
   const answers = field(reply.value, "answers");
   if (!isPlainObject(answers)) return { ok: false, kind: "malformed" };
@@ -1917,7 +1862,7 @@ async function exchangePool(
   passages: readonly Passage[],
   signal: AbortSignal,
 ): Promise<PoolOutcome> {
-  const reply = await postJson(fetchFn, gateway, { query, documents: passages.map(rerankDocument) }, signal);
+  const reply = await postGateway(fetchFn, gateway, { query, documents: passages.map(rerankDocument) }, signal);
   if (!reply.ok) return reply;
   const answer = parseRanking(reply.value, passages.length);
   return answer === null ? { ok: false, kind: "malformed" } : { ok: true, ...answer };
