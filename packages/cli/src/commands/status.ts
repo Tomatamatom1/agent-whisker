@@ -1,8 +1,23 @@
 // Reports the state of the current device, project, service and index, with optional JSON output.
 // Read-only; when the data directory cannot be opened it still reports the service state it can get independently.
-import { initCreatesStore, openStore, probeStore, type Store, StoreError } from "@agent-whisker/core";
+import {
+  initCreatesStore,
+  openStore,
+  probeStore,
+  type Store,
+  StoreError,
+  type VectorStatus,
+} from "@agent-whisker/core";
 import { serviceStatus } from "@agent-whisker/service";
-import { type Command, type CommandContext, displayField, EXIT, parseCommandArgs, writeResult } from "../command.ts";
+import {
+  type Command,
+  type CommandContext,
+  counted,
+  displayField,
+  EXIT,
+  parseCommandArgs,
+  writeResult,
+} from "../command.ts";
 import { VIEW_MAX_TIER } from "../store-access.ts";
 import { nameOf } from "./project.ts";
 
@@ -24,6 +39,10 @@ const STATUS_SCHEMA = 1;
  *   is found or it is unavailable.
  * - index: `{ documents, failed, finished }`: indexStatus's docs, failedTotal (not the length of the list capped at
  *   100) and lastSyncFinished. null when the index database does not exist yet or is unavailable.
+ * - vectors: what the semantic stage's vectors hold, the object `index status --json` gives (vectorStatus's, present
+ *   true): model, dims, current, documents, chunks, failed. The field is absent, not null, when the store never embedded
+ *   (no vectors.db, or none made yet), so the line of a store that never used the stage is what it was; it follows
+ *   index when there.
  * - service: `{ running, lastRunMs, lastError }`. running can be true while lastRunMs is null: the service has just
  *   started and not finished a tick.
  * - error: the error code (StoreError's code) when the data directory exists but cannot be opened or read, else null.
@@ -35,9 +54,13 @@ type StatusReport = {
   device: string | null;
   project: { id: string; name: string } | null;
   index: { documents: number; failed: number; finished: boolean } | null;
+  vectors?: HeldVectors;
   service: { running: boolean; lastRunMs: number | null; lastError: string | null };
   error: string | null;
 };
+
+/** vectorStatus's result when the store has embedded: its present variant, which `index status --json` gives too. */
+type HeldVectors = Extract<VectorStatus, { present: true }>;
 
 /** The `status` entry in the command table. */
 export const statusCommand: Command = {
@@ -86,7 +109,7 @@ function runStatus(ctx: CommandContext): StatusReport {
   // Step 2 runs only when step 1 reported no error. The three values count only together: if any of them raises a
   // StoreError, all three are null. NotAStore here (a missing truth/ file, or a journal.db from before format 2) means
   // the directory is not a store this version can open: not initialised, as in step 1.
-  let read: Pick<StatusReport, "device" | "project" | "index"> = { device: null, project: null, index: null };
+  let read: StoreReading = { device: null, project: null, index: null };
   if (error === null) {
     try {
       read = readStore(home, ctx.cwd);
@@ -104,18 +127,22 @@ function runStatus(ctx: CommandContext): StatusReport {
     device: read.device,
     project: read.project,
     index: read.index,
+    ...(read.vectors === undefined ? {} : { vectors: read.vectors }),
     service: serviceOf(ctx),
     error,
   };
 }
 
+/** What step 2 reads: the three values that count only together, and the vectors when the store has embedded. */
+type StoreReading = Pick<StatusReport, "device" | "project" | "index" | "vectors">;
+
 /**
- * Step 2: opens the store once (no quick_check, no yield timer), reads the device id, the working directory's project
- * and the index status, and closes it.
- * Throws the errors of openStore, identity, resolveProject and indexStatus (the caller turns StoreErrors into the
- * error field).
+ * Step 2: opens the store once (no quick_check, no yield timer), reads the device id, the working directory's project,
+ * the index status and the vectors' status, and closes it.
+ * Throws the errors of openStore, identity, resolveProject and indexStatus (the caller turns StoreErrors into the error
+ * field); a vectors.db that cannot be read only leaves the vectors out (heldVectors).
  */
-function readStore(home: string, cwd: string): Pick<StatusReport, "device" | "project" | "index"> {
+function readStore(home: string, cwd: string): StoreReading {
   const store = openStore({ home, check: false, yieldCheck: false });
   try {
     const device = store.identity().deviceId;
@@ -125,9 +152,25 @@ function readStore(home: string, cwd: string): Pick<StatusReport, "device" | "pr
     const index = status.present
       ? { documents: status.docs, failed: status.failedTotal, finished: lastSyncFinished(status) }
       : null;
-    return { device, project, index };
+    const vectors = heldVectors(store);
+    return { device, project, index, ...(vectors === undefined ? {} : { vectors }) };
   } finally {
     store.close();
+  }
+}
+
+/**
+ * store.vectorStatus() when the store has embedded; undefined when it never did, and when vectors.db cannot be read: an
+ * optional file's damage must not blank the device, project and index (doctor's embed row says what is wrong with it).
+ * Throws what is not a StoreError.
+ */
+function heldVectors(store: Store): HeldVectors | undefined {
+  try {
+    const vectors = store.vectorStatus();
+    return vectors.present && vectors.model !== "" ? vectors : undefined;
+  } catch (error) {
+    if (error instanceof StoreError) return undefined;
+    throw error;
   }
 }
 
@@ -175,6 +218,7 @@ function textLines(report: StatusReport): string[] {
     row("device", report.device ?? "none"),
     row("project", projectText),
     row("index", indexText),
+    ...(report.vectors === undefined ? [] : [row("vectors", vectorsLine(report.vectors, index))]),
     row(
       "service",
       `${service.running ? "running" : "not running"}, last run ${lastRun}, last error ${service.lastError ?? "none"}`,
@@ -182,6 +226,24 @@ function textLines(report: StatusReport): string[] {
   );
   if (report.error !== null) lines.push(row("error", report.error));
   return lines;
+}
+
+/**
+ * The vectors row's value: the model, then the documents embedded of the documents indexed (the embedded count alone
+ * when the index is not there), the failed ones when there are any, and a note when the code's revisions are not those
+ * that made them, which search ignores. Control characters in the model become `?`.
+ */
+function vectorsLine(vectors: HeldVectors, index: StatusReport["index"]): string {
+  const embedded =
+    index === null
+      ? `${counted(vectors.documents, "document")} embedded`
+      : `${vectors.documents} of ${counted(index.documents, "document")} embedded`;
+  return [
+    displayField(vectors.model),
+    embedded,
+    ...(vectors.failed > 0 ? [`${vectors.failed} failed`] : []),
+    ...(vectors.current ? [] : ["made by other revisions, so search ignores them"]),
+  ].join(", ");
 }
 
 /**
