@@ -436,10 +436,10 @@ const STEPS: readonly Step[] = [
     // (reads files and the key store, runs nothing else). A launcher that names the key in a form install did not write
     // is refused, so the key in it is not lost; so is anything else there that is not a launcher install wrote
     // (wrapperState's foreign: a file, a link, a folder), a taskstate there that install did not write, since every
-    // unit's hooks would run it, a rerank or embedding URL with a user name or password, which the launcher would show to
-    // every local user (launcherUrlRefusal), and a key with no http or https URL to be kept for. The detail also says when the URL the
-    // launcher carries is plain http to another machine (plainHttpText) and when the kept key is not sent to it
-    // (keptKeyText).
+    // unit's hooks would run it, a rerank or embedding URL with a user name or password, which the launcher would show
+    // to every local user (launcherUrlRefusal), and a key with no http or https URL to be kept for. The detail also says
+    // when the URL the launcher carries is plain http to another machine (plainHttpText) and when the kept key is not
+    // sent to it (keptKeyText).
     // Action: the key into the key store, read back; then each launcher that differs: a temporary file, then rename,
     // 0755. A failure between them leaves the key in both places. Refused when the Node range or path is unacceptable
     // (wrapper.ts). Once both launchers are in place, it also says when the login shell does not find them by name

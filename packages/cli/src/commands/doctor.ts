@@ -1,10 +1,10 @@
 // `agent-whisker doctor`: a read-only report of what each entry point actually uses.
 // Twenty-two basic checks on macOS (one MCP row per client and one row per program's unit among them; six on Linux),
-// plus rerank and embed, and extract when it is configured; it builds no index and changes no install configuration. A program that is not installed is not a warning (nothing is
-// required), missing session source directories are not failures, an unreadable retained-session store is fail, an
-// answer it cannot read is "cannot tell" (warn), and an unavailable reranker is warn since local retrieval still works,
-// as is one reached over plain http on another machine; so is an embedding endpoint that does not answer, or vectors
-// that do not match it.
+// plus rerank and embed, and extract when it is configured; it builds no index and changes no install configuration.
+// A program that is not installed is not a warning (nothing is required), missing session source directories are not
+// failures, an unreadable retained-session store is fail, an answer it cannot read is "cannot tell" (warn), and an
+// unavailable reranker is warn since local retrieval still works, as is one reached over plain http on another
+// machine; so is an embedding endpoint that does not answer, or vectors that do not match it.
 // Every program is run at the path the login shell found for it (runFound), through its own read-only listing; no
 // command that starts a server or opens a connection is run (codex app-server is not, so Codex's hook trust is not
 // read).

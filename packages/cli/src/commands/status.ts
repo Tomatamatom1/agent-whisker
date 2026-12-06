@@ -41,8 +41,8 @@ const STATUS_SCHEMA = 1;
  *   100) and lastSyncFinished. null when the index database does not exist yet or is unavailable.
  * - vectors: what the semantic stage's vectors hold, the object `index status --json` gives (vectorStatus's, present
  *   true): model, dims, current, documents, chunks, failed. The field is absent, not null, when the store never embedded
- *   (no vectors.db, or none made yet), so the line of a store that never used the stage is what it was; it follows
- *   index when there.
+ *   (no vectors.db, or none made yet), so the line of a store that never used the stage is what it was. It comes
+ *   right after index.
  * - service: `{ running, lastRunMs, lastError }`. running can be true while lastRunMs is null: the service has just
  *   started and not finished a tick.
  * - error: the error code (StoreError's code) when the data directory exists but cannot be opened or read, else null.
