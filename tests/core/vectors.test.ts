@@ -3,7 +3,7 @@
 // vectors.db read independently. The endpoint is a fake (tests/helpers/fake-embed.ts) behind syncVectors; nothing
 // reaches the network.
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -386,5 +386,4 @@ test("vectors.db is gated as the index is: a newer file is StoreTooNew, a damage
   const error = throwsStoreError(() => damaged.vectorStatus(), "Corrupt");
   assert.match(error.message, /agent-whisker index repair/);
   assert.equal(readFileSync(vectorsPath(home), "utf8").startsWith("this is not"), true, "nothing was rewritten");
-  chmodSync(vectorsPath(home), 0o600);
 });

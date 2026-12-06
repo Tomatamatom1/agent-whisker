@@ -417,11 +417,11 @@ test("a malformed semantic field is refused before anything is read", async (t) 
     ["skipped and more", { skipped: "x", model: "m" }],
   ];
   for (const [what, semantic] of bad) {
-    throwsStoreError(
+    const error = throwsStoreError(
       () => store.search({ ...USER_OPEN, queries: ["x"], semantic } as unknown as SearchQuery),
       "InvalidArgument",
     );
-    void what;
+    assert.match(error.message, /semantic/, what);
   }
   assert.deepEqual(store.search({ ...USER_OPEN, queries: ["x"], semantic: { model: "m", vector: good } }).hits, []);
 });
