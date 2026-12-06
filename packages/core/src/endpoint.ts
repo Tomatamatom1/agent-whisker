@@ -53,7 +53,7 @@ export async function answerText(body: ReadableStream<Uint8Array> | null, maxByt
  * Extract a network error code from cause.code, code, or the error name.
  * Allow only short alphanumeric or underscore codes; otherwise use unknown.
  */
-export function errorCode(error: unknown): string {
+function errorCode(error: unknown): string {
   const cause = error instanceof Error ? error.cause : undefined;
   const name = error instanceof Error ? error.name : undefined;
   const code = (value: unknown) => (isPlainObject(value) ? value.code : undefined);

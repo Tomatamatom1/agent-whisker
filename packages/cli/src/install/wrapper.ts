@@ -226,7 +226,7 @@ function queryCredential(url: string | undefined): string | null {
  * tail of install's refusal and doctor's warning, after "set <name> to the address without ..."). The rerank URLs have a
  * key, which install keeps in the key store; the semantic stage sends none, so its URL needs an address that needs none.
  */
-export type LauncherUrl = { name: string; what: string; instead: string; queryNote?: string };
+type LauncherUrl = { name: string; what: string; instead: string; queryNote?: string };
 
 const RERANK_KEY_INSTEAD = `, and give the key in ${RERANK_ENV.key}, which install keeps in the key store (by default the Keychain)`;
 
