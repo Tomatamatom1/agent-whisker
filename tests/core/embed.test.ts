@@ -4,6 +4,7 @@
 // is down, slow or nonsensical is simulated there.
 import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
+import { CHUNK_MAX_BYTES } from "../../packages/core/src/chunk.ts";
 import {
   DEFAULT_PASSAGE_TEMPLATE,
   DEFAULT_QUERY_TEMPLATE,
@@ -313,6 +314,7 @@ test("doctor's probe embeds one short text and says how it went, naming the addr
   const onHost = hostOf(t, { env: { [EMBED_ENV.url]: url, [EMBED_ENV.model]: "m" } });
   const ok = await probeEmbed({ ...onHost, now: () => (clock += 7) }, embedOn(onHost));
   assert.deepEqual(ok, { state: "ok", ms: 7, dims: FAKE_DIMS, url: "https://embed.test/v1/embeddings", model: "m" });
+  assert.equal(embedRequests(onHost).length, 2, "a short text, then a chunk-sized one");
 
   const downHost = hostOf(t, {
     env: { [EMBED_ENV.url]: url, [EMBED_ENV.model]: "m" },
@@ -322,4 +324,40 @@ test("doctor's probe embeds one short text and says how it went, naming the addr
   assert.equal(failed.state, "failed");
   assert.ok("reason" in failed && /unreachable/.test(failed.reason));
   assert.doesNotMatch(JSON.stringify(failed), /pw|key=k/);
+});
+
+test("the probe's second text is as long as a chunk may be, through the passage template, and a status other than 200 to it is carried, not a failure", async (t) => {
+  const env = { [EMBED_ENV.url]: TARGET.url, [EMBED_ENV.model]: TARGET.model };
+  const fine = hostOf(t, { env: { ...env, [EMBED_ENV.passageTemplate]: "passage: {title} | {text}" } });
+  assert.equal((await probeEmbed(fine, embedOn(fine))).state, "ok");
+  const [, chunk] = embedRequests(fine);
+  const text = chunk?.input[0] ?? "";
+  assert.ok(text.startsWith("passage: agent-whisker | "), text.slice(0, 40));
+  const body = text.slice("passage: agent-whisker | ".length);
+  assert.ok(Buffer.byteLength(body) <= CHUNK_MAX_BYTES && Buffer.byteLength(body) > CHUNK_MAX_BYTES - 4);
+  assert.match(body, /^\p{Script=Han}/u);
+
+  for (const [status, reason] of [
+    [500, "the embedding endpoint answered HTTP 500"],
+    [413, "the embedding endpoint answered HTTP 413"],
+  ] as const) {
+    const small = hostOf(t, {
+      env,
+      fetch: embedFetch({
+        reply: (request) => (Buffer.byteLength(request.input[0] ?? "") > 1000 ? { status } : "vectors"),
+      }),
+    });
+    const probe = await probeEmbed(small, embedOn(small));
+    assert.deepEqual(
+      probe.state === "ok" && [probe.state, probe.chunkRefused],
+      ["ok", reason],
+      `${status}: still ok, with the reason`,
+    );
+  }
+  const slow = hostOf(t, {
+    env,
+    fetch: embedFetch({ reply: (request) => (Buffer.byteLength(request.input[0] ?? "") > 1000 ? "hang" : "vectors") }),
+  });
+  const probe = await probeEmbed({ ...slow, embedTimeouts: { queryMs: 20 } }, embedOn(slow));
+  assert.deepEqual([probe.state, "chunkRefused" in probe], ["ok", false], "a slow answer is no refusal");
 });

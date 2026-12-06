@@ -4,6 +4,7 @@
 // Requests use Host.fetch and send only text an eligible tier allows (embedSettings), never a key: a local server needs
 // none, and a keyed cloud endpoint is outside this stage. Reasons name an address only through displayUrl and never
 // repeat a response body.
+import { CHUNK_MAX_BYTES } from "./chunk.ts";
 import { displayUrl, type Failure, isLoopback, OFF_WORDS, ON_WORDS, postJson, withDeadline } from "./endpoint.ts";
 import type { Host } from "./host.ts";
 import { isPlainObject } from "./validation.ts";
@@ -326,25 +327,41 @@ export async function prepareSemantic(
 }
 
 /**
- * doctor's probe of a stage that is on: one short text embedded under the query deadline. ok with the time, the display
- * address, the model and the vector's length; failed with the reason, address and model. Never rejects.
+ * doctor's probe of a stage that is on: one short text embedded under the query deadline, then, once that is answered,
+ * one made-up text as long as a chunk may be (CHUNK_SIZED_TEXT through the passage template, with a short title). ok
+ * with the short text's time, the display address, the model and the vector's length, and chunkRefused, the reason,
+ * when the endpoint answered the long text with a status other than 200 (it will embed long chunks only from their
+ * first part); failed with the reason, address and model when the short text got no vector. The long text's other
+ * failures (too slow for the query deadline, say) are not reported: the short text showed the endpoint works, and a
+ * sync waits longer. Never rejects.
  */
 export type EmbedProbe =
-  | { state: "ok"; ms: number; url: string; model: string; dims: number }
+  | { state: "ok"; ms: number; url: string; model: string; dims: number; chunkRefused?: string }
   | { state: "failed"; reason: string; url: string; model: string };
+
+/**
+ * A made-up text of CHUNK_MAX_BYTES bytes of Chinese, cut on a character boundary: as long as a chunk may be, and in
+ * the script that takes the most tokens for its bytes.
+ */
+const CHUNK_SIZED_TEXT = (() => {
+  const sentence = "检索服务把每篇文档切成块，再把每块文字送去生成向量，以便按意思找到相近的段落。";
+  const chars = [...sentence.repeat(Math.ceil(CHUNK_MAX_BYTES / Buffer.byteLength(sentence)))];
+  // Every character of the sentence takes three bytes in UTF-8.
+  return chars.slice(0, Math.floor(CHUNK_MAX_BYTES / 3)).join("");
+})();
 
 export async function probeEmbed(
   host: Pick<Host, "fetch" | "now" | "embedTimeouts">,
   settings: EmbedOn,
 ): Promise<EmbedProbe> {
   const shown = { url: displayUrl(settings.url), model: settings.model };
+  const deadlineMs = host.embedTimeouts?.queryMs ?? EMBED_QUERY_TIMEOUT_MS;
   const started = host.now();
-  const answer = await embedTexts(
-    host,
-    settings,
-    ["agent-whisker"],
-    host.embedTimeouts?.queryMs ?? EMBED_QUERY_TIMEOUT_MS,
-  );
+  const answer = await embedTexts(host, settings, ["agent-whisker"], deadlineMs);
   if (!answer.ok) return { state: "failed", reason: answer.reason, ...shown };
-  return { state: "ok", ms: host.now() - started, dims: answer.dims, ...shown };
+  const ms = host.now() - started;
+  const long = fillTemplate(settings.passageTemplate, { title: "agent-whisker", text: CHUNK_SIZED_TEXT });
+  const chunk = await embedTexts(host, settings, [long], deadlineMs);
+  const refused = !chunk.ok && chunk.status !== undefined ? { chunkRefused: chunk.reason } : {};
+  return { state: "ok", ms, dims: answer.dims, ...shown, ...refused };
 }
