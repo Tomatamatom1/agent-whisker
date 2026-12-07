@@ -186,6 +186,10 @@ export type SessionHitGroup = Omit<
  * With group: session, limit counts groups. limit is at least 1 (default 8) with no
  * maximum; with queries, hits also stop at the 50 candidates each query retrieves.
  * countOutside asks for the outside counts of what the role and subagent filters left out (LeftOut).
+ * file keeps the sessions with a shown entry of any role, whatever role filters, whose text names that file at a path
+ * boundary (a tool call's arguments included), in a listing and in a search; it is trimmed, read with `/` for `\`,
+ * without a leading `./` or a trailing `/`, and must leave a non-empty path of at most 1024 UTF-8 bytes. A relative
+ * path also matches after a `/`, so src/a.ts names /repo/src/a.ts; neither my-a.ts nor src/a.tsx names src/a.ts.
  *
  * since and until accept local calendar dates or ISO 8601 timestamps with T.
  * until includes the specified day or instant. Search filters entry times;
@@ -208,6 +212,8 @@ export type SessionSearchQuery = {
   /** Listing only: pass the previous next token unchanged. */
   after?: string;
   countOutside?: boolean;
+  /** A file path the session must name in a shown entry of any role (mentionsFile); listing and search alike. */
+  file?: string;
 };
 
 /** Arguments of store.countSessions. Only these five fields are allowed. */
@@ -696,6 +702,9 @@ function shownEntry(harness: string, role: string, text: string): string {
 
 /** shownEntry for statements over entries e joined to their session s. */
 export const SHOWN_ENTRY = shownEntry("s.harness", "e.role", "e.text");
+
+/** shownEntry for the entries of a subquery: its entries e2 joined to their session s2. */
+export const SHOWN_ENTRY_2 = shownEntry("s2.harness", "e2.role", "e2.text");
 
 /** Entries e joined to their session s, the FROM clause of every read statement that filters on shownEntry. */
 export const READ_FROM = "FROM entries e JOIN sessions s ON s.session_key = e.session_key";

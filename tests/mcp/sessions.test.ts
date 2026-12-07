@@ -814,8 +814,9 @@ function writeWideOne(homeDir: string): string {
 type WideItem = { at?: number; who: string; text: string; cut?: true | "retained"; bytes?: number };
 
 // The entry at names, and the tool output after its call, take the budget, not a share of it: at the default budget a
-// 32 KB entry read by at comes as 8,192 bytes, and a 30 KB tool output read by its call too; with the answer's other
-// fields either answer stays below Antigravity's 10,000-byte inline limit.
+// 32 KB entry read by at, and a 30 KB tool output read by its call, take what the 8,192-byte answer leaves beside its
+// other fields, far more than the third a read without at gives the entry; the whole answer stays within the budget,
+// so below Antigravity's 10,000-byte inline limit.
 test("session_read at gives the entry it names the budget, not a share", async (t: TestContext) => {
   const lib = library(t);
   writeWideOne(lib.homeDir);
@@ -825,23 +826,31 @@ test("session_read at gives the entry it names the budget, not a share", async (
   const read = async (args: object) => {
     const outcome = await client.call("session_read", { session: "wide-one", ...args });
     const size = Buffer.byteLength(outcome.text);
+    assert.ok(size <= READ_BUDGET, `${JSON.stringify(args)}: ${size} bytes stay within the default budget`);
     assert.ok(size < INLINE_LIMIT, `${JSON.stringify(args)}: ${size} bytes stay below Antigravity's 10,000`);
     t.diagnostic(`${JSON.stringify(args)}: ${size} bytes`);
     return (outcome.value as { items: WideItem[] }).items;
   };
+  const share = Math.floor(READ_BUDGET / 3);
   const named = (await read({ at: 0 })).find((item) => item.at === 0);
-  assert.equal(Buffer.byteLength(named?.text ?? ""), READ_BUDGET);
+  assert.ok(Buffer.byteLength(named?.text ?? "") > share, "the entry at names takes more than a share");
+  assert.equal(named?.cut, true);
   const output = (await read({ at: 2, results: true })).find((item) => item.who === "result");
-  assert.equal(Buffer.byteLength(output?.text ?? ""), READ_BUDGET);
+  assert.ok(
+    Buffer.byteLength(output?.text ?? "") > share,
+    "the output under the call at names takes more than a share",
+  );
+  assert.equal(output?.cut, true);
   const shared = (await read({})).find((item) => item.at === 0);
-  assert.equal(Buffer.byteLength(shared?.text ?? ""), Math.floor(READ_BUDGET / 3), "without at the share holds");
+  assert.equal(Buffer.byteLength(shared?.text ?? ""), share, "without at the share holds");
   await client.end();
 });
 
-// max_bytes budgets every answer but the one unit an answer never leaves out when a read is by at: the entry at names
-// and each tool output under it come up to max_bytes each, so that max_bytes of at least an item's bytes shows it whole.
-// Such an answer is at most those texts, their JSON escaping and the answer's own fields, for which core keeps 2 KB. A
-// read that is not by at stays within max_bytes.
+// The default budget bounds the whole answer: a read by at cuts the entry it names and the tool outputs under it until
+// the answer fits. An explicit max_bytes budgets every answer but the one unit an answer never leaves out when a read
+// is by at: the entry at names and each tool output under it come up to max_bytes each, so that max_bytes of at least
+// an item's bytes shows it whole. Such an answer is at most those texts, their JSON escaping and the answer's own
+// fields, for which core keeps 2 KB. A read that is not by at stays within max_bytes.
 test("session_read stays within max_bytes except for the entry at names and its outputs", async (t: TestContext) => {
   const lib = library(t);
   const output = writeWideOne(lib.homeDir);
@@ -875,8 +884,17 @@ test("session_read stays within max_bytes except for the entry at names and its 
       what,
     );
     const escaped = texts.reduce((sum, text) => sum + Buffer.byteLength(JSON.stringify(text)), 0);
-    assert.ok(size > budget && size <= escaped + 2048, `${what}: ${size} bytes, texts ${escaped}`);
-    t.diagnostic(`${what}: ${size} bytes, ${size - budget} over max_bytes`);
+    if (args.max_bytes === undefined) {
+      assert.ok(size <= budget, `${what}: ${size} bytes within the default budget`);
+      assert.ok(
+        texts.some((text) => Buffer.byteLength(text) > Math.floor(budget / 3)),
+        `${what}: the entry at names or its output takes more than a share`,
+      );
+      t.diagnostic(`${what}: ${size} bytes, ${budget - size} under the default budget`);
+    } else {
+      assert.ok(size > budget && size <= escaped + 2048, `${what}: ${size} bytes, texts ${escaped}`);
+      t.diagnostic(`${what}: ${size} bytes, ${size - budget} over max_bytes`);
+    }
   }
   // The output whole, no neighbour asked for: over max_bytes with no item cut and no note, as the pages say.
   const { answer: exact } = await call({ at: 2, results: true, before: 0, after: 0, max_bytes: whole });

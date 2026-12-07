@@ -1,7 +1,8 @@
 // What a host's hook tells an agent about the sessions recorded where it works, host-neutral: at session start, and at
 // a subagent's start, that earlier main sessions exist, in one short line naming the call that lists them; at a prompt,
-// that earlier sessions hold a rare anchor and a specific word together, in one line naming the call that searches them.
-// No session content is ever put in a line: a prompt's line holds the user's own two words, a count, a date and a call.
+// that earlier sessions hold a rare anchor and a specific word together, or else name a file the prompt names, in one
+// line naming the call that searches them. No session content is ever put in a line: a prompt's line holds the user's
+// own two words or file path, a count, a date and a call.
 // The host's adapter (commands/hook.ts) maps its own input and output and gives the call as its model writes it.
 // It reads the store as MCP session_search and countSessions do and never syncs or refreshes; it writes only what every
 // store open and project resolution write, and, after a prompt's line, the pairs said in that session (remember).
@@ -110,22 +111,25 @@ type PromptMemory = {
   overdue: () => boolean;
 };
 
+/** A prompt's line and what it said: a pair of words, or a file path twice ([path, path]). */
+type PromptLine = { line: string; pair: Pair };
+
 /**
  * Count the prompt's most specific words before testing pairs. A pointer needs one rare anchor and a second
- * content word held with it in an entry of another main session. Honor the deadline and skip already said pairs.
+ * content word held with it in an entry of another main session. When no pair is found and the budget allows, a file
+ * path the prompt names that entries of few other main sessions name, a tool call's included, gives the line instead
+ * (filePointer). Honor the deadline and skip already said pairs and paths.
  */
-export function promptPointer(
-  store: Store,
-  ask: PointerAsk,
-  memory: PromptMemory,
-): { line: string; pair: Pair } | null {
+export function promptPointer(store: Store, ask: PointerAsk, memory: PromptMemory): PromptLine | null {
   const text = ask.prompt ?? "";
   if (memory.overdue() || Buffer.byteLength(text) > MAX_PROMPT_BYTES) return null;
   const head = text.trimStart();
   const source = sessionSource(ask.harness);
+  // A slash command's first word (/compact, /plan) has no second `/`; an absolute path opening a prompt has.
+  const slashCommand = head.startsWith("/") && !/^\/[^\s/]+\/\S/u.test(head);
   // userOrigins.of is the classifier used by userOriginOf for stored entries of this host.
   if (
-    head.startsWith("/") ||
+    slashCommand ||
     source.hiddenUserPrefixes.some((prefix) => head.startsWith(prefix)) ||
     source.userOrigins?.of(text)
   )
@@ -133,14 +137,36 @@ export function promptPointer(
   // Stored Claude summaries have isCompactSummary; the prompt hook only receives their rendered text.
   if (ask.harness === "claude" && head.startsWith("This session is being continued from a previous conversation"))
     return null;
-  const all = candidatesOf(text);
+  const visible = visiblePrefix(text);
+  let main: number | undefined;
+  const mainSessions = () => {
+    main ??= store.mainSessionSummary().sessions;
+    return main;
+  };
+  const found = pairPointer(store, ask, memory, visible, mainSessions);
+  if (found !== null || memory.overdue()) return found;
+  return filePointer(store, ask, memory, visible, mainSessions);
+}
+
+/**
+ * The pair line of promptPointer: the rarest pair of the prompt's candidates (candidatesOf of its visible prefix) that
+ * an entry of a few other main sessions holds, or null.
+ */
+function pairPointer(
+  store: Store,
+  ask: PointerAsk,
+  memory: PromptMemory,
+  visible: string,
+  mainSessions: () => number,
+): PromptLine | null {
+  const all = candidatesOf(visible);
   if (all.length < PROMPT_MIN_CANDIDATES) return null;
   const candidates = all
     .filter(({ topic }) => topic)
     .sort((a, b) => b.priority - a.priority || [...b.word].length - [...a.word].length || tieBreak(a, b))
     .slice(0, PROMPT_CANDIDATES);
   if (candidates.length < 2 || memory.overdue()) return null;
-  const main = store.mainSessionSummary().sessions;
+  const main = mainSessions();
   if (!main) return null;
   const rareMax = Math.max(1, Math.floor(main * 0.05));
   const specificMax = Math.max(2, Math.floor(main * 0.2));
@@ -193,6 +219,69 @@ export function promptPointer(
   return null;
 }
 
+/**
+ * A file path with at least one directory and an extension starting with a letter, as a prompt names one: a relative
+ * path, or one from `/` or `~/`, not inside a word, a path or a URL (the character before is none of these), and
+ * ending before a `:line`, a sentence's period or the like.
+ */
+const FILE_PATH =
+  /(?<![\p{L}\p{N}._~/:-])(?:~\/|\/)?(?:[\p{L}\p{N}._-]+\/)+[\p{L}\p{N}._-]+\.[A-Za-z][A-Za-z0-9]{0,7}(?![\p{L}\p{N}_/-])/gu;
+
+/** The file paths the visible prefix of a prompt names, each once in order, without a leading `./`. Pure. */
+function filePaths(visible: string): string[] {
+  const paths = new Set<string>();
+  for (const [path] of visible.matchAll(FILE_PATH)) {
+    const shown = path.replace(/^(?:\.\/)+/u, "");
+    if (shown.includes("/")) paths.add(shown);
+  }
+  return [...paths];
+}
+
+/**
+ * The file line of promptPointer, when no pair gave one: of the file paths the prompt's visible prefix names
+ * (filePaths) and the session has not been told of, the first SESSION_MAX_QUERIES, counted as one search each in every
+ * role of the other main sessions (a tool call that edited the file counts), the one held by the fewest of them, from
+ * one to as many as a specific word may be in, with the call that searches it in every role. Null without a path, a
+ * main session or a session index, or once the budget has passed.
+ */
+function filePointer(
+  store: Store,
+  ask: PointerAsk,
+  memory: PromptMemory,
+  visible: string,
+  mainSessions: () => number,
+): PromptLine | null {
+  const said = new Set(memory.said.map(pairKey));
+  const paths = filePaths(visible)
+    .filter((path) => !said.has(pairKey([path, path])))
+    .slice(0, SESSION_MAX_QUERIES);
+  if (paths.length === 0) return null;
+  const main = mainSessions();
+  if (!main || memory.overdue()) return null;
+  const specificMax = Math.max(2, Math.floor(main * 0.2));
+  const held = store.countSessions({ queries: paths, exceptSession: ask.nativeId, subagents: false, each: true });
+  if (held.syncedMs === null || held.each === undefined) return null;
+  let best: { path: string; sessions: number; lastMs: number } | null = null;
+  for (const [i, path] of paths.entries()) {
+    const count = held.each[i];
+    if (count === undefined || count.sessions < 1 || count.sessions > specificMax || count.lastMs === null) continue;
+    if (best === null || count.sessions < best.sessions)
+      best = { path, sessions: count.sessions, lastMs: count.lastMs };
+  }
+  if (best === null) return null;
+  const call = `${ask.call} ${JSON.stringify({ queries: [best.path], role: "all" })}`;
+  return {
+    line: `agent-whisker has ${counted(best.sessions, "earlier session")} referencing "${displayField(best.path)}" (latest match: ${localDate(best.lastMs)}). Search: ${call}`,
+    pair: [best.path, best.path],
+  };
+}
+
+/**
+ * What the angle brackets of a type's generic arguments hold, brackets included: names, paths of `::` or `.`,
+ * separated by commas (`<String>`, `<UserId, Token>`, `<io::Error>`).
+ */
+const GENERIC_ARGUMENTS = /^<[\p{L}_$][\p{L}\p{N}_$.:]*(?:\s*,\s*[\p{L}_$][\p{L}\p{N}_$.:]*)*>$/u;
+
 // A tag or a comment, with a quoted '>' inside it, or one left open at the end of the text.
 const MARKUP =
   /<!--[\s\S]*?(?:-->|$)|<(\/?)[!?]?([\p{L}_:][\p{L}\p{N}_.:-]*)(?:[^>"']|"[^"]*(?:"|$)|'[^']*(?:'|$))*(?:>|$)/gu;
@@ -200,7 +289,9 @@ const MARKUP =
 /**
  * The text of a prompt without its markup: tags and comments are left out, and so is what an envelope's id field
  * holds (from an open tag named like an id to its closing tag). Markup left open at the end counts only when the
- * text was cut there (cut); otherwise a `<` is ordinary text, as in `i < n` or `session_read <id>`.
+ * text was cut there (cut); otherwise a `<` is ordinary text, as in `i < n` or `session_read <id>`. A type's generic
+ * arguments are no tag: an opening tag right after a letter, digit, `_` or `$` that holds only names and commas
+ * (GENERIC_ARGUMENTS) and is never closed in the text keeps its names, as in `Vec<String>` or `HashMap<K, V>`.
  */
 function promptBody(text: string, cut: boolean): string {
   let body = "";
@@ -208,9 +299,22 @@ function promptBody(text: string, cut: boolean): string {
   let idField: string | undefined;
   for (const match of text.matchAll(MARKUP)) {
     if (!cut && !match[0].endsWith(">")) continue;
+    const [, closing, name] = match;
+    if (
+      !idField &&
+      !closing &&
+      name &&
+      /[\p{L}\p{N}_$]/u.test(text[match.index - 1] ?? "") &&
+      GENERIC_ARGUMENTS.test(match[0]) &&
+      !text.includes(`</${name}`, match.index + match[0].length)
+    ) {
+      // The brackets are punctuation here: the names they hold are words of the prompt.
+      body += `${text.slice(end, match.index)} ${match[0].slice(1, -1)} `;
+      end = match.index + match[0].length;
+      continue;
+    }
     if (!idField) body += `${text.slice(end, match.index)} `;
     end = match.index + match[0].length;
-    const [, closing, name] = match;
     if (closing && name === idField) idField = undefined;
     else if (
       !closing &&
@@ -235,15 +339,19 @@ function topicWord(word: string, substantive: boolean | undefined): boolean {
   return substantive === undefined || (substantive && !/^(.)[不没]?\1$/u.test(word));
 }
 
-/** Distinct words in the byte-limited prompt: Jieba words and intact identifiers, never single CJK characters. */
-function candidatesOf(text: string): Candidate[] {
+/** What of a prompt counts: its first PROMPT_BYTES bytes, cut between characters, without markup (promptBody). */
+function visiblePrefix(text: string): string {
   const bytes = Buffer.from(text, "utf8");
   let end = Math.min(bytes.length, PROMPT_BYTES);
   // Back to the first byte of a character, so that the cut never splits one.
   while (end < bytes.length && end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end--;
+  return promptBody(bytes.subarray(0, end).toString("utf8"), end < bytes.length);
+}
+
+/** Distinct words in a prompt's visible prefix: Jieba words and intact identifiers, never single CJK characters. */
+function candidatesOf(visible: string): Candidate[] {
   const seen = new Set<string>();
   const candidates: Candidate[] = [];
-  const visible = promptBody(bytes.subarray(0, end).toString("utf8"), end < bytes.length);
   for (const { cjk, text: run, substantive } of queryRuns(visible, { tagCjk: true })) {
     const words = cjk
       ? [run]

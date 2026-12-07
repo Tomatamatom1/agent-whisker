@@ -28,6 +28,7 @@ import {
 } from "@agent-whisker/core";
 import {
   type Command,
+  displayBody,
   displayField,
   EXIT,
   integerOption,
@@ -143,7 +144,8 @@ export const searchCommand: Command = {
       if (path !== null && marked(path)) avoided.excluded++;
       else avoided.removed++;
     }
-    writeResult(ctx, { ...withMarks(result, mark), project, avoided }, searchText(result, project, ctx.cwd, mark));
+    const tty = ctx.host.tty?.isTTY() === true;
+    writeResult(ctx, { ...withMarks(result, mark), project, avoided }, searchText(result, project, ctx.cwd, mark, tty));
     return EXIT.ok;
   },
 };
@@ -190,12 +192,14 @@ function projectOf(store: Store, project: ResolvedProject | null): SearchProject
  * last. Every result states its own chunk ordinal and section with a chunk read command. A widened hit then prints
  * its wider text under a line naming how it was widened and the bytes, chunk range and pages that text covers; a hit
  * or location whose matched range is inside another result's text names that result instead of repeating the text.
+ * On an interactive terminal (tty) that text shows terminal controls and BiDi overrides as `?` (displayBody).
  */
 function searchText(
   result: LibrarySearchResult,
   project: SearchProject,
   cwd: string,
   mark: (item: DocumentRef) => SourceMark | null,
+  tty: boolean,
 ): string[] {
   const items: {
     location: Omit<HitLocation, "relevance" | "context">;
@@ -241,7 +245,7 @@ function searchText(
       );
     }
     const text = context === undefined ? item.text : context.text;
-    if (text) lines.push(text.endsWith("\n") ? text.slice(0, -1) : text);
+    if (text) lines.push(displayBody(text.endsWith("\n") ? text.slice(0, -1) : text, tty));
   }
   if (project === null)
     lines.push(

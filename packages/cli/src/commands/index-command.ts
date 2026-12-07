@@ -1,7 +1,7 @@
 // Commands to catch up the full-text index, query its status read-only, rebuild it, repair every derived file (the
-// document vectors of the semantic stage included, when it is configured), make those vectors, and correct document
-// kinds. The status query never builds an index. Repair and kind correction run through core's exclusive maintenance
-// entry points, which this process may enter only while it holds no handle on the store.
+// document vectors of the semantic stage kept when healthy, or made again when it is configured), make those vectors,
+// and correct document kinds. The status query never builds an index. Repair and kind correction run through core's
+// exclusive maintenance entry points, which this process may enter only while it holds no handle on the store.
 import {
   DEFAULT_PASSAGE_TEMPLATE,
   EMBED_ENV,
@@ -40,6 +40,7 @@ const OPTIONS = {
   status: { type: "boolean" },
   rebuild: { type: "boolean" },
   retry: { type: "boolean" },
+  vectors: { type: "boolean" },
 } as const;
 
 /** The `index` entry in the command table. */
@@ -47,7 +48,7 @@ export const indexCommand: Command = {
   name: "index",
   summary: "Sync, inspect or repair the index, make document vectors, reclassify documents, or remove unused blobs",
   usage:
-    "agent-whisker index\nagent-whisker index status|rebuild|repair|reclassify-kinds|gc\nagent-whisker index embed [--retry]\nagent-whisker index [--status|--rebuild]",
+    "agent-whisker index\nagent-whisker index status|rebuild|reclassify-kinds|gc\nagent-whisker index repair [--vectors]\nagent-whisker index embed [--retry]\nagent-whisker index [--status|--rebuild]",
   needsStore: true,
   checksIntegrity: false,
   run(ctx) {
@@ -56,6 +57,7 @@ export const indexCommand: Command = {
     if (action !== undefined && !["status", "rebuild", "repair", "reclassify-kinds", "gc", "embed"].includes(action))
       throw new UsageError("index action must be status, rebuild, repair, reclassify-kinds, gc or embed");
     if (values.retry && action !== "embed") throw new UsageError("--retry goes only with index embed");
+    if (values.vectors && action !== "repair") throw new UsageError("--vectors goes only with index repair");
     if (action === "embed") {
       if (values.status || values.rebuild) throw new UsageError("embed cannot be combined with status or rebuild");
       return embed(ctx, values.retry === true);
@@ -63,7 +65,7 @@ export const indexCommand: Command = {
     if (action === "repair" || action === "reclassify-kinds" || action === "gc") {
       if (values.status || values.rebuild) throw new UsageError(`${action} cannot be combined with status or rebuild`);
       // The maintenance operation takes the exclusive lock itself, so withStore must not take the shared lock first.
-      if (action === "repair") return repair(ctx);
+      if (action === "repair") return repair(ctx, values.vectors === true);
       if (action === "gc") {
         const result = underBarrier(ctx, () => pruneBlobs({ home: ctx.home }));
         writeResult(ctx, result, [
@@ -243,16 +245,19 @@ function vectorsText(vectors: VectorStatus): string[] {
 
 /**
  * `index repair`, for derived files an error or doctor reports damaged: rebuildDerived deletes derived/ under the
- * exclusive maintenance barrier, waiting up to 30 seconds for other processes to give the store up; then, on a handle
+ * exclusive maintenance barrier, waiting up to 30 seconds for other processes to give the store up, and keeps the
+ * document vectors when core finds them healthy, unless dropVectors (--vectors) lets them go too; then, on a handle
  * opened afterwards with the host's clock (rebuildLexical), syncIndex replays the journal into a new state.db and
  * builds index.db, and syncSessions builds derived/sessions.db from truth/sessions.db, collecting the session files as
  * `sessions sync` does. Without retained sessions it syncs none, so it starts no retention. Then, when the semantic
- * stage is configured, the vectors that went with derived/ are made again from the rebuilt index (syncWithProgress, as
- * `index embed` does, with no handle open while the endpoint works).
+ * stage is configured, the vectors are brought up to the rebuilt index (syncWithProgress, as `index embed` does, with
+ * no handle open while the endpoint works): kept vectors that still match it cost no request, and only what is missing
+ * is embedded, everything when they went with derived/.
  * Prints { index, sessions } (sessions null without retained sessions), or a line for each of the three steps. With the
  * stage on, the lines of the lexical part come at once, before the vectors start, then the sync's lines, and --json
  * adds the sync's own object as vectors; refused, { state: "refused", reason } and one line saying the vectors were not
- * rebuilt; not configured, nothing more, so the command is what it was before the stage.
+ * rebuilt; not configured, nothing more, so the command is what it was before the stage, kept vectors staying as they
+ * were.
  * The exit status is 0 when the lexical part succeeded and the vectors are whole (a document the endpoint refused for
  * good is recorded as failed, as `index embed` does), or the stage is off or refused. When the vectors are not whole
  * the store is usable but derived/ is not back, so the status is the sync's own (1 when the endpoint failed, 130 or 143
@@ -261,8 +266,8 @@ function vectorsText(vectors: VectorStatus): string[] {
  * BarrierTimeout saying what holds the store, see underBarrier) and the handle's (Busy, Corrupt of truth/, …); a
  * failure after the deletion leaves derived/ for the next open to rebuild.
  */
-async function repair(ctx: CommandContext): Promise<number> {
-  underBarrier(ctx, () => rebuildDerived({ home: ctx.home }));
+async function repair(ctx: CommandContext, dropVectors: boolean): Promise<number> {
+  underBarrier(ctx, () => rebuildDerived({ home: ctx.home, dropVectors }));
   const rebuilt = rebuildLexical(ctx);
   const lexical = [
     "derived/ was removed and rebuilt from truth/",

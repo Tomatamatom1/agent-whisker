@@ -421,16 +421,17 @@ function timeOf(message: ProtoMessage): number | null {
 
 /**
  * The verdict on one step: huge (decided by the scan, before its bytes are read) for a step over MAX_STEP_BYTES;
- * unknown for a step format other than 0, a type not known (KNOWN_STEPS), a tool step whose header carries no call (5.4)
- * unless it is the client's own notice (CALLLESS), or an injected message (101) of a kind nobody has seen
- * (INJECTED_KEPT, INJECTED_IGNORED); bad for a payload that is no message, a call without its tool name, a header, user,
- * assistant or error_details field with a wrong encoding, or anything else about the step that cannot be read; else its
- * items (none for a repeated user input, a marker, a notice and an injected message that is not kept) and its time,
- * reduced at status 5. An injected task notification or agent message is a user item of that origin. A tool step gives
- * its call, its arguments written with the file or command first (leadingPaths), and its output: a failed step's
- * (status 7) is marked as an error, with the error_details text (fields 2 and 3) where that has any, and so is a
- * run_command that reports a non-zero exit (exitCodeOf); any other output is the text at its type's output paths
- * (outputOf). Never throws.
+ * unknown for a step format other than 0, a type not known (KNOWN_STEPS), a user step without its input (19) or an
+ * assistant step without its turn (20), which is where a client that renumbered them would leave them, a tool step
+ * whose header carries no call (5.4) unless it is the client's own notice (CALLLESS), or an injected message (101) of
+ * a kind nobody has seen (INJECTED_KEPT, INJECTED_IGNORED); bad for a payload that is no message, a call without its
+ * tool name, a header, user, assistant or error_details field with a wrong encoding, or anything else about the step
+ * that cannot be read; else its items (none for a repeated user input, a marker, a notice and an injected message that
+ * is not kept) and its time, reduced at status 5. An injected task notification or agent message is a user item of
+ * that origin. A tool step gives its call, its arguments written with the file or command first (leadingPaths), and
+ * its output: a failed step's (status 7) is marked as an error, with the error_details text (fields 2 and 3) where that
+ * has any, and so is a run_command that reports a non-zero exit (exitCodeOf); any other output is the text at its
+ * type's output paths (outputOf). Never throws.
  */
 function verdictOf(row: Record<string, unknown>): RecordVerdict {
   try {
@@ -469,11 +470,17 @@ function stepVerdict(row: Record<string, unknown>): RecordVerdict {
     return kind === null || INJECTED_IGNORED.has(kind) ? ok([]) : UNKNOWN;
   }
   if (type === USER) {
+    // An input without its text (an attachment alone) is a user step; one without field 19 is a layout nobody has seen.
+    if (!message.has(19)) return UNKNOWN;
     const typed = textAt(message, [19, 3, 1]) ?? textAt(message, [19, 2]) ?? "";
     const marks = imageMarks(message);
     return ok([{ kind: "user", text: marks === "" ? typed : typed.trim() === "" ? marks : `${typed}\n${marks}` }]);
   }
-  if (type === ASSISTANT) return ok([{ kind: "assistant", text: textAt(message, [20, 1]) ?? "" }]);
+  if (type === ASSISTANT) {
+    // A turn of reasoning or calls alone has field 20 without a reply at 20.1, and is no unknown step.
+    if (!message.has(20)) return UNKNOWN;
+    return ok([{ kind: "assistant", text: textAt(message, [20, 1]) ?? "" }]);
+  }
   const call = valuesAt(message, [5, 4]);
   if (call === null) throw MALFORMED;
   if (call.length === 0) return CALLLESS.has(type) ? ok([]) : UNKNOWN;

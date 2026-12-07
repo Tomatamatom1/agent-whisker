@@ -72,8 +72,9 @@ const NO_SESSION_INDEX_HINT =
  * as an entry (with results, its whole text from the source, in its own place), and error: true when the source marks
  * them as failed; read with results, reduced: true marks a tool entry whose step its program has since reduced.
  * shapeRead keeps the answer within max_bytes (default SESSION_READ_TOOL_BYTES, passed to core as its budget, or the
- * minimum core raised it to), except an entry at names and the tool outputs under it (shapeRead), and adds note to a
- * truncated answer; whole: true without max_bytes has no budget, so nothing is dropped and the
+ * minimum core raised it to), except, beside an explicit max_bytes, an entry at names and the tool outputs under it,
+ * which come up to max_bytes each so that ITEM_CUT_NOTE's call shows an item whole; at the default budget even those are
+ * cut, so the whole answer stays within it (shapeRead). It adds note to a truncated answer; whole: true without max_bytes has no budget, so nothing is dropped and the
  * answer has neither truncated nor next; beside max_bytes it reads forward within it, from from when given. A cut
  * answer around at still holds at.
  * tail reads the last entries; a cut tail keeps the end and has no next. Core reads by the first given of whole, from,
@@ -141,6 +142,7 @@ export function runSessionTool(
         role: args.role === undefined || args.role === "all" ? null : (args.role as RoleName),
         outline: args.outline === true,
         paged,
+        inline: args.max_bytes === undefined,
         paths,
         documents,
         adjusted: joinNotes(
@@ -661,11 +663,13 @@ function endNote(role: RoleName, first: number, entries: number): string | null 
  * entry is not the session's. The answer ends with library_read, the library documents
  * among the files the items it holds name (documentsLine of read.paths, the files of result.items by position, and
  * read.documents), whose sentence comes in note after those. Once only the centre's unit is left and the answer is
- * still larger, the line's documents go from its end; the unit is not cut further. That unit is what an answer can
- * exceed maxBytes by: around an explicit at, core clips that entry, and each tool output under it, at maxBytes each
- * rather than to a share (clipSourced), so an answer holding only an at entry with one output can be about twice
- * maxBytes, plus its other fields and the JSON escapes of its text; any other centre is clipped to fit. The loops are
- * bounded by the unit count and NAMED_DOCUMENTS.
+ * still larger, the line's documents go from its end. Around an explicit at, core clips that entry, and each tool
+ * output under it, at maxBytes each rather than to a share (clipSourced), so they and the JSON escapes of their text
+ * can take an answer to twice maxBytes or more. Beside an explicit max_bytes that unit is not cut further, since
+ * ITEM_CUT_NOTE promises that at with max_bytes of at least an item's bytes shows it whole; at the default budget
+ * (read.inline), meant for an answer a client shows inline, the unit's texts are cut (fitUnit), so the answer never
+ * exceeds maxBytes unless its envelope alone does. The loops are bounded by the unit count, NAMED_DOCUMENTS and
+ * fitUnit's halvings.
  */
 function shapeRead(
   result: SessionReadResult,
@@ -676,6 +680,7 @@ function shapeRead(
     role: RoleName | null;
     outline: boolean;
     paged: boolean;
+    inline: boolean;
     adjusted: string | undefined;
     paths: readonly (readonly string[])[];
     documents: LibraryDocuments;
@@ -777,7 +782,51 @@ function shapeRead(
     listed = Math.max(0, Math.min(listed, shaped.library_read?.length ?? 0) - 1);
     shaped = build();
   }
+  if (read.inline && Number.isFinite(maxBytes)) shaped = fitUnit(units[first] ?? [], maxBytes, build, shaped);
   return shaped;
+}
+
+/**
+ * Cut the texts of unit, the one unit left, until build's answer serializes to at most maxBytes: its tool outputs
+ * first, the one whose text takes the most bytes as JSON each time, and its entry only once they are empty. Each cut
+ * takes at least half of what the answer is over off the text's UTF-8 bytes, and at least one byte; a byte of text is
+ * at least one byte of JSON (an escape takes two to six), so what is over halves each round and the rounds are
+ * logarithmic in the text's size. A text is cut at a character boundary (clipUtf8); the first cut here marks it
+ * cut: true with bytes, the UTF-8 size of the text core gave, unless core had marked it so. Returns the answer built
+ * last; once every text of the unit is empty it is returned as it is.
+ */
+function fitUnit<T>(unit: readonly ShownItem[], maxBytes: number, build: () => T, shaped: T): T {
+  const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+  let answer = shaped;
+  for (let over = jsonBytes(answer) - maxBytes; over > 0; over = jsonBytes(answer) - maxBytes) {
+    const outputs = unit.slice(1).filter((item) => item.at === undefined && item.text !== "");
+    const entry = unit[0];
+    const chosen =
+      outputs.length > 0
+        ? outputs.reduce((a, b) => (jsonBytes(b.text) > jsonBytes(a.text) ? b : a))
+        : entry !== undefined && entry.text !== ""
+          ? entry
+          : undefined;
+    if (chosen === undefined) break;
+    const bytes = Buffer.byteLength(chosen.text, "utf8");
+    if (chosen.cut !== true) {
+      chosen.bytes ??= bytes;
+      chosen.cut = true;
+    }
+    chosen.text = clipUtf8(chosen.text, Math.max(0, Math.min(bytes - 1, bytes - Math.ceil(over / 2))));
+    answer = build();
+  }
+  return answer;
+}
+
+/** The longest start of text of at most maxBytes UTF-8 bytes that ends between two characters. Pure. */
+function clipUtf8(text: string, maxBytes: number): string {
+  const bytes = Buffer.from(text, "utf8");
+  if (bytes.length <= maxBytes) return text;
+  let end = Math.max(0, maxBytes);
+  // Back to the first byte of a character: a continuation byte is 10xxxxxx.
+  while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end--;
+  return bytes.subarray(0, end).toString("utf8");
 }
 
 /** Index of the last entry (not tool result), or null if absent. */

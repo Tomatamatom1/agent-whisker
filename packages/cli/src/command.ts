@@ -197,6 +197,19 @@ export function displayField(text: string): string {
   return text.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "?");
 }
 
+/**
+ * A body of text a command prints for a person to read (a search hit's text, a session excerpt or entry): as it is
+ * when tty is false, so piped output and files get the bytes the store holds; on an interactive terminal (tty true)
+ * with the characters displayField replaces, other than a newline and a tab, replaced by `?`, so a text cannot clear
+ * the screen, write the clipboard (OSC 52), move the cursor or reorder what follows it (BiDi overrides). --json and the
+ * body `read` prints never go through it. No side effects.
+ */
+export function displayBody(text: string, tty: boolean): string {
+  if (!tty) return text;
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: terminal controls and BiDi overrides are what it filters.
+  return text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "?");
+}
+
 /** `<n> <one>` or `<n> <many>`, many defaulting to one with an `s` (`1 line`, `2 lines`). No side effects. */
 export function counted(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;

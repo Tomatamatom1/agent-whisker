@@ -14,8 +14,10 @@
 //
 // Output: with --json, core's result on one line, omitting only a false subagent (grep's answer unchanged); otherwise a
 // few human-readable lines with control characters in fields replaced by `?` (displayField), while what was said in
-// the session prints as is (like the document body in read), except grep's matching lines. Times are ISO 8601 (UTC),
-// except the local date of grep's session lines. Exit code 0 for grep whether or not anything matched.
+// the session prints as is (like the document body in read), except grep's matching lines, and on an interactive
+// terminal, where search's excerpts and read's texts show terminal controls and BiDi overrides as `?` (displayBody).
+// Times are ISO 8601 (UTC), except the local date of grep's session lines. Exit code 0 for grep whether or not anything
+// matched.
 import {
   AGENTS_ENV,
   GREP_DEFAULT_LIMIT,
@@ -41,6 +43,7 @@ import {
   type Command,
   type CommandContext,
   counted,
+  displayBody,
   displayField,
   EXIT,
   harnessOption,
@@ -67,7 +70,12 @@ const FILTER_OPTIONS = {
   project: { type: "boolean" },
 } as const;
 
-const SEARCH_OPTIONS = { ...FILTER_OPTIONS, limit: { type: "string" }, group: { type: "string" } } as const;
+const SEARCH_OPTIONS = {
+  ...FILTER_OPTIONS,
+  limit: { type: "string" },
+  group: { type: "string" },
+  file: { type: "string" },
+} as const;
 
 const GREP_OPTIONS = { ...PATTERN_OPTIONS, ...FILTER_OPTIONS } as const;
 
@@ -95,13 +103,13 @@ export const sessionsCommand: Command = {
   usage: [
     "agent-whisker sessions status",
     "agent-whisker sessions sync",
-    "agent-whisker sessions search [<query>…] [--parent <session>] [--session <session>] [--harness <name>] [--cwd-prefix <dir>] [--since <date>] [--until <date>] [--limit <n>] [--role <dialogue|user|assistant|tool|all>] [--no-subagents] [--group session] [--project]",
+    "agent-whisker sessions search [<query>…] [--parent <session>] [--session <session>] [--harness <name>] [--cwd-prefix <dir>] [--since <date>] [--until <date>] [--limit <n>] [--role <dialogue|user|assistant|tool|all>] [--no-subagents] [--group session] [--project] [--file <path>]",
     "agent-whisker sessions grep [-F] [-i|-s] [-w] [-l|-c] [-m <n>] [-e <pattern>|--regexp=<pattern>] [--limit <n>] [--parent <session>] [--session <session>] [--harness <name>] [--cwd-prefix <dir>] [--since <date>] [--until <date>] [--role <dialogue|user|assistant|tool|all>] [--no-subagents] [--project] <pattern>",
     "agent-whisker sessions read <session> [--from <next> | --at <n> --before <n> | --tail <n>] [--after <n>] [--results]",
     ...WAIT_USAGE,
     "agent-whisker sessions forget <session> [--undo]",
   ].join("\n"),
-  help: "Search takes up to 8 queries, at most 1024 UTF-8 bytes each; quote a multi-word query. Search defaults to dialogue; grep searches all retained roles. Read --results can also recover tool output from an unchanged source file.",
+  help: "Search takes up to 8 queries, at most 1024 UTF-8 bytes each; quote a multi-word query. Search defaults to dialogue; grep searches all retained roles. Search --file keeps the sessions that name a file in any entry, tool calls included. Read --results can also recover tool output from an unchanged source file.",
   needsStore: true,
   checksIntegrity: false,
   run(ctx) {
@@ -198,7 +206,10 @@ function sync(ctx: CommandContext, args: readonly string[]): number {
   });
 }
 
-/** `sessions search [<query>…]`: searches when queries are given, otherwise lists sessions. */
+/**
+ * `sessions search [<query>…]`: searches when queries are given, otherwise lists sessions; --file keeps either to the
+ * sessions that name that file in an entry of any role (core's file).
+ */
 function search(ctx: CommandContext, args: readonly string[]): number {
   const { values, positionals } = parseCommandArgs(args, SEARCH_OPTIONS, { min: 0, max: Number.POSITIVE_INFINITY });
   if (positionals.length > SESSION_MAX_QUERIES) {
@@ -213,6 +224,7 @@ function search(ctx: CommandContext, args: readonly string[]): number {
       queries: positionals,
       ...(values.group === undefined ? {} : { group: values.group as "session" }),
       ...(limit === undefined ? {} : { limit }),
+      ...(values.file === undefined ? {} : { file: values.file }),
     });
     const titled =
       result.mode === "sessions" || result.titled === undefined ? {} : { titled: result.titled.map(sessionJson) };
@@ -222,7 +234,7 @@ function search(ctx: CommandContext, args: readonly string[]): number {
         : result.mode === "groups"
           ? { ...result, groups: result.groups.map(sessionJson), ...titled }
           : { ...result, hits: result.hits.map(sessionJson), ...titled };
-    writeResult(ctx, shaped, searchText(result, ctx.cwd));
+    writeResult(ctx, shaped, searchText(result, ctx.cwd, ctx.host.tty?.isTTY() === true));
     return EXIT.ok;
   });
 }
@@ -375,9 +387,10 @@ function sessionJson<T extends { subagent: boolean }>(value: T): Omit<T, "subage
  * latest request (recent: its title does not begin with it).
  * A listing given --role has a note line saying it ignored --role. With --project where no project is registered, a
  * note line says the sessions recorded in cwd (the working directory) or below it were searched. The last line says
- * how far the index has caught up, or how to build it if it has never been built.
+ * how far the index has caught up, or how to build it if it has never been built. On an interactive terminal (tty) an
+ * excerpt shows terminal controls and BiDi overrides as `?` (displayBody).
  */
-function searchText(result: SessionSearchResult, cwd: string): string[] {
+function searchText(result: SessionSearchResult, cwd: string, tty: boolean): string[] {
   const lines: string[] = [];
   if (result.mode === "hits") {
     if (result.hits.length === 0 && result.titled === undefined) lines.push("no results");
@@ -386,7 +399,7 @@ function searchText(result: SessionSearchResult, cwd: string): string[] {
       lines.push(
         `[${index + 1}] ${hit.harness} ${isoTime(hit.timeMs)} ${displayField(hit.cwd)}${hit.subagent ? " (subagent)" : ""}${hit.sourceGone ? " (source gone)" : ""}`,
         `    ${displayField(hit.title)} ${span(hit)}`,
-        ...hitLines(hit, hit.session),
+        ...hitLines(hit, hit.session, tty),
       );
       if (hit.child !== undefined) lines.push(`    child: ${hit.child}`);
       if (hit.parent !== undefined) lines.push(`    parent: ${hit.parent}`);
@@ -400,7 +413,7 @@ function searchText(result: SessionSearchResult, cwd: string): string[] {
       );
       if (group.parent !== undefined) lines.push(`    parent: ${group.parent}`);
       for (const hit of group.hits) {
-        lines.push(...hitLines(hit, group.session));
+        lines.push(...hitLines(hit, group.session, tty));
         if (hit.child !== undefined) lines.push(`    child: ${hit.child}`);
       }
     });
@@ -458,15 +471,16 @@ function span(session: { firstMs: number; lastMs: number; entries: number }): st
 
 /**
  * A hit's lines below its session: the entry line with the read command (and the entry's length when the excerpt
- * shows part of it), the excerpt, and for a partial hit the words it holds.
+ * shows part of it), the excerpt (displayBody on a terminal, tty), and for a partial hit the words it holds.
  */
 function hitLines(
   hit: { role: string; origin?: string; at: number; excerpt: string; matched?: string[]; chars?: number },
   session: string,
+  tty: boolean,
 ): string[] {
   return [
     `    ${who(hit)}, entry ${hit.at}: agent-whisker sessions read ${session} --at ${hit.at}${hit.chars === undefined ? "" : ` (excerpt of ${counted(hit.chars, "character")})`}`,
-    hit.excerpt,
+    displayBody(hit.excerpt, tty),
     ...(hit.matched === undefined
       ? []
       : [`    holds only: ${hit.matched.length === 0 ? "part of a word" : hit.matched.join(", ")}`]),
@@ -504,7 +518,7 @@ function read(ctx: CommandContext, args: readonly string[]): number {
     const used = result.ignored?.includes("tail") ? undefined : tail;
     // The --at or --from core moved: --from when it was given, since it comes first.
     const moved = from === undefined ? `--at ${at}` : `--from ${from}`;
-    writeResult(ctx, sessionJson(result), readText(result, used, moved));
+    writeResult(ctx, sessionJson(result), readText(result, used, moved, ctx.host.tty?.isTTY() === true));
     return EXIT.ok;
   });
 }
@@ -531,9 +545,10 @@ const READ_BUDGET = `${SESSION_READ_DEFAULT_BYTES / 1024} KB`;
  * reads the entries left out just before from
  * (for a tail, tail being the --tail count when core read by it, exactly those: that window counts every ordinal, as
  * --before does, so a hidden harness marker among them shows one entry fewer), and the last line where to
- * continue after the entries shown.
+ * continue after the entries shown. On an interactive terminal (tty) the texts of entries and results show terminal
+ * controls and BiDi overrides as `?` (displayBody), newlines and tabs kept.
  */
-function readText(result: SessionReadResult, tail: number | undefined, moved: string): string[] {
+function readText(result: SessionReadResult, tail: number | undefined, moved: string, tty: boolean): string[] {
   const lines = [
     `${result.session}  ${result.harness}  ${displayField(result.cwd)}  ${displayField(result.title)}${result.subagent ? " (subagent)" : ""}${result.parent === undefined ? "" : `  parent: ${result.parent}`}  (entries ${result.from}-${result.to} of ${result.entries})`,
   ];
@@ -552,13 +567,13 @@ function readText(result: SessionReadResult, tail: number | undefined, moved: st
   for (const item of result.items) {
     if (item.role === "result" && item.at === null) {
       lines.push(
-        `  result${item.error ? " (error)" : ""}: ${item.text.replace(/\s*\n\s*/g, " ")}${item.cut === false ? "" : ` ${cutMark(item)}`}`,
+        `  result${item.error ? " (error)" : ""}: ${displayBody(item.text.replace(/\s*\n\s*/g, " "), tty)}${item.cut === false ? "" : ` ${cutMark(item)}`}`,
       );
       continue;
     }
     lines.push(
       `[${item.at}] ${who(item)} ${isoTime(item.timeMs)}${item.child === undefined ? "" : `  child: ${item.child}`}`,
-      item.text.endsWith("\n") ? item.text.slice(0, -1) : item.text,
+      displayBody(item.text.endsWith("\n") ? item.text.slice(0, -1) : item.text, tty),
     );
     if (item.cut !== false) lines.push(cutMark(item));
     if (item.reduced)

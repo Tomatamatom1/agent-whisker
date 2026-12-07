@@ -50,6 +50,7 @@ import {
   type SessionSearchResult,
   type SessionSummary,
   SHOWN_ENTRY,
+  SHOWN_ENTRY_2,
   sessionsError,
   shownOriginSql,
   shownRole,
@@ -61,6 +62,7 @@ import {
   buildMatch,
   CJK_WEAK_COVERAGE,
   cjkCoverage,
+  MAX_QUERY_BYTES,
   type QueryWord,
   queryWords,
   tokenizeForIndex,
@@ -91,6 +93,15 @@ const SESSION_HITS_PER_SESSION = 3;
 
 /** Retrieve this many candidates per subquery, at most SESSION_HITS_PER_SESSION of a session, before fusion and the limit. */
 const PER_QUERY = 50;
+
+/**
+ * The weight of an entry whose shown origin is not NULL (a task notification, an agent's message, an interrupt marker,
+ * a program's summary) in a dialogue search: such an entry is a delivery or an echo, not what a person or the assistant
+ * said, and often repeats their words. Applied to its BM25 score in each list and to its fused score, it ranks behind
+ * a typed or assistant turn of a comparable rank, while a complete match still comes before a partial one, and an
+ * entry two subqueries retrieved (2 × 0.85 / 61) before one a single subquery did (1 / 61).
+ */
+const INJECTED_WEIGHT = 0.85;
 
 /**
  * Rows a subquery's list reads first to find its PER_QUERY candidates with at most SESSION_HITS_PER_SESSION of a
@@ -127,6 +138,7 @@ const SEARCH_FIELDS: ReadonlySet<string> = new Set([
   "projectCwd",
   "after",
   "countOutside",
+  "file",
 ]);
 
 /**
@@ -157,6 +169,8 @@ type CheckedSearch = {
   countOutside: boolean;
   /** The sources left out (offSources); checkSearch gives none, the caller sets the handle's. */
   off: readonly Harness[];
+  /** The file a session must name (checkFile's target) and the FTS5 phrase holding its words, or null without file. */
+  file: { target: string; match: string | null } | null;
 };
 
 /**
@@ -365,6 +379,7 @@ function checkSearch(query: unknown): CheckedSearch {
   }
   const countOutside = fields.countOutside ?? false;
   if (typeof countOutside !== "boolean") throw invalidArgument("countOutside must be a boolean");
+  const file = fields.file === undefined ? null : checkFile(fields.file);
   return {
     queries: texts,
     matches,
@@ -381,6 +396,7 @@ function checkSearch(query: unknown): CheckedSearch {
     subagents,
     projectCwd,
     off: [],
+    file,
     ...(fields.parent === undefined ? {} : { parent: String(fields.parent) }),
     ...(fields.session === undefined ? {} : { session: String(fields.session) }),
     ...(after === undefined ? {} : { after }),
@@ -389,6 +405,95 @@ function checkSearch(query: unknown): CheckedSearch {
       ...(fields.after !== undefined && queries.length > 0 ? ["after"] : []),
       ...(fields.role !== undefined && queries.length === 0 ? ["role"] : []),
     ],
+  };
+}
+
+/**
+ * The file a search keeps to, as mentionsFile looks for it: trimmed, a backslash read as `/`, runs of `/` as one,
+ * without a leading `./` or a trailing `/` (a root stays `/`); and the FTS5 phrase of its words as the session index
+ * tokenizes an entry, which every entry naming it holds (null when it has no word, and every entry is read). Throws
+ * InvalidArgument for anything but a well-formed string without U+0000 that leaves a path of 1 to 1024 UTF-8 bytes.
+ * Pure.
+ */
+function checkFile(value: unknown): { target: string; match: string | null } {
+  const refused = () => invalidArgument(`file must be a non-empty path of at most ${MAX_QUERY_BYTES} UTF-8 bytes`);
+  if (typeof value !== "string" || value.includes("\0") || !value.isWellFormed()) throw refused();
+  let target = value
+    .trim()
+    .replaceAll("\\", "/")
+    .replace(/\/{2,}/gu, "/");
+  while (target.startsWith("./")) target = target.slice(2);
+  while (target.length > 1 && target.endsWith("/")) target = target.slice(0, -1);
+  if (target === "" || target === "." || Buffer.byteLength(target) > MAX_QUERY_BYTES) throw refused();
+  const { terms } = tokenizeForIndex(target);
+  const match = /[\p{L}\p{N}]/u.test(terms) ? `{terms h_terms} : "${terms.replaceAll('"', '""')}"` : null;
+  return { target, match };
+}
+
+/** What may come right before a file a text names: its start, a space, a quote or backtick, ( [ < = { , : or @. */
+const PATH_BEFORE = /[\s"'`([<={,:@]/u;
+
+/** What may come right after it: its end, a space, a quote or backtick, ) ] > } , ; ! or ?. */
+const PATH_AFTER = /[\s"'`)\]>},;!?]/u;
+
+/**
+ * Whether text names the file target (checkFile's) at a path boundary, reading a backslash as `/`: target occurs
+ * where a delimiter (PATH_BEFORE) or the text's start comes before it, or a `/` when target is relative (src/a.ts in
+ * /repo/src/a.ts or ./src/a.ts), and a delimiter (PATH_AFTER) or the end after it, or `:` before a digit, a space or
+ * the end (a.ts:37), or `.` before a space or the end (a sentence's). So src/a.ts is not named by my-src/a.ts, by
+ * src/a.tsx or by src/a.ts.bak. Case-sensitive. Pure.
+ */
+function mentionsFile(text: string, target: string): boolean {
+  const hay = text.includes("\\") ? text.replaceAll("\\", "/") : text;
+  const relative = !target.startsWith("/");
+  for (let at = hay.indexOf(target); at !== -1; at = hay.indexOf(target, at + 1)) {
+    const before = hay[at - 1];
+    if (before !== undefined && !PATH_BEFORE.test(before) && !(relative && before === "/")) continue;
+    const end = at + target.length;
+    const after = hay[end];
+    if (after === undefined || PATH_AFTER.test(after)) return true;
+    const next = hay[end + 1];
+    if (after === ":" && (next === undefined || /[\s\d]/u.test(next))) return true;
+    if (after === "." && (next === undefined || /\s/u.test(next))) return true;
+  }
+  return false;
+}
+
+/** The SQL function the file filter calls: mentionsFile of an entry's text and the target, 1 or 0. */
+const MENTIONS_FILE_FUNCTION = "agent_whisker_mentions_file";
+
+/** The connections MENTIONS_FILE_FUNCTION is defined on. */
+const withFileFunction = new WeakSet<DatabaseSync>();
+
+/**
+ * The predicate on sessions s, and its bound parameters, that keeps those with a shown entry of any role whose text
+ * names file (mentionsFile, defined on db as a deterministic SQL function the first time). On the session index (kept)
+ * the entries come from entry_fts holding the file's phrase, so only they are read; without a phrase, or on
+ * truth/sessions.db alone (main), every shown entry of schema's. One subquery, evaluated once per statement.
+ */
+function fileFilter(
+  db: DatabaseSync,
+  file: { target: string; match: string | null },
+  schema: "main" | "kept",
+): { sql: string; params: string[] } {
+  if (!withFileFunction.has(db)) {
+    db.function(MENTIONS_FILE_FUNCTION, { deterministic: true }, (text, target) =>
+      typeof text === "string" && typeof target === "string" && mentionsFile(text, target) ? 1 : 0,
+    );
+    withFileFunction.add(db);
+  }
+  const named = `${SHOWN_ENTRY_2} AND ${MENTIONS_FILE_FUNCTION}(e2.text, ?)`;
+  const join = `JOIN ${schema}.sessions s2 ON s2.session_key = e2.session_key`;
+  if (schema === "kept" && file.match !== null)
+    return {
+      sql: `s.session_key IN (SELECT e2.session_key FROM entry_fts ef
+        JOIN kept.entries e2 ON e2.entry_id = ef.rowid ${join}
+        WHERE ef.entry_fts MATCH ? AND ${named})`,
+      params: [file.match, file.target],
+    };
+  return {
+    sql: `s.session_key IN (SELECT e2.session_key FROM ${schema}.entries e2 ${join} WHERE ${named})`,
+    params: [file.target],
   };
 }
 
@@ -529,6 +634,11 @@ function scopeFilter(
     params.push(JSON.stringify(q.projectPaths));
   }
   if (!q.subagents) parts.push("s.subagent = 0");
+  if (q.file !== null) {
+    const named = fileFilter(db, q.file, schema);
+    parts.push(named.sql);
+    params.push(...named.params);
+  }
   const bounds = time === null ? { sql: "", params: [] } : timeFilter(q, time);
   return { sql: parts.map((part) => ` AND ${part}`).join("") + bounds.sql, params: [...params, ...bounds.params] };
 }
@@ -683,9 +793,10 @@ type RankedEntry = {
 
 /**
  * A fused candidate: its ranks in every list that retrieved it, whether it holds every word of a subquery (complete:
- * an every-word list retrieved it, or the index says so), and which subqueries retrieved it.
+ * an every-word list retrieved it, or the index says so), which subqueries retrieved it, and, in a dialogue search,
+ * whether its shown origin is not NULL (injected: a delivery, weighed by INJECTED_WEIGHT).
  */
-type Fused = { candidate: RankedEntry; ranks: number[]; complete: boolean; queries: Set<number> };
+type Fused = { candidate: RankedEntry; ranks: number[]; complete: boolean; queries: Set<number>; injected: boolean };
 
 /**
  * Rank, cap, shape and count what was left out:
@@ -694,7 +805,10 @@ type Fused = { candidate: RankedEntry; ranks: number[]; complete: boolean; queri
  *    every match holds at most three entries of a session (no cap in a search kept to one session);
  * 2. the lists fused by reciprocal rank, an entry a list set aside for its session's room with that rank when another
  *    list retrieved it too; entries holding every word of a subquery first, among them an entry outside a full
- *    every-word list that the index says holds its words;
+ *    every-word list that the index says holds its words; in a dialogue search an entry of a shown origin (a
+ *    notification, an agent's message, an interrupt marker, a summary) weighed by INJECTED_WEIGHT, in its lists' BM25
+ *    order and in the fused score, so the turns a person typed and the assistant wrote come before deliveries echoing
+ *    their words;
  * 3. at most three hits per session and limit hits (groups with group: session), counting what a larger limit adds
  *    (more) and the entries the lists read of an answered session beyond its hits shown (capped);
  * 4. excerpts, words held by a partial hit and the CJK coverage from the retained text of the kept hits only;
@@ -708,8 +822,13 @@ function findEntries(db: DatabaseSync, q: CheckedSearch): { hits: SessionHit[]; 
   const roleFilter = q.role === undefined ? "" : ` AND ${rolePredicate(q.role, originSql)}`;
   const one = q.session !== undefined;
   const bySession = q.group === "session" && !one;
+  const dialogue = q.role === "dialogue";
+  // BM25 is negative, better first: a weight below 1 moves a delivery behind a turn of the same score.
+  const weight = dialogue ? `(CASE WHEN (${originSql}) IS NULL THEN 1.0 ELSE ${INJECTED_WEIGHT} END) * ` : "";
   const statement = db.prepare(
-    `SELECT e.entry_id, e.ordinal, s.id, bm25(entry_fts, 1.0, 1.0, 0.0, 0.0) AS score
+    `SELECT e.entry_id, e.ordinal, s.id, ${weight}bm25(entry_fts, 1.0, 1.0, 0.0, 0.0) AS score${
+      dialogue ? `, (${originSql}) IS NOT NULL AS injected` : ""
+    }
        FROM entry_fts
        JOIN kept.entries e ON e.entry_id = entry_fts.rowid
        JOIN kept.sessions s ON s.session_key = e.session_key
@@ -761,6 +880,7 @@ function findEntries(db: DatabaseSync, q: CheckedSearch): { hits: SessionHit[]; 
           ranks: [],
           complete: false,
           queries: new Set<number>(),
+          injected: Number(row.injected ?? 0) === 1,
         };
         // An entry set aside ranks where it would have been placed, behind the entries placed so far.
         known.ranks.push(into === aside ? taken.size + 1 : taken.size);
@@ -812,7 +932,7 @@ function findEntries(db: DatabaseSync, q: CheckedSearch): { hits: SessionHit[]; 
     .map((entry) => ({
       ...entry,
       // Add scores in a fixed order so floating-point rounding cannot break ties differently.
-      score: rrfScore(entry.ranks),
+      score: rrfScore(entry.ranks) * (dialogue && entry.injected ? INJECTED_WEIGHT : 1),
     }))
     .sort(
       (a, b) =>

@@ -32,9 +32,10 @@ import { KERNEL_MAX_DIMS, scoreRows, setKernelQuery } from "./vector-kernel.ts";
  * lines joined with " / " and its stored text, not the index view; by default the heading line, a newline, the text)
  * and the quantization (L2-normalized, then q[j] = round(x[j] * 127 / max|x|) as signed bytes, with the inverse norm of
  * q as a float32). A change to either raises it, which drops every vector at the next plan. meta also holds
- * CHUNKER_REV, so a new chunker does the same.
+ * CHUNKER_REV, so a new chunker does the same. e2 also records meta's dims as the vectors' exact length, where e1 could
+ * leave the width a vector is padded to (32 for vectors of 31 numbers), so a file of e1 is made again.
  */
-export const EMBED_REV = "e1";
+export const EMBED_REV = "e2";
 
 /** Chunks a plan asks for by default: about 256, taken as whole documents (a plan holds at least one). */
 export const PLAN_CHUNKS = 256;
