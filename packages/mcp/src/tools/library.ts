@@ -675,8 +675,8 @@ const QUESTION_MAX_BYTES = 4096;
 /**
  * Whether a library_search's question and queries are ones its embedding may be asked for: question absent, or a
  * well-formed string of at most QUESTION_MAX_BYTES (core's checkQuestion refuses a search with a longer one); queries
- * absent with a question that has text to stand in, or an array of 1 to SEARCH_MAX_QUERIES well-formed strings, each
- * with text and at most QUERY_MAX_BYTES. Pure.
+ * absent with a question that has text to stand in, or an array of 1 to SEARCH_MAX_QUERIES well-formed strings of at
+ * most QUERY_MAX_BYTES, at least one of them with text (core searches with those and leaves a blank one out). Pure.
  */
 function embeddable(args: Record<string, unknown>): boolean {
   const { question, queries } = args;
@@ -691,12 +691,9 @@ function embeddable(args: Record<string, unknown>): boolean {
     queries.length > 0 &&
     queries.length <= SEARCH_MAX_QUERIES &&
     queries.every(
-      (query) =>
-        typeof query === "string" &&
-        query.trim() !== "" &&
-        query.isWellFormed() &&
-        Buffer.byteLength(query) <= QUERY_MAX_BYTES,
-    )
+      (query) => typeof query === "string" && query.isWellFormed() && Buffer.byteLength(query) <= QUERY_MAX_BYTES,
+    ) &&
+    queries.some((query) => query.trim() !== "")
   );
 }
 
@@ -713,8 +710,9 @@ export function prepareLibrarySemantic(
 ): Promise<QuerySemantic | undefined> {
   if (!embeddable(args)) return Promise.resolve(undefined);
   const queries = queriesOf(args);
-  // A question that stands in is cut to a query's length, and a head of whitespace alone is no query.
-  if (queries.some((query) => query.trim() === "")) return Promise.resolve(undefined);
+  // A question that stands in is cut to a query's length, and a head of whitespace alone is no query. Core's
+  // prepareSemantic leaves blank queries out of what it embeds, so one query with text is enough.
+  if (!queries.some((query) => query.trim() !== "")) return Promise.resolve(undefined);
   return prepareSemantic(host, {
     queries,
     ...(typeof args.question === "string" ? { question: args.question } : {}),

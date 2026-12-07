@@ -89,20 +89,23 @@ const sameKey = (a: VectorKey, b: VectorKey): boolean =>
   a.source === b.source &&
   a.chunks === b.chunks;
 
-/** A length rounded up to a multiple of 16, which the kernel reads in. */
+/**
+ * The bytes a stored vector of length numbers takes: length rounded up to a multiple of 16, which the kernel reads in.
+ * meta's dims is the length itself, so a vector of another length is told apart even when it pads to the same width.
+ */
 function paddedDims(length: number): number {
   return Math.ceil(length / 16) * 16;
 }
 
 /**
- * x as signed bytes of length dims (the tail zero): q[j] = round(x[j] * 127 / max|x|), and the float32 inverse of q's
- * norm, so that dot(query, q) * inv orders chunks as cosine does. null for a vector of zeros. x.length <= dims.
+ * x as signed bytes of length width (the tail zero): q[j] = round(x[j] * 127 / max|x|), and the float32 inverse of q's
+ * norm, so that dot(query, q) * inv orders chunks as cosine does. null for a vector of zeros. x.length <= width.
  */
-function quantize(x: Float32Array, dims: number): { q: Int8Array; inv: number } | null {
+function quantize(x: Float32Array, width: number): { q: Int8Array; inv: number } | null {
   let max = 0;
   for (const value of x) max = Math.max(max, Math.abs(value));
   if (!(max > 0)) return null;
-  const q = new Int8Array(dims);
+  const q = new Int8Array(width);
   let sum = 0;
   for (let j = 0; j < x.length; j++) {
     const value = Math.round(((x[j] ?? 0) * 127) / max);
@@ -593,7 +596,7 @@ export function storeApplyVectors(
           }
           const length = doc.vectors[0]?.length ?? 0;
           if (dims === 0) {
-            dims = paddedDims(length);
+            dims = length;
             db.prepare("INSERT OR REPLACE INTO meta(key, value) VALUES ('dims', ?)").run(String(dims));
           }
           const blob = vectorBlob(doc.vectors, dims);
@@ -631,17 +634,18 @@ function checkEmbedded(doc: EmbeddedDocument): void {
 }
 
 /**
- * The blob of a document: its quantized vectors in ordinal order, each dims signed bytes, then one float32 inverse
- * norm per chunk, little-endian. null when a vector is longer than dims or all zeros.
+ * The blob of a document: its quantized vectors in ordinal order, each paddedDims(dims) signed bytes, then one float32
+ * inverse norm per chunk, little-endian. null when a vector does not have exactly dims numbers, or is all zeros.
  */
 function vectorBlob(vectors: readonly Float32Array[], dims: number): Uint8Array | null {
-  const blob = new Uint8Array(vectors.length * (dims + 4));
+  const width = paddedDims(dims);
+  const blob = new Uint8Array(vectors.length * (width + 4));
   const view = new DataView(blob.buffer);
   for (const [i, vector] of vectors.entries()) {
-    const quantized = paddedDims(vector.length) !== dims ? null : quantize(vector, dims);
+    const quantized = vector.length !== dims ? null : quantize(vector, width);
     if (quantized === null) return null;
-    blob.set(new Uint8Array(quantized.q.buffer), i * dims);
-    view.setFloat32(vectors.length * dims + i * 4, quantized.inv, true);
+    blob.set(new Uint8Array(quantized.q.buffer), i * width);
+    view.setFloat32(vectors.length * width + i * 4, quantized.inv, true);
   }
   return blob;
 }
@@ -742,14 +746,15 @@ function scan(db: DatabaseSync, query: VectorQuery): VectorScan {
       reason: "the vectors were made by other revisions of the code (agent-whisker index embed makes them again)",
     };
   }
-  if (paddedDims(query.vector.length) !== dims) {
+  if (query.vector.length !== dims) {
     return {
       applied: false,
       reason: `the query vector has ${query.vector.length} numbers and the stored vectors ${dims}`,
     };
   }
   if (query.eligible.size === 0) return { applied: true, chunks: [] };
-  const quantized = quantize(query.vector, dims);
+  const width = paddedDims(dims);
+  const quantized = quantize(query.vector, width);
   if (quantized === null) return { applied: false, reason: "the query vector is all zeros" };
   setKernelQuery(quantized.q);
   const kept = new Best(query.limit);
@@ -767,8 +772,8 @@ function scan(db: DatabaseSync, query: VectorQuery): VectorScan {
     if (wanted === undefined || !sameKey(wanted, key)) continue;
     const blob = readBlob.get(Number(row.rowid))?.vectors;
     if (!(blob instanceof Uint8Array)) continue;
-    if (blob.byteLength !== key.chunks * (dims + 4)) continue;
-    const scores = scoreRows(blob, key.chunks, dims);
+    if (blob.byteLength !== key.chunks * (width + 4)) continue;
+    const scores = scoreRows(blob, key.chunks, width);
     for (let ordinal = 0; ordinal < key.chunks; ordinal++)
       kept.offer({ scope, docId, ordinal, score: scores[ordinal] ?? 0 });
   }

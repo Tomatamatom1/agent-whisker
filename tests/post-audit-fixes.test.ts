@@ -4,17 +4,21 @@
 // - vector sync isolates single-chunk HTTP 500 poison pills via probe, protects existing vectors when a new model fails,
 //   rejects shorter vector dimensions instead of zero-padding, and a filtered semantic scan never reads the vectors of
 //   a row outside the search's documents
+// - vectors.db keeps the exact length of its vectors: a 31-number batch or query against stored 32-number vectors is
+//   refused, not zero-padded to the same 32 bytes, and a store of 31-number vectors pads its rows without changing
+//   their length
 // - session_read --results retains tool output across arrived notifications, shownUserText keeps multi-line queued
 //   agent messages without envelopes, syncSessions skips unchanged rejected .jsonl.zst siblings and survives a 0-byte
 //   .jsonl.zst, and an isMeta queued_command attachment is not indexed as a human prompt
 // - MCP hot-reload peer survives U+2028/U+2029 in responses and the server escapes them on the wire, worker timeout
-//   covers multi-batch rerank, queries and questions core refuses never reach the embedding endpoint, and namedPaths
-//   runs in linear time on long punctuation runs
+//   covers multi-batch rerank, queries and questions core refuses never reach the embedding endpoint while a blank
+//   query beside one with text still embeds that one, and namedPaths runs in linear time on long punctuation runs
 // - grep space rewriting avoids nested-quantifier blowup in every group a quantifier repeats more than once (( )+,
 //   ( )*, ( |\t)+, ( )+?, ( ){2,}, (( ))+), chat rerank checks none and winner score against threshold, and PDF
 //   bookmark matching bounds work
 // - launcherUrlRefusal checks AGENT_WHISKER_EXTRACT_URL, displayField strips BiDi overrides, taskstate refuses
-//   directory --target arguments, and the TUI runner passes a dash-prefixed search query after --.
+//   directory --target arguments, and the TUI's own search overlay passes a dash-prefixed query after -- and shows
+//   the document it finds.
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -39,7 +43,9 @@ import { zstdCompressSync } from "node:zlib";
 import { displayField } from "../packages/cli/src/command.ts";
 import { runCli } from "../packages/cli/src/index.ts";
 import { LAUNCHER_URLS, launcherUrlRefusal } from "../packages/cli/src/install/wrapper.ts";
-import { hostRunner } from "../packages/cli/src/tui/data/call.ts";
+import { hostRunner, type Runner } from "../packages/cli/src/tui/data/call.ts";
+import { runTui } from "../packages/cli/src/tui/run.ts";
+import { ESC_WAIT_MS } from "../packages/cli/src/tui/term/keys.ts";
 import { prepareSemantic } from "../packages/core/src/embed.ts";
 import { agentsSetting, EXTRACT_ENV, openStore, type SessionRoots } from "../packages/core/src/index.ts";
 import { INDEX_VIEW_REV, indexView, profileText } from "../packages/core/src/index-view.ts";
@@ -55,9 +61,10 @@ import { createMcpServer, DEFAULT_WORKER_TIMEOUT_MS } from "../packages/mcp/src/
 import { namedPaths } from "../packages/mcp/src/tools/document-sessions.ts";
 import { memoryKeyStore, tempRoot } from "./cli/cli-helpers.ts";
 import { ingestScoped, setupSearch } from "./core/search-helpers.ts";
-import { embedAll, embedHost, notes, vectorRows, vectorsPath } from "./core/vector-helpers.ts";
-import { fakeVector, sections, TEST_EMBED_ENV } from "./helpers/fake-embed.ts";
+import { CONCEPTS, embedAll, embedHost, notes, vectorMeta, vectorRows, vectorsPath } from "./core/vector-helpers.ts";
+import { embedFetch, embedOn, embedRequests, fakeVector, sections, TEST_EMBED_ENV } from "./helpers/fake-embed.ts";
 import { fakeHost } from "./helpers/fake-host.ts";
+import { VirtualTerminal } from "./helpers/virtual-terminal.ts";
 
 test("small-caps index view preserves hyphenated and adjacent phrases while indexing joined small capitals", () => {
   const doc = "W ILD G UARD T EST. R ELATED W ORK.";
@@ -190,6 +197,85 @@ test("vector sync isolates a chunk-level HTTP 500 poison pill, protects existing
   assert.equal(applied.written, 0);
   assert.equal(applied.failed, 1);
   assert.match(String(vectorRows(home).find((r) => r.doc_id === targetDoc.docId)?.note), /vectors of 16 numbers/);
+});
+
+/** A fake endpoint whose every vector has 31 numbers: the fake's own vector of the text cut to 30, then a 1. */
+const thirtyOne = () =>
+  embedFetch({
+    reply: () => ({
+      vectors: (texts) => texts.map((text) => [...fakeVector(text, CONCEPTS).slice(0, 30), 1]),
+    }),
+  });
+
+test("a 31-number batch or query against stored 32-number vectors is refused, not zero-padded to the same 32 bytes", async (t) => {
+  const { dir, home, store, ids } = notes(t);
+  const host = embedHost(dir);
+  await embedAll(store, host);
+  assert.equal(vectorMeta(home).dims, "32", "premise: the stored vectors have 32 numbers");
+  const { model, passageTemplate: passage } = embedOn(host);
+
+  // A batch of 31-number vectors under the same model name: the document is recorded as failed, the length unchanged.
+  ingestScoped(store, dir, "lantern", "# Lantern\n\nA brand new lantern note.\n");
+  store.syncIndex();
+  const lantern = store.planVectors({ model, passage, maxTier: "open" }).work.find((doc) => doc.docId === ids.lantern);
+  assert.ok(lantern !== undefined);
+  const short = lantern.texts.map(() => Float32Array.from({ length: 31 }, (_, j) => j + 1));
+  assert.deepEqual(
+    store.applyVectors({
+      model,
+      passage,
+      documents: [{ scope: "user", docId: lantern.docId, key: lantern.key, vectors: short, shortened: false }],
+    }),
+    { written: 0, chunks: 0, shortened: 0, failed: 1, stale: 0 },
+  );
+  const row = vectorRows(home).find((r) => r.doc_id === ids.lantern);
+  assert.deepEqual([row?.status, row?.note], ["failed", "vectors of 31 numbers, where the stored ones have 32"]);
+  assert.equal(vectorMeta(home).dims, "32");
+
+  // A query vector of 31 numbers from the same model name: the scan does not apply, and says why.
+  const narrow = await prepareSemantic(embedHost(dir, { fetch: thirtyOne() }), { queries: ["compost"] });
+  assert.ok(narrow !== undefined && "vector" in narrow);
+  assert.equal(narrow.vector.length, 31, "premise: the query vector has 31 numbers");
+  const query = { scopes: ["user"], maxTier: "open" as const, queries: ["compost"] };
+  assert.deepEqual(store.search({ ...query, semantic: narrow }).semantic, {
+    applied: false,
+    reason: "the query vector has 31 numbers and the stored vectors 32",
+  });
+
+  // The control: a 32-number query vector of the same model applies.
+  const full = await prepareSemantic(host, { queries: ["compost"] });
+  assert.ok(full !== undefined && "vector" in full);
+  assert.equal(store.search({ ...query, semantic: full }).semantic?.applied, true);
+});
+
+test("a store of 31-number vectors keeps their length 31, pads each row to 32 bytes, and takes only 31-number queries", async (t) => {
+  const { dir, home, store } = notes(t);
+  const host = embedHost(dir, { fetch: thirtyOne() });
+  const synced = await embedAll(store, host);
+  assert.equal(synced.state, "done", JSON.stringify(synced));
+  assert.equal(vectorMeta(home).dims, "31");
+  const status = store.vectorStatus();
+  assert.ok(status.present);
+  assert.equal(status.dims, 31);
+  const rows = vectorRows(home);
+  assert.equal(rows.length, 4);
+  for (const row of rows) {
+    assert.equal(row.status, "embedded", JSON.stringify(row));
+    assert.equal(row.bytes, Number(row.chunks) * (32 + 4), "each vector padded to 32 bytes, then its inverse norm");
+  }
+
+  const query = { scopes: ["user"], maxTier: "open" as const, queries: ["lantern"] };
+  const narrow = await prepareSemantic(host, { queries: ["lantern"] });
+  assert.ok(narrow !== undefined && "vector" in narrow);
+  const applied = store.search({ ...query, semantic: narrow }).semantic;
+  assert.ok(applied?.applied === true, JSON.stringify(applied));
+
+  const wide = await prepareSemantic(embedHost(dir), { queries: ["lantern"] });
+  assert.ok(wide !== undefined && "vector" in wide);
+  assert.deepEqual(store.search({ ...query, semantic: wide }).semantic, {
+    applied: false,
+    reason: "the query vector has 32 numbers and the stored vectors 31",
+  });
 });
 
 test("session_read --results keeps tool output across arrived notifications, shownUserText preserves headerless multi-line messages, and syncSessions caches rejected .zst siblings", (t) => {
@@ -403,6 +489,51 @@ test("MCP server: queries and questions core refuses never reach the embedding e
   assert.ok(!wire.includes("\u2028") && !wire.includes("\u2029"), "no raw U+2028 or U+2029 on the wire");
   assert.ok(wire.includes("\\u2028") && wire.includes("\\u2029"), "both are written as JSON escapes");
   assert.match((JSON.parse(textOf(4)) as { text: string }).text, /alpha\u2028beta\u2029gamma/u);
+});
+
+test("MCP server: a blank query beside one with text still embeds the one with text, and the semantic stage applies", async (t) => {
+  const { dir, home, store } = notes(t);
+  await embedAll(store, embedHost(dir));
+  const host = embedHost(dir, { env: { AGENT_WHISKER_HOME: home } });
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const replies: string[] = [];
+  output.setEncoding("utf8");
+  output.on("data", (chunk: string) => replies.push(chunk));
+  const server = createMcpServer({ host, input, output, agents: agentsSetting(undefined) });
+  const send = (id: number, method: string, params: unknown) =>
+    input.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+  send(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } });
+  // Core searches with the query that has text and leaves the blank one out, so that query is embedded alone.
+  send(2, "tools/call", { name: "library_search", arguments: { queries: ["lantern", "   "], rerank: false } });
+  // The controls: every query blank, and a question over core's 4096 bytes, send nothing to the endpoint.
+  send(3, "tools/call", { name: "library_search", arguments: { queries: ["   "], rerank: false } });
+  send(4, "tools/call", {
+    name: "library_search",
+    arguments: { queries: ["lantern"], question: "q".repeat(5000), rerank: false },
+  });
+  input.end();
+  await server.done;
+
+  type Reply = { id?: number; result?: { isError?: boolean; content?: { text: string }[] } };
+  const answers = new Map(
+    replies
+      .join("")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as Reply)
+      .map((reply) => [reply.id, reply.result] as const),
+  );
+  const textOf = (id: number): string => answers.get(id)?.content?.[0]?.text ?? "";
+  assert.notEqual(answers.get(2)?.isError, true, textOf(2));
+  const mixed = JSON.parse(textOf(2)) as { semantic?: { applied: boolean } };
+  assert.equal(mixed.semantic?.applied, true, textOf(2));
+  assert.equal(answers.get(4)?.isError, true, textOf(4));
+  assert.deepEqual(
+    embedRequests(host).map((request) => request.input),
+    [["lantern"]],
+    "the mixed search embeds its query with text; the blank and the refused searches send nothing",
+  );
 });
 
 test("grep quantified-group spaces, chat rerank none/score gate, and PDF bookmarks bound", async (t) => {
@@ -656,25 +787,83 @@ test("a folder-filtered semantic search never reads the vectors of a row outside
   }
 });
 
-test("the TUI runner passes a dash-prefixed search query after -- and gets JSON back", async (t) => {
+test("the TUI's search overlay itself puts -- before a dash-prefixed query and shows the document it finds", {
+  timeout: 60_000,
+}, async (t) => {
   const root = tempRoot(t);
   const homeDir = join(root, "home");
   mkdirSync(homeDir, { recursive: true });
   const keyStore = memoryKeyStore();
-  const host = fakeHost({ homeDir, env: { AGENT_WHISKER_RERANK: "off" } });
+  const host = fakeHost({
+    homeDir,
+    env: {
+      AGENT_WHISKER_RERANK: "off",
+      AGENT_WHISKER_TUI_AMBIGUOUS: "narrow",
+      TERM: "xterm-256color",
+      LANG: "en_US.UTF-8",
+    },
+  });
   assert.equal(await runCli(["init"], host, { keyStore }), 0, host.stderr.join(""));
   const note = join(homeDir, "dash.md");
-  writeFileSync(note, "# Dash\n\nThe -dashquery flag is a word here.\n");
+  writeFileSync(note, "# Flagged lexicon\n\nThe -dashquery flag is a word here.\n");
   assert.equal(await runCli(["ingest", note, "--scope", "user"], host, { keyStore }), 0, host.stderr.join(""));
-  const runner = hostRunner(host, (argv, inner) => runCli(argv, inner, { keyStore }), "/nowhere/taskstate", homeDir);
-  const answer = await runner.cli(["search", "--limit", "5", "--no-rerank", "--", "-dashquery"]);
-  assert.ok(answer.ok, JSON.stringify(answer));
-  const json = answer.json as { hits?: { source: string }[] };
-  assert.ok(Array.isArray(json.hits), answer.text);
-  assert.ok(
-    json.hits.some((hit) => hit.source.endsWith("dash.md")),
-    `the query was searched, not read as an option: ${answer.text}`,
-  );
+
+  // The real runner, wrapped to record the argv the interface hands it (before the runner adds --json and --cwd).
+  const real = hostRunner(host, (argv, inner) => runCli(argv, inner, { keyStore }), "/nowhere/taskstate", homeDir);
+  const calls: string[][] = [];
+  const runner: Runner = {
+    cli: (argv) => {
+      calls.push([...argv]);
+      return real.cli(argv);
+    },
+    taskstate: (argv, json) => real.taskstate(argv, json),
+  };
+  const vt = new VirtualTerminal(100, 30);
+  const done = runTui({
+    tty: vt,
+    runner,
+    env: host.env,
+    homeDir,
+    home: join(homeDir, ".agent-whisker"),
+    page: "tasks",
+    timers: {
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+      setInterval: (fn, ms) => setInterval(fn, ms),
+      clearInterval: (handle) => clearInterval(handle as ReturnType<typeof setInterval>),
+    },
+    now: () => Date.now(),
+    err: () => {},
+  });
+  t.after(async () => {
+    vt.hungUp = false;
+    vt.type("\x03");
+    await done;
+  });
+  await vt.settle();
+
+  // Ctrl+K opens the search overlay; the title is nowhere on screen before the query is typed.
+  vt.type("\x0b");
+  await vt.settle();
+  assert.match(vt.screen(), /search as an agent sees/u);
+  assert.doesNotMatch(vt.screen(), /Flagged lexicon/u);
+  vt.type("-dashquery");
+  await vt.waitFor(/Flagged lexicon/u);
+
+  const searched = calls.filter((argv) => argv.includes("-dashquery"));
+  assert.ok(searched.length > 0, JSON.stringify(calls));
+  for (const argv of searched) {
+    assert.deepEqual(argv, ["search", "--limit", "10", "--no-rerank", "--", "-dashquery"], "the interface added --");
+  }
+  assert.match(vt.screen(), /Flagged lexicon/u);
+
+  // Esc clears the query, Esc again closes the overlay, then q quits.
+  for (const key of ["\x1b", "\x1b"]) {
+    vt.type(key);
+    await vt.settle(ESC_WAIT_MS + 150);
+  }
+  vt.type("q");
+  assert.equal(await done, 0);
 });
 
 test("CLI launcher refuses credentials in AGENT_WHISKER_EXTRACT_URL, displayField strips BiDi overrides, and taskstate rejects directory --target", (t) => {
