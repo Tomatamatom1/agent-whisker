@@ -144,7 +144,8 @@ export const searchCommand: Command = {
       if (path !== null && marked(path)) avoided.excluded++;
       else avoided.removed++;
     }
-    const tty = ctx.host.tty?.isTTY() === true;
+    // What the terminal shows is filtered whenever stdout is one, also with stdin redirected (isOutTTY).
+    const tty = (ctx.host.tty?.isOutTTY?.() ?? ctx.host.tty?.isTTY()) === true;
     writeResult(ctx, { ...withMarks(result, mark), project, avoided }, searchText(result, project, ctx.cwd, mark, tty));
     return EXIT.ok;
   },

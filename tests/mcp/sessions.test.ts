@@ -774,7 +774,7 @@ test("session_read tail reads the end and a cut answer says how to get the rest"
 
 /** The note on an answer with an item the budget shortened. */
 const ITEM_CUT =
-  "Items with cut: true are shortened: at with max_bytes of at least an item's bytes shows it whole (a tool output: at its call, with results).";
+  "Items with cut: true are shortened: at with max_bytes above an item's bytes (with room for the JSON envelope, or whole: true) shows it whole (a tool output: at its call, with results).";
 
 /**
  * A made-up pi session "wide-one": entry 0 a user paste of 40 KB (retained cut to 32 KB), entry 1 an assistant line,
@@ -846,12 +846,11 @@ test("session_read at gives the entry it names the budget, not a share", async (
   await client.end();
 });
 
-// The default budget bounds the whole answer: a read by at cuts the entry it names and the tool outputs under it until
-// the answer fits. An explicit max_bytes budgets every answer but the one unit an answer never leaves out when a read
-// is by at: the entry at names and each tool output under it come up to max_bytes each, so that max_bytes of at least
-// an item's bytes shows it whole. Such an answer is at most those texts, their JSON escaping and the answer's own
-// fields, for which core keeps 2 KB. A read that is not by at stays within max_bytes.
-test("session_read stays within max_bytes except for the entry at names and its outputs", async (t: TestContext) => {
+// The budget bounds the whole serialized answer, the default and an explicit max_bytes alike: a read by at cuts the
+// entry it names and the tool outputs under it until the answer fits. max_bytes equal to an item's bytes leaves no room
+// for the answer's own fields, so the item comes cut, with bytes its whole size; max_bytes above it by that room (here
+// 4 KB) shows it whole, with no note.
+test("session_read stays within max_bytes, the entry at names and its outputs included", async (t: TestContext) => {
   const lib = library(t);
   const output = writeWideOne(lib.homeDir);
   withStore(lib.home, (store) => store.syncSessions(sessionRoots({}, lib.homeDir)));
@@ -873,6 +872,7 @@ test("session_read stays within max_bytes except for the entry at names and its 
     const budget = args.max_bytes ?? READ_BUDGET;
     const { size, answer } = await call(args);
     const what = JSON.stringify(args);
+    assert.ok(size <= budget, `${what}: ${size} bytes within ${budget}`);
     assert.equal(answer.items[0]?.at, args.at, what);
     assert.ok(
       answer.items.slice(1).every((item) => item.at === undefined && item.who === "result"),
@@ -880,25 +880,39 @@ test("session_read stays within max_bytes except for the entry at names and its 
     );
     const texts = answer.items.map((item) => item.text);
     assert.ok(
-      texts.every((text) => Buffer.byteLength(text) <= budget),
-      what,
+      texts.some((text) => Buffer.byteLength(text) > Math.floor(budget / 3)),
+      `${what}: the entry at names or its output takes more than a share`,
     );
-    const escaped = texts.reduce((sum, text) => sum + Buffer.byteLength(JSON.stringify(text)), 0);
-    if (args.max_bytes === undefined) {
-      assert.ok(size <= budget, `${what}: ${size} bytes within the default budget`);
+    const cut = answer.items.filter((item) => item.cut === true);
+    assert.ok(cut.length > 0, `${what}: what the budget shortened is marked`);
+    for (const item of cut) {
       assert.ok(
-        texts.some((text) => Buffer.byteLength(text) > Math.floor(budget / 3)),
-        `${what}: the entry at names or its output takes more than a share`,
+        typeof item.bytes === "number" && item.bytes > Buffer.byteLength(item.text),
+        `${what}: ${item.who} gives its whole size`,
       );
-      t.diagnostic(`${what}: ${size} bytes, ${budget - size} under the default budget`);
-    } else {
-      assert.ok(size > budget && size <= escaped + 2048, `${what}: ${size} bytes, texts ${escaped}`);
-      t.diagnostic(`${what}: ${size} bytes, ${size - budget} over max_bytes`);
     }
+    if (args.max_bytes !== undefined) {
+      const result = answer.items.find((item) => item.who === "result");
+      assert.deepEqual(
+        [result?.cut, result?.bytes],
+        [true, whole],
+        `${what}: the envelope left no room for the whole output, so it is cut and says its size`,
+      );
+    }
+    t.diagnostic(`${what}: ${size} bytes, ${budget - size} under the budget`);
   }
-  // The output whole, no neighbour asked for: over max_bytes with no item cut and no note, as the pages say.
-  const { answer: exact } = await call({ at: 2, results: true, before: 0, after: 0, max_bytes: whole });
+  // With room for the envelope beside it, the output comes whole: no item cut and no note, as the pages say.
+  const roomy = whole + 4096;
+  const { size: exactSize, answer: exact } = await call({
+    at: 2,
+    results: true,
+    before: 0,
+    after: 0,
+    max_bytes: roomy,
+  });
+  assert.ok(exactSize <= roomy, `${exactSize} bytes within ${roomy}`);
   assert.deepEqual([exact.note, exact.items.some((item) => item.cut !== undefined)], [undefined, false]);
+  assert.equal(exact.items.find((item) => item.who === "result")?.text, output);
   for (const args of [
     {},
     { from: 0, results: true },
@@ -957,9 +971,9 @@ test("session_read says how large a shortened item is and which cuts come from t
   ]);
   assert.equal(roomy.note, undefined);
   // The call the note names shows the item whole.
-  const exact = await read({ at: 2, max_bytes: Buffer.byteLength(output) });
+  const exact = await read({ at: 2, max_bytes: Buffer.byteLength(output) + 4096 });
   assert.equal(exact.items.find((item) => item.who === "result")?.text, output);
-  assert.equal((await read({ at: 0, max_bytes: Buffer.byteLength(paste) })).items[0]?.text, paste);
+  assert.equal((await read({ at: 0, max_bytes: Buffer.byteLength(paste) + 4096 })).items[0]?.text, paste);
   rmSync(join(roots.pi, "--wide--", "2026-04-04T00-00-00-000Z_wide.jsonl"));
   withStore(lib.home, (store) => store.syncSessions(roots));
   const kept = await read({ max_bytes: 1 << 20 });

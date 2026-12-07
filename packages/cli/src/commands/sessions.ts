@@ -130,6 +130,15 @@ export const sessionsCommand: Command = {
 };
 
 /**
+ * Whether what a command prints reaches a terminal: stdout is one (isOutTTY), also with stdin redirected; a HostTty
+ * without isOutTTY answers by isTTY. On a terminal the texts of entries show terminal controls as `?` (displayBody).
+ */
+function toTerminal(ctx: CommandContext): boolean {
+  const tty = ctx.host.tty;
+  return (tty?.isOutTTY?.() ?? tty?.isTTY()) === true;
+}
+
+/**
  * Opens the data directory, passes the handle to fn and closes it. Same as withStore in store-access.ts (a missing data
  * directory reports NotAStore and runCli returns 3), except that Host's clock is also passed to openStore.
  */
@@ -234,7 +243,7 @@ function search(ctx: CommandContext, args: readonly string[]): number {
         : result.mode === "groups"
           ? { ...result, groups: result.groups.map(sessionJson), ...titled }
           : { ...result, hits: result.hits.map(sessionJson), ...titled };
-    writeResult(ctx, shaped, searchText(result, ctx.cwd, ctx.host.tty?.isTTY() === true));
+    writeResult(ctx, shaped, searchText(result, ctx.cwd, toTerminal(ctx)));
     return EXIT.ok;
   });
 }
@@ -518,7 +527,7 @@ function read(ctx: CommandContext, args: readonly string[]): number {
     const used = result.ignored?.includes("tail") ? undefined : tail;
     // The --at or --from core moved: --from when it was given, since it comes first.
     const moved = from === undefined ? `--at ${at}` : `--from ${from}`;
-    writeResult(ctx, sessionJson(result), readText(result, used, moved, ctx.host.tty?.isTTY() === true));
+    writeResult(ctx, sessionJson(result), readText(result, used, moved, toTerminal(ctx)));
     return EXIT.ok;
   });
 }

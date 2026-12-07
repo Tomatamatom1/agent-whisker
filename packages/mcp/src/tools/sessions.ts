@@ -1,9 +1,9 @@
 // The session tools on an open handle (session_search, session_read and session_grep) and their answers. Session
 // tools are not project-scoped: the call's working directory narrows the sessions only when project: true asks for it.
 // session_search's defaults are this layer's (dialogue entries of main sessions), not core's or the CLI's, and a note
-// names the argument that lifts a default which left entries out. session_read fits its answer to max_bytes (by default
-// SESSION_READ_TOOL_BYTES, smaller than core's) by dropping whole units farthest from where the read is centred, never
-// the centre's own (shapeRead).
+// names the argument that lifts a default which left entries out. session_read fits its whole serialized answer to
+// max_bytes (by default SESSION_READ_TOOL_BYTES, smaller than core's) by dropping whole units farthest from where the
+// read is centred, never the centre's own, then cutting the texts of that unit (shapeRead, fitUnit).
 import {
   AGENTS_ENV,
   GREP_DEFAULT_LIMIT,
@@ -71,10 +71,11 @@ const NO_SESSION_INDEX_HINT =
  * (shapeItem). Tool results use who: result, after their own call without at, or with at when the result was kept
  * as an entry (with results, its whole text from the source, in its own place), and error: true when the source marks
  * them as failed; read with results, reduced: true marks a tool entry whose step its program has since reduced.
- * shapeRead keeps the answer within max_bytes (default SESSION_READ_TOOL_BYTES, passed to core as its budget, or the
- * minimum core raised it to), except, beside an explicit max_bytes, an entry at names and the tool outputs under it,
- * which come up to max_bytes each so that ITEM_CUT_NOTE's call shows an item whole; at the default budget even those are
- * cut, so the whole answer stays within it (shapeRead). It adds note to a truncated answer; whole: true without max_bytes has no budget, so nothing is dropped and the
+ * shapeRead keeps the whole serialized answer within max_bytes (default SESSION_READ_TOOL_BYTES, passed to core as its
+ * budget, or the minimum core raised it to), the default and an explicit max_bytes alike: core gives the entry at names
+ * and each tool output under it up to max_bytes each, and shapeRead cuts them further until the answer with its own
+ * fields and JSON escapes fits, so ITEM_CUT_NOTE's call shows an item whole only with room for the envelope (shapeRead).
+ * It adds note to a truncated answer; whole: true without max_bytes has no budget, so nothing is dropped or cut and the
  * answer has neither truncated nor next; beside max_bytes it reads forward within it, from from when given. A cut
  * answer around at still holds at.
  * tail reads the last entries; a cut tail keeps the end and has no next. Core reads by the first given of whole, from,
@@ -142,7 +143,6 @@ export function runSessionTool(
         role: args.role === undefined || args.role === "all" ? null : (args.role as RoleName),
         outline: args.outline === true,
         paged,
-        inline: args.max_bytes === undefined,
         paths,
         documents,
         adjusted: joinNotes(
@@ -588,7 +588,9 @@ function staleNote(ageMs: number): string | null {
  * tool-description text, so it costs context only when a cut happens. The dialogue hint is added only while tool calls
  * can be in the answer (role omitted or all): a long session's tool calls are what usually fill the budget.
  * ITEM_CUT_NOTE comes on an answer with an item the budget shortened (cut: true, with bytes): it names the one call
- * that shows such an item whole, since the share a neighbour gets would need a far larger max_bytes. RETAINED_CUT_NOTE
+ * that shows such an item whole, since the share a neighbour gets would need a far larger max_bytes; max_bytes bounds
+ * the whole serialized answer, so that call needs max_bytes above the item's bytes by the answer's other fields and
+ * the JSON escapes of its text, or whole: true without max_bytes. RETAINED_CUT_NOTE
  * comes on one with a user or assistant item cut when its session was kept that core could not read whole from its
  * source (cut: "retained"), so that the caller does not look for the rest in the session file; a tool call so cut is
  * left to results. REDUCED_NOTE comes on an answer with an item marked reduced: it says that neither another read nor
@@ -598,7 +600,7 @@ const READ_CUT_NOTE = "The byte budget cut this answer: pass next as from to rea
 const WHOLE_CUT_NOTE =
   "The whole session did not fit in max_bytes: pass next as from to read on, or leave out max_bytes to get all of it in one answer.";
 const ITEM_CUT_NOTE =
-  "Items with cut: true are shortened: at with max_bytes of at least an item's bytes shows it whole (a tool output: at its call, with results).";
+  "Items with cut: true are shortened: at with max_bytes above an item's bytes (with room for the JSON envelope, or whole: true) shows it whole (a tool output: at its call, with results).";
 /** OUTLINE_CUT_NOTE takes ITEM_CUT_NOTE's place in an outline, whose every item has bytes, its entry's whole size. */
 const OUTLINE_CUT_NOTE = "Previews with cut: true are shortened: read at without outline to show an entry whole.";
 const RETAINED_CUT_NOTE =
@@ -665,11 +667,10 @@ function endNote(role: RoleName, first: number, entries: number): string | null 
  * read.documents), whose sentence comes in note after those. Once only the centre's unit is left and the answer is
  * still larger, the line's documents go from its end. Around an explicit at, core clips that entry, and each tool
  * output under it, at maxBytes each rather than to a share (clipSourced), so they and the JSON escapes of their text
- * can take an answer to twice maxBytes or more. Beside an explicit max_bytes that unit is not cut further, since
- * ITEM_CUT_NOTE promises that at with max_bytes of at least an item's bytes shows it whole; at the default budget
- * (read.inline), meant for an answer a client shows inline, the unit's texts are cut (fitUnit), so the answer never
- * exceeds maxBytes unless its envelope alone does. The loops are bounded by the unit count, NAMED_DOCUMENTS and
- * fitUnit's halvings.
+ * can take an answer to twice maxBytes or more; for every finite maxBytes, the default and an explicit max_bytes alike,
+ * that unit's texts are then cut (fitUnit), so the answer never exceeds maxBytes unless its envelope alone does. An
+ * item is so shown whole only when maxBytes leaves room for the answer's other fields beside its escaped text, as
+ * ITEM_CUT_NOTE says. The loops are bounded by the unit count, NAMED_DOCUMENTS and fitUnit's halvings.
  */
 function shapeRead(
   result: SessionReadResult,
@@ -680,7 +681,6 @@ function shapeRead(
     role: RoleName | null;
     outline: boolean;
     paged: boolean;
-    inline: boolean;
     adjusted: string | undefined;
     paths: readonly (readonly string[])[];
     documents: LibraryDocuments;
@@ -777,12 +777,13 @@ function shapeRead(
     shaped = build();
   }
   // Only the centre's unit is left: its documents go from the line's end, metadata that never takes an answer past
-  // max_bytes, at most NAMED_DOCUMENTS rounds. The unit itself is never cut further, which is what bounds an answer.
+  // max_bytes, at most NAMED_DOCUMENTS rounds.
   while (listed > 0 && Buffer.byteLength(JSON.stringify(shaped)) > maxBytes) {
     listed = Math.max(0, Math.min(listed, shaped.library_read?.length ?? 0) - 1);
     shaped = build();
   }
-  if (read.inline && Number.isFinite(maxBytes)) shaped = fitUnit(units[first] ?? [], maxBytes, build, shaped);
+  // Then the unit's own texts, under every finite budget: max_bytes bounds the whole serialized answer.
+  if (Number.isFinite(maxBytes)) shaped = fitUnit(units[first] ?? [], maxBytes, build, shaped);
   return shaped;
 }
 

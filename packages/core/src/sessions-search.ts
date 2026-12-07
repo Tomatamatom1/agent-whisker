@@ -205,7 +205,14 @@ export function storeSearchSessions(ctx: CallContext, query: SessionSearchQuery)
   return { ...found, ...adjusted };
 }
 
-const COUNT_FIELDS: ReadonlySet<string> = new Set(["queries", "projectCwd", "exceptSession", "subagents", "each"]);
+const COUNT_FIELDS: ReadonlySet<string> = new Set([
+  "queries",
+  "files",
+  "projectCwd",
+  "exceptSession",
+  "subagents",
+  "each",
+]);
 
 /**
  * Count the sessions, main and subagent (main only with subagents false), with a shown entry of any role that holds
@@ -217,14 +224,18 @@ const COUNT_FIELDS: ReadonlySet<string> = new Set(["queries", "projectCwd", "exc
  * session is (findShown); one that names no single shown session leaves nothing out. With each true, the answer also
  * gives each query's own count and latest time, in the queries' order, from the same read: what one call per query
  * would give, for the price of one opening of the databases. One aggregate read per query in one read transaction;
- * read-only like storeSearchSessions. Throws InvalidArgument for a malformed query, StoreTooNew
- * for a newer session index, Busy or Corrupt for database errors.
+ * read-only like storeSearchSessions. With files in place of queries, each counts the sessions with a shown entry of
+ * any role whose text names that file at a path boundary, as searchSessions' file keeps them: checkFile reads the
+ * path, the entries holding its words' FTS5 phrase are read (every shown entry when it has none), and mentionsFile
+ * decides, so src/a.ts.bak and my-a.ts do not count for src/a.ts. Throws InvalidArgument for a malformed query or
+ * file, or files beside queries, StoreTooNew for a newer session index, Busy or Corrupt for database errors.
  */
 export function storeCountSessions(ctx: CallContext, query: SessionCountQuery): SessionCount {
-  const { exceptSession, each, ...rest } = asArgumentCheck(() =>
+  const { exceptSession, each, files, ...rest } = asArgumentCheck(() =>
     checkQueryObject(query, COUNT_FIELDS, "countSessions"),
   );
   if (each !== undefined && typeof each !== "boolean") throw invalidArgument("each must be a boolean");
+  const targets = files === undefined ? null : checkFiles(files, rest.queries);
   const q = {
     ...asArgumentCheck(() => checkSearch({ ...rest, subagents: rest.subagents ?? true })),
     off: offSources(ctx),
@@ -239,23 +250,15 @@ export function storeCountSessions(ctx: CallContext, query: SessionCountQuery): 
         syncedMs: null,
         sessions: 0,
         lastMs: null,
-        ...alone(q.matches.map(() => ({ sessions: 0, lastMs: null }))),
+        ...alone((targets ?? q.matches).map(() => ({ sessions: 0, lastMs: null }))),
       };
     const filter = scopeFilter(db, q, { since: "e.ts_ms", until: "e.ts_ms" });
     const left = exceptSession === undefined ? null : namedSession(db, exceptSession, q.off);
-    const statement = db.prepare(
-      `SELECT s.id, max(e.ts_ms) AS last FROM entry_fts
-         JOIN kept.entries e ON e.entry_id = entry_fts.rowid
-         JOIN kept.sessions s ON s.session_key = e.session_key
-        WHERE entry_fts MATCH ?${filter.sql}${left === null ? "" : " AND s.id <> ?"} AND ${SHOWN_ENTRY}
-        GROUP BY s.id`,
-    );
+    const except = left === null ? "" : " AND s.id <> ?";
     const params = left === null ? filter.params : [...filter.params, left];
     const latest = new Map<string, number>();
-    const counts = q.matches.map((match, index): SessionCountEach => {
-      const complete = q.allMatches[index] ?? match;
-      if (complete === null) return { sessions: 0, lastMs: null };
-      const rows = statement.all(complete, ...params);
+    /** One query's or file's count from its rows (a session and its latest entry each), added to latest. */
+    const tally = (rows: readonly Record<string, unknown>[]): SessionCountEach => {
       let last: number | null = null;
       for (const row of rows) {
         const session = String(row.id);
@@ -263,7 +266,43 @@ export function storeCountSessions(ctx: CallContext, query: SessionCountQuery): 
         last = Math.max(last ?? Number(row.last), Number(row.last));
       }
       return { sessions: rows.length, lastMs: last };
-    });
+    };
+    let counts: SessionCountEach[];
+    if (targets === null) {
+      const statement = db.prepare(
+        `SELECT s.id, max(e.ts_ms) AS last FROM entry_fts
+           JOIN kept.entries e ON e.entry_id = entry_fts.rowid
+           JOIN kept.sessions s ON s.session_key = e.session_key
+          WHERE entry_fts MATCH ?${filter.sql}${except} AND ${SHOWN_ENTRY}
+          GROUP BY s.id`,
+      );
+      counts = q.matches.map((match, index): SessionCountEach => {
+        const complete = q.allMatches[index] ?? match;
+        return complete === null ? { sessions: 0, lastMs: null } : tally(statement.all(complete, ...params));
+      });
+    } else {
+      defineMentionsFile(db);
+      const named = `${SHOWN_ENTRY} AND ${MENTIONS_FILE_FUNCTION}(e.text, ?)`;
+      // The entries holding the file's phrase, as fileFilter reads the session index; every shown one without it.
+      const phrased = db.prepare(
+        `SELECT s.id, max(e.ts_ms) AS last FROM entry_fts
+           JOIN kept.entries e ON e.entry_id = entry_fts.rowid
+           JOIN kept.sessions s ON s.session_key = e.session_key
+          WHERE entry_fts MATCH ?${filter.sql}${except} AND ${named}
+          GROUP BY s.id`,
+      );
+      let unphrased: ReturnType<DatabaseSync["prepare"]> | undefined;
+      counts = targets.map((file): SessionCountEach => {
+        if (file.match !== null) return tally(phrased.all(file.match, ...params, file.target));
+        unphrased ??= db.prepare(
+          `SELECT s.id, max(e.ts_ms) AS last FROM kept.entries e
+             JOIN kept.sessions s ON s.session_key = e.session_key
+            WHERE 1${filter.sql}${except} AND ${named}
+            GROUP BY s.id`,
+        );
+        return tally(unphrased.all(...params, file.target));
+      });
+    }
     let lastMs: number | null = null;
     for (const ms of latest.values()) lastMs = Math.max(lastMs ?? ms, ms);
     return { syncedMs, sessions: latest.size, lastMs, ...alone(counts) };
@@ -412,11 +451,11 @@ function checkSearch(query: unknown): CheckedSearch {
  * The file a search keeps to, as mentionsFile looks for it: trimmed, a backslash read as `/`, runs of `/` as one,
  * without a leading `./` or a trailing `/` (a root stays `/`); and the FTS5 phrase of its words as the session index
  * tokenizes an entry, which every entry naming it holds (null when it has no word, and every entry is read). Throws
- * InvalidArgument for anything but a well-formed string without U+0000 that leaves a path of 1 to 1024 UTF-8 bytes.
- * Pure.
+ * InvalidArgument, naming the argument as name, for anything but a well-formed string without U+0000 that leaves a path
+ * of 1 to 1024 UTF-8 bytes. Pure.
  */
-function checkFile(value: unknown): { target: string; match: string | null } {
-  const refused = () => invalidArgument(`file must be a non-empty path of at most ${MAX_QUERY_BYTES} UTF-8 bytes`);
+function checkFile(value: unknown, name = "file"): { target: string; match: string | null } {
+  const refused = () => invalidArgument(`${name} must be a non-empty path of at most ${MAX_QUERY_BYTES} UTF-8 bytes`);
   if (typeof value !== "string" || value.includes("\0") || !value.isWellFormed()) throw refused();
   let target = value
     .trim()
@@ -428,6 +467,18 @@ function checkFile(value: unknown): { target: string; match: string | null } {
   const { terms } = tokenizeForIndex(target);
   const match = /[\p{L}\p{N}]/u.test(terms) ? `{terms h_terms} : "${terms.replaceAll('"', '""')}"` : null;
   return { target, match };
+}
+
+/**
+ * The files countSessions counts in place of queries, each read as checkFile reads a search's file (files[i] in a
+ * refusal). Throws InvalidArgument beside queries, or for anything but an array of 1 to SESSION_MAX_QUERIES such
+ * paths. Pure.
+ */
+function checkFiles(value: unknown, queries: unknown): { target: string; match: string | null }[] {
+  if (queries !== undefined) throw invalidArgument("use either queries or files");
+  if (!Array.isArray(value) || value.length === 0 || value.length > SESSION_MAX_QUERIES)
+    throw invalidArgument(`files must be an array of 1 to ${SESSION_MAX_QUERIES} paths`);
+  return Array.from(value, (file: unknown, index) => checkFile(file, `files[${index}]`));
 }
 
 /** What may come right before a file a text names: its start, a space, a quote or backtick, ( [ < = { , : or @. */
@@ -465,9 +516,18 @@ const MENTIONS_FILE_FUNCTION = "agent_whisker_mentions_file";
 /** The connections MENTIONS_FILE_FUNCTION is defined on. */
 const withFileFunction = new WeakSet<DatabaseSync>();
 
+/** Define MENTIONS_FILE_FUNCTION on db, a deterministic SQL function, the first time a connection needs it. */
+function defineMentionsFile(db: DatabaseSync): void {
+  if (withFileFunction.has(db)) return;
+  db.function(MENTIONS_FILE_FUNCTION, { deterministic: true }, (text, target) =>
+    typeof text === "string" && typeof target === "string" && mentionsFile(text, target) ? 1 : 0,
+  );
+  withFileFunction.add(db);
+}
+
 /**
  * The predicate on sessions s, and its bound parameters, that keeps those with a shown entry of any role whose text
- * names file (mentionsFile, defined on db as a deterministic SQL function the first time). On the session index (kept)
+ * names file (mentionsFile, defined on db by defineMentionsFile). On the session index (kept)
  * the entries come from entry_fts holding the file's phrase, so only they are read; without a phrase, or on
  * truth/sessions.db alone (main), every shown entry of schema's. One subquery, evaluated once per statement.
  */
@@ -476,12 +536,7 @@ function fileFilter(
   file: { target: string; match: string | null },
   schema: "main" | "kept",
 ): { sql: string; params: string[] } {
-  if (!withFileFunction.has(db)) {
-    db.function(MENTIONS_FILE_FUNCTION, { deterministic: true }, (text, target) =>
-      typeof text === "string" && typeof target === "string" && mentionsFile(text, target) ? 1 : 0,
-    );
-    withFileFunction.add(db);
-  }
+  defineMentionsFile(db);
   const named = `${SHOWN_ENTRY_2} AND ${MENTIONS_FILE_FUNCTION}(e2.text, ?)`;
   const join = `JOIN ${schema}.sessions s2 ON s2.session_key = e2.session_key`;
   if (schema === "kept" && file.match !== null)

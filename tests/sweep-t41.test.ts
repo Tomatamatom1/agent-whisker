@@ -5,17 +5,23 @@
 //    stage or with the endpoint down), drops and remakes a damaged one, and index repair --vectors starts from nothing.
 // 3. sessions search --file <path> keeps the sessions with a shown entry of any role naming that file at a path
 //    boundary, in a listing and in a search; the prompt pointer reads an absolute path as a path and not as a slash
-//    command, keeps a type's generic arguments as words, and points to an earlier session that touched a named file.
+//    command, keeps a type's generic arguments as words, and points to an earlier session that touched a named file,
+//    counting only the sessions that name it at a path boundary (vectors.ts.bak and my-vectors.ts do not name vectors.ts).
 // 4. A dialogue search ranks a person's and the assistant's own turns ahead of a machine-delivered echo of the same
 //    words, which a search still finds.
 // 5. On an interactive terminal, search, sessions search and sessions read print terminal escapes, OSC 52, CSI and BiDi
-//    overrides as `?`, keeping newlines and tabs; piped output and --json stay raw.
-// 6. MCP session_read around at keeps the whole serialized answer within its 8,192-byte default budget, an entry and its
-//    tool output full of JSON escapes included, marking what it cut; whole: true without max_bytes cuts nothing.
+//    overrides as `?`, keeping newlines and tabs, whenever stdout is the terminal, stdin redirected included (off
+//    Windows also through a real pseudo-terminal, with stdin from /dev/null); piped output and --json stay raw.
+// 6. MCP session_read around at keeps the whole serialized answer within its budget, the 8,192-byte default or an
+//    explicit max_bytes, an entry and its tool output full of JSON escapes included, marking what it cut; whole: true
+//    without max_bytes cuts nothing.
 // 7. An Antigravity user step without field 19, or an assistant step without field 20, is counted as unknown, while an
 //    assistant step holding only reasoning in field 20 is not.
 // Every store, session file and Antigravity database lives in a temporary directory; the embedding endpoint is a fake.
+// The pseudo-terminal runs start node packages/cli/src/main.ts under python3 (standard library pty) with HOME and
+// AGENT_WHISKER_HOME in that directory.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -34,6 +40,7 @@ import {
 } from "../packages/core/src/index.ts";
 import { EMBED_REV, vectorFit } from "../packages/core/src/vectors.ts";
 import { SESSION_READ_TOOL_BYTES } from "../packages/mcp/src/tools/definitions.ts";
+import { textResult } from "../packages/mcp/src/tools/results.ts";
 import { runSessionTool } from "../packages/mcp/src/tools/sessions.ts";
 import {
   assertExit,
@@ -101,7 +108,7 @@ function titlesOf(result: SessionSearchResult): string[] {
   return [...new Set(titles)].sort();
 }
 
-/** A fake interactive terminal (isTTY true) or a pipe (false); only isTTY is read by the commands tested here. */
+/** A fake interactive terminal (isTTY true) or a pipe (false); without isOutTTY, isTTY says what stdout is. */
 function terminal(isTTY: boolean): HostTty {
   return {
     isTTY: () => isTTY,
@@ -556,7 +563,42 @@ test("T41 item 3: a type's generic arguments in a prompt stay words of it", (t) 
 
 test("T41 item 3: a prompt naming a file an earlier main session touched points to it when no word pair does", (t) => {
   const w = commonTree(t, 30);
-  writeClaude(sessionRoots({}, w.homeDir), {
+  const roots = sessionRoots({}, w.homeDir);
+  // Near misses: each holds every word of packages/core/src/vectors.ts, but names another file.
+  writeClaude(roots, {
+    id: "near-bak",
+    cwd: w.work,
+    steps: [
+      { time: time(40), say: "user", text: "Keep a backup." },
+      {
+        time: time(41),
+        tool: "Edit",
+        input: { file_path: "/Users/me/repo/packages/core/src/vectors.ts.bak", old_string: "a", new_string: "b" },
+      },
+      { time: time(42), say: "assistant", text: "Kept." },
+    ],
+  });
+  writeClaude(roots, {
+    id: "near-prefix",
+    cwd: w.work,
+    steps: [
+      { time: time(43), say: "user", text: "Tidy packages/core/src/my-vectors.ts first." },
+      { time: time(44), say: "assistant", text: "Tidied." },
+    ],
+  });
+  sync(w);
+  const path = "packages/core/src/vectors.ts";
+  const early = openStore({ home: w.store, check: false, yieldCheck: false });
+  try {
+    assert.equal(
+      askPointer(early, w.work, `fix ${path}`),
+      null,
+      "a session naming only vectors.ts.bak or my-vectors.ts is no precedent for vectors.ts",
+    );
+  } finally {
+    early.close();
+  }
+  writeClaude(roots, {
     id: "precedent",
     cwd: w.work,
     steps: [
@@ -572,7 +614,6 @@ test("T41 item 3: a prompt naming a file an earlier main session touched points 
   sync(w);
   const store = openStore({ home: w.store, check: false, yieldCheck: false });
   t.after(() => store.close());
-  const path = "packages/core/src/vectors.ts";
   const answer = askPointer(store, w.work, `fix ${path}`);
   assert.ok(answer !== null, "the file's earlier session is pointed to");
   assert.deepEqual(answer.pair, [path, path]);
@@ -701,8 +742,152 @@ test("T41 item 5: search and sessions search and read show escapes as ? on a ter
   assert.ok((await w.run(["search", "kumquat", "--no-rerank", "--no-semantic"])).stdout.includes(CSI), "piped search");
   assert.ok((await w.run(["sessions", "search", "kumquat"])).stdout.includes(OSC52), "piped sessions search");
   assert.ok((await w.run(["sessions", "read", id])).stdout.includes(`then ${CSI} and ${BIDI}`), "piped sessions read");
+
+  await t.test(
+    "through a real pseudo-terminal with stdin from /dev/null, and raw through a pipe",
+    { skip: process.platform === "win32" ? "Python's pty module needs a POSIX system" : false },
+    () => {
+      const runs = ptyRuns(w.homeDir, w.work, [
+        ["search", "kumquat", "--no-rerank", "--no-semantic"],
+        ["sessions", "search", "kumquat"],
+        ["sessions", "read", id],
+      ]);
+      const shown = (argv: string, tty: boolean) => {
+        const run = runs.find((r) => r.argv === argv && r.tty === tty);
+        assert.ok(run !== undefined, `${argv} ${tty ? "on the pseudo-terminal" : "piped"} ran`);
+        assert.equal(run.code, 0, `${argv} ${tty ? "on the pseudo-terminal" : "piped"}: ${run.err}`);
+        return run.out;
+      };
+      for (const argv of [
+        "search kumquat --no-rerank --no-semantic",
+        "sessions search kumquat",
+        `sessions read ${id}`,
+      ]) {
+        const out = shown(argv, true);
+        assert.match(out, /kumquat/iu, `${argv}: the pseudo-terminal shows the answer`);
+        for (const control of CONTROLS)
+          assert.equal(
+            out.includes(control),
+            false,
+            `${argv} on a pseudo-terminal: U+${control.codePointAt(0)?.toString(16)}`,
+          );
+        assert.ok(out.includes("?]52;c;SGVsbG8=?"), `${argv}: OSC 52 shows as ?`);
+      }
+      assert.ok(
+        shown("search kumquat --no-rerank --no-semantic", true).includes(
+          "line ?[2J clears, ?]52;c;SGVsbG8=? copies, ?esrever? turns and\ttabs.\n",
+        ),
+      );
+      assert.ok(
+        shown(`sessions read ${id}`, true).includes("Kumquat check ?]52;c;SGVsbG8=? then ?[2J and ?esrever? now\n"),
+      );
+      assert.ok(shown("search kumquat --no-rerank --no-semantic", false).includes(CSI), "piped search stays raw");
+      assert.ok(shown("sessions search kumquat", false).includes(OSC52), "piped sessions search stays raw");
+      assert.ok(
+        shown(`sessions read ${id}`, false).includes(`then ${CSI} and ${BIDI}`),
+        "piped sessions read stays raw",
+      );
+    },
+  );
+
+  // stdin redirected (a heredoc, < /dev/null) while stdout is still the terminal: what the terminal shows is filtered.
+  w.host.tty = { ...terminal(false), isOutTTY: () => true };
+  const redirected = await w.run(["search", "kumquat", "--no-rerank", "--no-semantic"]);
+  assertExit(redirected, 0, "search with stdin redirected");
+  clean(redirected, "search with stdin redirected");
+  assert.ok(redirected.stdout.includes("line ?[2J clears, ?]52;c;SGVsbG8=? copies, ?esrever? turns and\ttabs.\n"));
+  const redirectedHits = await w.run(["sessions", "search", "kumquat"]);
+  assertExit(redirectedHits, 0, "sessions search with stdin redirected");
+  clean(redirectedHits, "sessions search with stdin redirected");
+  assert.ok(redirectedHits.stdout.includes("?]52;c;SGVsbG8=?"));
+  const redirectedRead = await w.run(["sessions", "read", id]);
+  assertExit(redirectedRead, 0, "sessions read with stdin redirected");
+  clean(redirectedRead, "sessions read with stdin redirected");
+  assert.ok(redirectedRead.stdout.includes(`Kumquat check ?]52;c;SGVsbG8=? then ?[2J and ?esrever? now\n`));
+  // stdin a terminal while stdout is piped: the bytes go on raw.
+  w.host.tty = { ...terminal(true), isOutTTY: () => false };
+  assert.ok(
+    (await w.run(["search", "kumquat", "--no-rerank", "--no-semantic"])).stdout.includes(CSI),
+    "search piped from a terminal",
+  );
+  assert.ok((await w.run(["sessions", "read", id])).stdout.includes(OSC52), "sessions read piped from a terminal");
   w.hosts.assertAll();
 });
+
+/** packages/cli/src/main.ts, which the pseudo-terminal runs start. */
+const MAIN = join(import.meta.dirname, "..", "packages", "cli", "src", "main.ts");
+
+/**
+ * The CLI runs a python3 standard-library script makes, each argv twice, stdin from /dev/null both times: once with
+ * stdout on a pseudo-terminal's slave side (pty.openpty, raw, so the bytes arrive as written) and once with stdout a
+ * pipe. HOME and AGENT_WHISKER_HOME are in the temporary homeDir, so nothing outside it is read or written. Each run
+ * gives its argv joined by spaces, whether stdout was the pseudo-terminal, its exit code, its stdout as UTF-8 and its
+ * stderr.
+ */
+function ptyRuns(
+  homeDir: string,
+  cwd: string,
+  argvs: readonly (readonly string[])[],
+): { argv: string; tty: boolean; code: number | null; out: string; err: string }[] {
+  const script = `
+import base64, fcntl, json, os, pty, select, struct, subprocess, sys, tempfile, termios, time, tty
+spec = json.load(sys.stdin)
+answers = []
+for argv in spec["argvs"]:
+    for on_tty in (True, False):
+        command = [spec["node"], spec["main"], *argv]
+        with tempfile.TemporaryFile() as err:
+            if on_tty:
+                master, slave = pty.openpty()
+                tty.setraw(slave)
+                fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+                child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=slave, stderr=err, env=spec["env"], cwd=spec["cwd"])
+                os.close(slave)
+                out = bytearray()
+                deadline = time.monotonic() + 90
+                while True:
+                    ready, _, _ = select.select([master], [], [], 0.1)
+                    if ready:
+                        try:
+                            data = os.read(master, 65536)
+                        except OSError:
+                            break
+                        if not data:
+                            break
+                        out += data
+                    elif child.poll() is not None:
+                        break
+                    elif time.monotonic() > deadline:
+                        child.kill()
+                        break
+                os.close(master)
+                code = child.wait(timeout=30)
+            else:
+                done = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err, env=spec["env"], cwd=spec["cwd"], timeout=90)
+                out, code = done.stdout, done.returncode
+            err.seek(0)
+            answers.append({"argv": " ".join(argv), "tty": on_tty, "code": code, "out": base64.b64encode(bytes(out)).decode("ascii"), "err": err.read().decode("utf-8", "replace")})
+json.dump(answers, sys.stdout)
+`;
+  const env = {
+    HOME: homeDir,
+    USERPROFILE: homeDir,
+    AGENT_WHISKER_HOME: join(homeDir, ".agent-whisker"),
+    AGENT_WHISKER_RERANK: "off",
+    TZ: "UTC",
+    PATH: "/usr/bin:/bin",
+  };
+  const ran = spawnSync("python3", ["-I", "-B", "-c", script], {
+    input: JSON.stringify({ node: process.execPath, main: MAIN, argvs, env, cwd }),
+    encoding: "utf8",
+    timeout: 600_000,
+    killSignal: "SIGKILL",
+  });
+  assert.equal(ran.status, 0, `python3 ran the pseudo-terminal script: ${ran.error ?? ""} ${ran.stderr}`);
+  return (
+    JSON.parse(ran.stdout) as { argv: string; tty: boolean; code: number | null; out: string; err: string }[]
+  ).map((run) => ({ ...run, out: Buffer.from(run.out, "base64").toString("utf8") }));
+}
 
 // ---------------------------------------------------------------------------
 // Item 6: session_read stays within its budget
@@ -786,6 +971,34 @@ test("T41 item 6: session_read around an entry and its output full of JSON escap
   );
   const wholeCall = whole.items.find((item) => item.at === 1);
   assert.ok((wholeCall?.text.length ?? 0) > heavy.length, "the whole call is there");
+
+  // An explicit max_bytes bounds the whole serialized answer as the default does, the entry at and its output included.
+  for (const maxBytes of [12_000, Buffer.byteLength(output)]) {
+    const capped = read({ at: 1, results: true, max_bytes: maxBytes });
+    const outcome = textResult(capped).content[0];
+    const bytes = Buffer.byteLength(outcome.text, "utf8");
+    assert.ok(bytes <= maxBytes, `max_bytes ${maxBytes}: the answer is ${bytes} bytes`);
+    assert.ok(
+      capped.items.some((item) => item.at === 1),
+      `max_bytes ${maxBytes}: the entry at stays`,
+    );
+    assert.ok(
+      capped.items.every((item) => item.text.isWellFormed()),
+      `max_bytes ${maxBytes}: every text is whole characters`,
+    );
+    const shortened = capped.items.filter((item) => item.cut === true);
+    assert.ok(shortened.length > 0, `max_bytes ${maxBytes}: what was shortened is marked`);
+    for (const item of shortened) {
+      assert.ok(
+        typeof item.bytes === "number" && item.bytes > Buffer.byteLength(item.text, "utf8"),
+        `max_bytes ${maxBytes}, ${item.who}: bytes gives the whole size`,
+      );
+    }
+    assert.ok(
+      capped.items.some((item) => item.who === "result"),
+      `max_bytes ${maxBytes}: the output is still there, cut or not`,
+    );
+  }
 });
 
 // ---------------------------------------------------------------------------

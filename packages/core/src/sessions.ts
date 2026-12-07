@@ -216,10 +216,17 @@ export type SessionSearchQuery = {
   file?: string;
 };
 
-/** Arguments of store.countSessions. Only these five fields are allowed. */
+/** Arguments of store.countSessions. Only these six fields are allowed; queries and files do not go together. */
 export type SessionCountQuery = {
-  /** 0 to 8 queries, each read as searchSessions reads one (at most 1024 UTF-8 bytes). */
-  queries: readonly string[];
+  /** 0 to 8 queries, each read as searchSessions reads one (at most 1024 UTF-8 bytes). Left out: none, or files. */
+  queries?: readonly string[];
+  /**
+   * 1 to 8 file paths counted in place of queries, each read as searchSessions reads its file (trimmed, `\` as `/`,
+   * without a leading `./`; a non-empty path of at most 1024 UTF-8 bytes): a session counts for a path when a shown
+   * entry of any role names that file at a path boundary (mentionsFile), so neither src/a.ts.bak nor my-a.ts counts
+   * for src/a.ts. Not with queries.
+   */
+  files?: readonly string[];
   /** The working directory whose sessions are kept, as searchSessions' projectCwd keeps them. */
   projectCwd?: string;
   /**
@@ -230,11 +237,11 @@ export type SessionCountQuery = {
   exceptSession?: string | undefined;
   /** false: main sessions only, as searchSessions with subagents false finds them. Left out or undefined: both kinds. */
   subagents?: boolean | undefined;
-  /** true: the answer also gives each query's own count (SessionCount.each). */
+  /** true: the answer also gives each query's, or each file's, own count (SessionCount.each). */
   each?: boolean | undefined;
 };
 
-/** One query's own count in SessionCount.each: the sessions that hold it and the latest such entry's time. */
+/** One query's or file's own count in SessionCount.each: the sessions that hold it and the latest such entry's time. */
 export type SessionCountEach = { sessions: number; lastMs: number | null };
 
 export type MainSessionScope = {
@@ -323,16 +330,17 @@ export function storeMainSessionSummary(ctx: CallContext, scope: MainSessionScop
 }
 
 /**
- * What store.countSessions found: how many sessions hold a complete hit for one of the queries, and the time of the
- * latest such entry (null when none does). syncedMs is the last completed index catch-up, null without a usable index
- * (then nothing is counted). noProject, as on a search: no registered project matches projectCwd.
+ * What store.countSessions found: how many sessions hold a complete hit for one of the queries, or name one of the
+ * files, and the time of the latest such entry (null when none does). syncedMs is the last completed index catch-up,
+ * null without a usable index (then nothing is counted). noProject, as on a search: no registered project matches
+ * projectCwd.
  */
 export type SessionCount = {
   syncedMs: number | null;
   sessions: number;
   lastMs: number | null;
   noProject?: true;
-  /** Asked with each: every query's own count, in the queries' order. */
+  /** Asked with each: every query's own count, in the queries' order (with files, every file's, in theirs). */
   each?: SessionCountEach[];
 };
 

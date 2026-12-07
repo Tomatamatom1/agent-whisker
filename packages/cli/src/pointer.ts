@@ -239,10 +239,11 @@ function filePaths(visible: string): string[] {
 
 /**
  * The file line of promptPointer, when no pair gave one: of the file paths the prompt's visible prefix names
- * (filePaths) and the session has not been told of, the first SESSION_MAX_QUERIES, counted as one search each in every
- * role of the other main sessions (a tool call that edited the file counts), the one held by the fewest of them, from
- * one to as many as a specific word may be in, with the call that searches it in every role. Null without a path, a
- * main session or a session index, or once the budget has passed.
+ * (filePaths) and the session has not been told of, the first SESSION_MAX_QUERIES, each counted by the other main
+ * sessions with an entry of any role naming that file at a path boundary (countSessions' files, as session search's
+ * file filter matches it: a tool call that edited the file counts; a.ts.bak or my-a.ts does not name a.ts), the one
+ * named by the fewest of them, from one to as many as a specific word may be in, with the call that searches it in
+ * every role. Null without a path, a main session or a session index, or once the budget has passed.
  */
 function filePointer(
   store: Store,
@@ -259,7 +260,7 @@ function filePointer(
   const main = mainSessions();
   if (!main || memory.overdue()) return null;
   const specificMax = Math.max(2, Math.floor(main * 0.2));
-  const held = store.countSessions({ queries: paths, exceptSession: ask.nativeId, subagents: false, each: true });
+  const held = store.countSessions({ files: paths, exceptSession: ask.nativeId, subagents: false, each: true });
   if (held.syncedMs === null || held.each === undefined) return null;
   let best: { path: string; sessions: number; lastMs: number } | null = null;
   for (const [i, path] of paths.entries()) {

@@ -28,7 +28,8 @@ import type { BlobObserver, SessionObserver, StateOpenObserver } from "./observe
  *   AGENT_WHISKER_EXTRACT_URL endpoint, and doctor's extract check) and embedding (the semantic stage of library
  *   search and `agent-whisker index embed`, to the AGENT_WHISKER_EMBED_URL endpoint) use it.
  * - out(text), err(text): write to stdout and stderr verbatim, with no added newline.
- * - tty: the interactive terminal, optional and lazy (HostTty). Only `agent-whisker tui` uses it.
+ * - tty: the interactive terminal, optional and lazy (HostTty). `agent-whisker tui` drives it; other commands only ask
+ *   whether stdin and stdout are terminals (isTTY) or stdout is one (isOutTTY).
  */
 export type Host = {
   /** Per-stage observers for storage I/O; when omitted nothing is observed and errors propagate along the original call path. */
@@ -91,7 +92,8 @@ export type Host = {
 };
 
 /**
- * Host.tty: the interactive terminal on the process's stdin and stdout, for `agent-whisker tui` alone.
+ * Host.tty: the interactive terminal on the process's stdin and stdout, which `agent-whisker tui` drives; other commands
+ * only call isTTY or isOutTTY (whether what they print reaches a terminal).
  *
  * Lazy by contract: creating it touches nothing, and only calling one of its methods reaches process.stdin,
  * process.stdout or process.on. `agent-whisker mcp` speaks JSON-RPC over the same stdin and stdout and never calls
@@ -99,6 +101,8 @@ export type Host = {
  * function (no getter), so copying a Host with `{ ...host }` (runCli does) calls none of them.
  *
  * - isTTY(): whether both stdin and stdout are terminals.
+ * - isOutTTY(): whether stdout is a terminal, whatever stdin is (redirected from a file, a heredoc or /dev/null).
+ *   Optional, so a HostTty made before it (a test's fake) still fits; a caller without it falls back on isTTY().
  * - size(): the terminal's columns and rows (80×24 when the terminal does not say).
  * - write(bytes): writes to stdout as is; a write the terminal refuses (EIO, EPIPE after a hang-up) is dropped.
  * - setRaw(on): raw mode on stdin (no echo, no line editing, Ctrl+C arrives as byte 3).
@@ -115,6 +119,7 @@ export type Host = {
  */
 export type HostTty = {
   isTTY(): boolean;
+  isOutTTY?(): boolean;
   size(): { cols: number; rows: number };
   write(bytes: string): void;
   setRaw(on: boolean): void;
@@ -294,6 +299,7 @@ export function systemHost(): Host {
 function systemTty(): HostTty {
   const tty: HostTty = {
     isTTY: () => process.stdin.isTTY === true && process.stdout.isTTY === true,
+    isOutTTY: () => process.stdout.isTTY === true,
     size: () => ({ cols: process.stdout.columns || 80, rows: process.stdout.rows || 24 }),
     write(bytes) {
       try {
