@@ -10,8 +10,9 @@
  * Bump it whenever an operator, a guard, a threshold or the driver changes.
  * - v1: the operators tex-ligatures and invisible-breaks.
  * - v2: adds the operator small-caps.
+ * - v3: appends small-caps words at the chunk end and tightens compound and Roman-numeral guards.
  */
-export const INDEX_VIEW_REV = "v2";
+export const INDEX_VIEW_REV = "v3";
 
 /** The repair operators, in the order their insertions are collected. */
 type ViewOperator = "tex-ligatures" | "invisible-breaks" | "small-caps";

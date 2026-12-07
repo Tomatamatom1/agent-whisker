@@ -24,6 +24,7 @@ import {
   prepareSemantic,
   type QuerySemantic,
   type ResolvedProject,
+  SEARCH_MAX_QUERIES,
   type SourceMark,
   type Store,
   StoreError,
@@ -668,28 +669,55 @@ function queriesOf(args: Record<string, unknown>): string[] {
   return (args.queries as string[] | undefined) ?? [standInQuery(args.question as string)];
 }
 
+/** UTF-8 bytes of a library_search question, as core's checkQuestion allows it (QUESTION_MAX_BYTES in core's rerank.ts). */
+const QUESTION_MAX_BYTES = 4096;
+
+/**
+ * Whether a library_search's question and queries are ones its embedding may be asked for: question absent, or a
+ * well-formed string of at most QUESTION_MAX_BYTES (core's checkQuestion refuses a search with a longer one); queries
+ * absent with a question that has text to stand in, or an array of 1 to SEARCH_MAX_QUERIES well-formed strings, each
+ * with text and at most QUERY_MAX_BYTES. Pure.
+ */
+function embeddable(args: Record<string, unknown>): boolean {
+  const { question, queries } = args;
+  if (
+    question !== undefined &&
+    (typeof question !== "string" || !question.isWellFormed() || Buffer.byteLength(question) > QUESTION_MAX_BYTES)
+  )
+    return false;
+  if (queries === undefined) return typeof question === "string" && question.trim() !== "";
+  return (
+    Array.isArray(queries) &&
+    queries.length > 0 &&
+    queries.length <= SEARCH_MAX_QUERIES &&
+    queries.every(
+      (query) =>
+        typeof query === "string" &&
+        query.trim() !== "" &&
+        query.isWellFormed() &&
+        Buffer.byteLength(query) <= QUERY_MAX_BYTES,
+    )
+  );
+}
+
 /**
  * The semantic stage's part of a library_search, to run before the store opens: core's prepareSemantic over the
  * queries the search runs and its question, one request to the embedding endpoint, never rejecting. undefined when the
- * stage is not configured, which leaves the search lexical with no semantic field; otherwise the query vector, or why
- * there is none. Reads nothing of the store.
+ * stage is not configured, which leaves the search lexical with no semantic field, and when the call's question or
+ * queries are not embeddable, so that a search core will refuse, or one without a query with text, sends nothing to the
+ * endpoint; otherwise the query vector, or why there is none. Reads nothing of the store.
  */
 export function prepareLibrarySemantic(
   args: Record<string, unknown>,
   host: ToolContext["host"],
 ): Promise<QuerySemantic | undefined> {
+  if (!embeddable(args)) return Promise.resolve(undefined);
   const queries = queriesOf(args);
-  if (
-    queries.length === 0 ||
-    queries.some((q) => typeof q !== "string" || !q.isWellFormed() || Buffer.byteLength(q) > 1024)
-  ) {
-    return Promise.resolve(undefined);
-  }
+  // A question that stands in is cut to a query's length, and a head of whitespace alone is no query.
+  if (queries.some((query) => query.trim() === "")) return Promise.resolve(undefined);
   return prepareSemantic(host, {
     queries,
-    ...(typeof args.question === "string" && args.question.isWellFormed() && Buffer.byteLength(args.question) <= 8192
-      ? { question: args.question }
-      : {}),
+    ...(typeof args.question === "string" ? { question: args.question } : {}),
   });
 }
 

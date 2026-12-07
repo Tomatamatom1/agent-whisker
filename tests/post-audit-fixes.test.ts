@@ -1,19 +1,35 @@
 // Regression suite for the post-audit fixes across feat/nextgen + Unit E and main:
-// - small-caps index view preserves compound/hyphenated phrases and rejects compound/Roman-numeral false guards
+// - small-caps index view preserves compound/hyphenated phrases (an FTS5 adjacent phrase right after a small-caps run
+//   included), rejects compound/Roman-numeral false guards, and its revision INDEX_VIEW_REV is v3
 // - vector sync isolates single-chunk HTTP 500 poison pills via probe, protects existing vectors when a new model fails,
-//   and rejects shorter vector dimensions instead of zero-padding
+//   rejects shorter vector dimensions instead of zero-padding, and a filtered semantic scan never reads the vectors of
+//   a row outside the search's documents
 // - session_read --results retains tool output across arrived notifications, shownUserText keeps multi-line queued
-//   agent messages without envelopes, and syncSessions skips unchanged rejected .jsonl.zst siblings
-// - MCP hot-reload peer survives U+2028/U+2029 in responses, worker timeout covers multi-batch rerank, invalid queries
-//   are rejected before embedding HTTP calls, and namedPaths runs in linear time on trailing punctuation runs
-// - grep space rewriting avoids nested-quantifier blowup in ( )+ / ( )* / ( |\t)+, remote unsure rerank keeps unscored
-//   personal hits, chat rerank checks none and winner score against threshold, and PDF bookmark matching bounds work
-// - launcherUrlRefusal checks AGENT_WHISKER_EXTRACT_URL, displayField strips BiDi overrides, and taskstate refuses
-//   directory --target arguments.
+//   agent messages without envelopes, syncSessions skips unchanged rejected .jsonl.zst siblings and survives a 0-byte
+//   .jsonl.zst, and an isMeta queued_command attachment is not indexed as a human prompt
+// - MCP hot-reload peer survives U+2028/U+2029 in responses and the server escapes them on the wire, worker timeout
+//   covers multi-batch rerank, queries and questions core refuses never reach the embedding endpoint, and namedPaths
+//   runs in linear time on long punctuation runs
+// - grep space rewriting avoids nested-quantifier blowup in every group a quantifier repeats more than once (( )+,
+//   ( )*, ( |\t)+, ( )+?, ( ){2,}, (( ))+), chat rerank checks none and winner score against threshold, and PDF
+//   bookmark matching bounds work
+// - launcherUrlRefusal checks AGENT_WHISKER_EXTRACT_URL, displayField strips BiDi overrides, taskstate refuses
+//   directory --target arguments, and the TUI runner passes a dash-prefixed search query after --.
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -21,9 +37,13 @@ import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { zstdCompressSync } from "node:zlib";
 import { displayField } from "../packages/cli/src/command.ts";
+import { runCli } from "../packages/cli/src/index.ts";
 import { LAUNCHER_URLS, launcherUrlRefusal } from "../packages/cli/src/install/wrapper.ts";
-import { agentsSetting, EXTRACT_ENV } from "../packages/core/src/index.ts";
-import { indexView, profileText } from "../packages/core/src/index-view.ts";
+import { hostRunner } from "../packages/cli/src/tui/data/call.ts";
+import { prepareSemantic } from "../packages/core/src/embed.ts";
+import { agentsSetting, EXTRACT_ENV, openStore, type SessionRoots } from "../packages/core/src/index.ts";
+import { INDEX_VIEW_REV, indexView, profileText } from "../packages/core/src/index-view.ts";
+import { checkPattern } from "../packages/core/src/pattern.ts";
 import { bookmarkSections } from "../packages/core/src/pdf-bookmarks.ts";
 import { finishLibrarySearch, startLibrarySearch } from "../packages/core/src/rerank.ts";
 import { CHUNK_FTS_DDL } from "../packages/core/src/schema.ts";
@@ -33,8 +53,9 @@ import { syncVectors } from "../packages/core/src/vector-sync.ts";
 import { createReloadPeer } from "../packages/mcp/src/reload.ts";
 import { createMcpServer, DEFAULT_WORKER_TIMEOUT_MS } from "../packages/mcp/src/server.ts";
 import { namedPaths } from "../packages/mcp/src/tools/document-sessions.ts";
+import { memoryKeyStore, tempRoot } from "./cli/cli-helpers.ts";
 import { ingestScoped, setupSearch } from "./core/search-helpers.ts";
-import { embedAll, embedHost, notes, vectorRows } from "./core/vector-helpers.ts";
+import { embedAll, embedHost, notes, vectorRows, vectorsPath } from "./core/vector-helpers.ts";
 import { fakeVector, sections, TEST_EMBED_ENV } from "./helpers/fake-embed.ts";
 import { fakeHost } from "./helpers/fake-host.ts";
 
@@ -63,9 +84,40 @@ test("small-caps index view preserves hyphenated and adjacent phrases while inde
       const hits = db.prepare("SELECT rowid FROM chunk_fts WHERE chunk_fts MATCH ?").all(expr);
       assert.equal(hits.length, 1, `expected ${query} to match viewed chunk: ${viewed}`);
     }
+
+    // An FTS5 adjacent phrase right after a small-caps run: the joined words are appended at the chunk's end, so
+    // nothing is inserted between the run's last token and the words after it.
+    const phraseChunk = "A POST-COMPLETION SURVEY ON R ELATED W ORK OVERVIEW-SECTION";
+    const phraseView = indexView(phraseChunk, profile);
+    assert.ok(phraseView.startsWith(phraseChunk), `the stored chunk stays a prefix of its view: ${phraseView}`);
+    const phraseTokens = tokenizeForIndex(phraseView);
+    db.prepare("INSERT INTO chunk_fts(rowid, terms, pairs, h_terms, h_pairs) VALUES (2, ?, ?, '', '')").run(
+      phraseTokens.terms,
+      phraseTokens.pairs,
+    );
+    const phraseHits = (query: string): number[] => {
+      const expr = buildMatch(query);
+      assert.ok(expr !== null);
+      assert.doesNotMatch(expr, / OR | AND /, `${query} is one FTS5 phrase, not separate words: ${expr}`);
+      return db
+        .prepare("SELECT rowid FROM chunk_fts WHERE chunk_fts MATCH ? ORDER BY rowid")
+        .all(expr)
+        .map((row) => Number(row.rowid));
+    };
+    assert.deepEqual(phraseHits("overview-section"), [2], `expected the phrase in ${phraseView}`);
+    assert.deepEqual(
+      phraseHits("ork-overview-section"),
+      [2],
+      `expected the phrase across the run's end: ${phraseView}`,
+    );
+    assert.deepEqual(phraseHits("section-overview"), [], "a phrase of the same words out of order does not match");
   } finally {
     db.close();
   }
+});
+
+test("the index view's revision is v3 after the small-caps chunk-end and guard changes", () => {
+  assert.equal(INDEX_VIEW_REV, "v3");
 });
 
 test("vector sync isolates a chunk-level HTTP 500 poison pill, protects existing vectors on a bad model, and rejects narrower vectors", async (t) => {
@@ -276,9 +328,20 @@ test("MCP reload peer survives U+2028/U+2029, worker timeout covers multi-batch 
   const second = await peer.call({ name: "library_read", arguments: {} }, "");
   assert.ok(second);
 
-  // 2. Oversized invalid query fails validation without sending HTTP request to embedding endpoint.
-  const { dir, home } = notes(t);
-  let embedCalls = 0;
+  // 2. namedPaths runs in linear time on a long run of dots, at the end of the text and followed by a letter.
+  for (const text of [`foo${".".repeat(40_000)}`, `foo${".".repeat(40_000)}x`]) {
+    const t0 = performance.now();
+    assert.deepEqual(namedPaths(text, "/tmp", "/tmp"), []);
+    const ms = performance.now() - t0;
+    assert.ok(ms < 50, `namedPaths took ${Math.round(ms)} ms on ${text.length} characters ending in ${text.at(-1)}`);
+  }
+});
+
+test("MCP server: queries and questions core refuses never reach the embedding endpoint, and U+2028/U+2029 are escaped on the wire", async (t) => {
+  const { dir, home, store } = notes(t);
+  const separated = ingestScoped(store, dir, "separators", "# Separators\n\nalpha\u2028beta\u2029gamma\n");
+  store.syncIndex();
+  const embedded: string[][] = [];
   const host = fakeHost({
     homeDir: dir,
     env: {
@@ -286,9 +349,10 @@ test("MCP reload peer survives U+2028/U+2029, worker timeout covers multi-batch 
       AGENT_WHISKER_EMBED_URL: "http://127.0.0.1:18998/v1/embeddings",
       AGENT_WHISKER_EMBED_MODEL: "test-embed",
     },
-    fetch: async () => {
-      embedCalls++;
-      return Response.json({ data: [{ index: 0, embedding: [1, 0] }] });
+    fetch: async (_url, { body }) => {
+      const sent = (JSON.parse(body) as { input: string[] }).input;
+      embedded.push(sent);
+      return Response.json({ data: sent.map((_, index) => ({ index, embedding: [1, 0] })) });
     },
   });
   const input = new PassThrough();
@@ -297,23 +361,51 @@ test("MCP reload peer survives U+2028/U+2029, worker timeout covers multi-batch 
   output.setEncoding("utf8");
   output.on("data", (chunk: string) => replies.push(chunk));
   const server = createMcpServer({ host, input, output, agents: agentsSetting(undefined) });
-  input.write(
-    `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } } })}\n`,
-  );
-  input.write(
-    `${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "library_search", arguments: { queries: ["x".repeat(2100)] } } })}\n`,
-  );
+  const send = (id: number, method: string, params: unknown) =>
+    input.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+  send(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } });
+  // A query over 1024 bytes, and a question over core's 4096 bytes but within 8192: both refused by core.
+  send(2, "tools/call", { name: "library_search", arguments: { queries: ["x".repeat(2100)] } });
+  send(3, "tools/call", { name: "library_search", arguments: { queries: ["lantern"], question: "q".repeat(5000) } });
+  send(4, "tools/call", { name: "library_read", arguments: { doc: separated.docId } });
+  // The control: a search core accepts does reach the endpoint, once.
+  send(5, "tools/call", {
+    name: "library_search",
+    arguments: { queries: ["lantern"], question: "Which note is about the lantern?", rerank: false },
+  });
   input.end();
   await server.done;
-  assert.equal(embedCalls, 0, "oversized invalid query must not hit the embedding endpoint before validation");
 
-  // 3. namedPaths linear time on 200k trailing dots.
-  const t0 = performance.now();
-  assert.deepEqual(namedPaths(`foo${".".repeat(40_000)}`, "/tmp", "/tmp"), []);
-  assert.ok(performance.now() - t0 < 50, "namedPaths must be fast on long trailing punctuation");
+  const wire = replies.join("");
+  type Reply = { id?: number; result?: { isError?: boolean; content?: { text: string }[] } };
+  const answers = new Map(
+    wire
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as Reply)
+      .map((reply) => [reply.id, reply.result] as const),
+  );
+  const textOf = (id: number): string => answers.get(id)?.content?.[0]?.text ?? "";
+  assert.equal(answers.get(2)?.isError, true);
+  assert.match(textOf(2), /^InvalidArgument: /u);
+  assert.equal(answers.get(3)?.isError, true);
+  assert.match(textOf(3), /^InvalidArgument: question must be at most 4096 bytes/u);
+  assert.notEqual(answers.get(5)?.isError, true, textOf(5));
+  assert.deepEqual(
+    embedded,
+    [["lantern", "Which note is about the lantern?"]],
+    "only the accepted search reaches the embedding endpoint; the refused query and question send nothing",
+  );
+  assert.ok("semantic" in (JSON.parse(textOf(5)) as object), "the accepted search reports its semantic stage");
+
+  // U+2028 and U+2029 leave the server escaped, never raw, and read back as the characters they are.
+  assert.equal(answers.get(4)?.isError, undefined, textOf(4));
+  assert.ok(!wire.includes("\u2028") && !wire.includes("\u2029"), "no raw U+2028 or U+2029 on the wire");
+  assert.ok(wire.includes("\\u2028") && wire.includes("\\u2029"), "both are written as JSON escapes");
+  assert.match((JSON.parse(textOf(4)) as { text: string }).text, /alpha\u2028beta\u2029gamma/u);
 });
 
-test("grep quantified-group spaces, remote unsure rerank personal hits, chat rerank none/score gate, and PDF bookmarks bound", async (t) => {
+test("grep quantified-group spaces, chat rerank none/score gate, and PDF bookmarks bound", async (t) => {
   const { dir, store } = setupSearch(t);
   ingestScoped(
     store,
@@ -364,7 +456,7 @@ test("grep quantified-group spaces, remote unsure rerank personal hits, chat rer
   assert.equal(gatedChat.confident, false);
   assert.deepEqual(gatedChat.hits, []);
 
-  // 4. Adversarial PDF bookmarks finish in bounded time (< 300 ms instead of > 5 s).
+  // 3. Adversarial PDF bookmarks finish in bounded time (< 300 ms instead of > 5 s).
   const pageText = "a\n".repeat(20_000);
   const outlines = Array.from({ length: 20 }, (_, i) => ({
     title: `${"a".repeat(3_999)}b${i}`,
@@ -375,6 +467,214 @@ test("grep quantified-group spaces, remote unsure rerank personal hits, chat rer
   const sections = bookmarkSections(pageText, outlines);
   assert.equal(sections.length, 20);
   assert.ok(performance.now() - tb < 300, `bookmarkSections took ${Math.round(performance.now() - tb)} ms`);
+});
+
+test("grep writes one \\s for a space-only branch of any group a quantifier repeats more than once, through wrapper groups", (t) => {
+  // Each shape once wrote \s+ inside a repeated group, and took seconds (doubling per space) on a run with no match.
+  const stuck = `a${" ".repeat(26)}c`;
+  const run = (regex: RegExp, text: string) => new RegExp(regex.source, regex.flags).test(text);
+  const shapes = [
+    "a( )+?b",
+    "a( ){2,}b",
+    "a(( ))+b",
+    "a( )*?b",
+    "a( ){2,}?b",
+    "a( ){1,30}b",
+    "a(?:( )|\\t)+?b",
+    "a((( ))){2,}b",
+    "a(( )?)+b",
+    "a(x|( ))+b",
+  ];
+  for (const pattern of shapes) {
+    const regex = checkPattern({ pattern });
+    const t0 = performance.now();
+    const found = run(regex, stuck);
+    const ms = performance.now() - t0;
+    assert.equal(found, false, `${pattern} must not match ${JSON.stringify(stuck)}`);
+    assert.ok(ms < 50, `${pattern} (${regex.source}) took ${Math.round(ms)} ms on 26 spaces without a match`);
+    assert.equal(run(regex, "a   b"), true, `${pattern} (${regex.source}) must match three spaces`);
+    assert.equal(run(regex, "a \n\t b"), true, `${pattern} (${regex.source}) must match mixed whitespace`);
+  }
+  assert.equal(checkPattern({ pattern: "a(( ))+b" }).source, "a((\\s))+b");
+  assert.equal(checkPattern({ pattern: "a(?:( )|\\t)+?b" }).source, "a(?:(\\s)|\\t)+?b");
+  assert.equal(checkPattern({ pattern: "a((( ))){2,}b" }).source, "a(((\\s))){2,}b");
+
+  // A bounded repeat counts whitespace characters, as a quantified space does (' {2}' is exactly two).
+  assert.equal(run(checkPattern({ pattern: "a( ){2}b" }), "a \tb"), true);
+  assert.equal(run(checkPattern({ pattern: "a( ){2}b" }), "a   b"), false);
+  // A group repeated at most once, or a branch with more than spaces, keeps the space as any run of whitespace.
+  for (const pattern of ["a( )b", "a( )?b", "a( ){1}b", "a( ){0,1}b", "a(x )+b", "a( |x)?b"]) {
+    const regex = checkPattern({ pattern });
+    assert.match(regex.source, /\\s\+/u, `${pattern} keeps \\s+: ${regex.source}`);
+  }
+  assert.equal(run(checkPattern({ pattern: "a( )?b" }), "a   b"), true);
+  assert.equal(run(checkPattern({ pattern: "a(x )+b" }), "ax   x \n b"), true);
+
+  // The same shapes through store.grep: only the note with "a   b" matches, and quickly.
+  const { dir, store } = setupSearch(t);
+  ingestScoped(store, dir, "stuck", `# Stuck\n\n${stuck}\n`);
+  ingestScoped(store, dir, "spaced", "# Spaced\n\na   b\n");
+  const t0 = performance.now();
+  for (const pattern of ["a( )+?b", "a( ){2,}b", "a(( ))+b"]) {
+    const found = store.grep({ scopes: ["user"], maxTier: "open", pattern });
+    assert.equal(found.matched, 1, `expected ${pattern} to match only the spaced note`);
+  }
+  assert.ok(performance.now() - t0 < 300, "grep of quantified space groups must not backtrack exponentially");
+});
+
+test("sessions: a 0-byte .jsonl.zst neither crashes a sync nor makes a session, and an isMeta queued_command is not a human prompt", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "aw-post-audit-zero-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { store } = setupSearch(t);
+  const roots: SessionRoots = {
+    claude: join(root, "claude"),
+    codex: join(root, "codex"),
+    pi: join(root, "pi"),
+    antigravity: join(root, "agy"),
+    dsh: join(root, "dsh"),
+  };
+  for (const path of Object.values(roots)) mkdirSync(path, { recursive: true });
+
+  // 1. A 0-byte compressed Codex rollout.
+  const codexDir = join(roots.codex, "2026", "12", "07");
+  mkdirSync(codexDir, { recursive: true });
+  writeFileSync(join(codexDir, "rollout-2026-12-07T00-00-00-empty.jsonl.zst"), Buffer.alloc(0));
+  const synced = store.syncSessions(roots);
+  assert.equal(synced.parsed, 0, JSON.stringify(synced));
+  const status = store.sessionStatus();
+  assert.ok(status.present);
+  assert.equal(status.harnesses.find((row) => row.harness === "codex")?.sessions, 0);
+  assert.equal(store.syncSessions(roots).parsed, 0, "a second sync over the same empty file stays quiet");
+
+  // 2. A Claude Code queued_command attachment marked isMeta, with no origin, is the program's, not a person's prompt.
+  const sessionId = "22222222-3333-4444-5555-666666666666";
+  const claudeDir = join(roots.claude, "-work");
+  mkdirSync(claudeDir, { recursive: true });
+  const base = { sessionId, cwd: "/work" };
+  const lines = [
+    {
+      ...base,
+      type: "assistant",
+      timestamp: "2026-12-07T00:00:01Z",
+      message: { role: "assistant", content: [{ type: "text", text: "Working on the visible answer." }] },
+    },
+    {
+      ...base,
+      type: "attachment",
+      timestamp: "2026-12-07T00:00:02Z",
+      attachment: { type: "queued_command", prompt: "internal meta text", commandMode: "prompt", isMeta: true },
+    },
+    {
+      ...base,
+      type: "attachment",
+      timestamp: "2026-12-07T00:00:03Z",
+      attachment: { type: "queued_command", prompt: "typed while busy", commandMode: "prompt" },
+    },
+  ];
+  writeFileSync(join(claudeDir, `${sessionId}.jsonl`), `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
+  store.syncSessions(roots);
+  const read = store.readSession({ session: sessionId, whole: true });
+  const users = read.items.filter((item) => item.role === "user");
+  assert.deepEqual(
+    users.map((item) => item.text),
+    ["typed while busy"],
+    "the control prompt without isMeta is kept; the isMeta one is dropped",
+  );
+  assert.equal(store.grepSessions({ pattern: "internal meta text" }).sessions.length, 0);
+});
+
+test("a folder-filtered semantic search never reads the vectors of a row outside its documents", async (t) => {
+  const { dir, home, store } = setupSearch(t);
+  ingestScoped(store, dir, "lantern", "# Lantern\n\nTrim the lantern wick before every use.\n", { folder: "kept" });
+  const other = ingestScoped(store, dir, "lantern-gate", "# Gate lantern\n\nThe lantern hangs by the gate.\n", {
+    folder: "other",
+  });
+  store.syncIndex();
+  const host = embedHost(dir);
+  await embedAll(store, host);
+  const semantic = await prepareSemantic(host, { queries: ["lantern"] });
+  assert.ok(semantic !== undefined && "vector" in semantic);
+  const query = { scopes: ["user"], maxTier: "open" as const, queries: ["lantern"], semantic };
+  assert.deepEqual(store.search({ ...query, folder: "kept" }).semantic, { applied: true, candidates: 1 });
+
+  // Give the other folder's row a 64 KiB blob that spills onto overflow pages, then break that chain in the file: the
+  // row's other columns stay readable, and only reading its vectors fails.
+  const fill = 0xa5;
+  const db = new DatabaseSync(vectorsPath(home));
+  try {
+    db.prepare("UPDATE doc_vectors SET vectors = ? WHERE doc_id = ?").run(
+      new Uint8Array(65_536).fill(fill),
+      other.docId,
+    );
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  } finally {
+    db.close();
+  }
+  const fd = openSync(vectorsPath(home), "r+");
+  let broken = 0;
+  try {
+    const pageSize = 4096;
+    const page = Buffer.alloc(pageSize);
+    for (let at = 0; at < statSync(vectorsPath(home)).size && broken === 0; at += pageSize) {
+      readSync(fd, page, 0, pageSize, at);
+      if (page.subarray(4).every((byte) => byte === fill)) {
+        writeSync(fd, Buffer.from([0x7f, 0xff, 0xff, 0xf0]), 0, 4, at);
+        broken++;
+      }
+    }
+  } finally {
+    closeSync(fd);
+  }
+  assert.equal(broken, 1, "premise: an overflow page of the other row's blob was found and broken");
+  const check = new DatabaseSync(vectorsPath(home), { readOnly: true });
+  try {
+    assert.throws(
+      () => check.prepare("SELECT vectors FROM doc_vectors WHERE doc_id = ?").get(other.docId),
+      /malformed/u,
+    );
+    assert.equal(
+      check.prepare("SELECT count(*) AS n FROM doc_vectors WHERE status = 'embedded'").get()?.n,
+      2,
+      "premise: the rows themselves still read",
+    );
+  } finally {
+    check.close();
+  }
+
+  // A fresh handle (no quick_check, no cached pages), as the MCP server opens one.
+  const fresh = openStore({ home, check: false, yieldCheck: false });
+  try {
+    assert.deepEqual(fresh.search({ ...query, folder: "kept" }).semantic, { applied: true, candidates: 1 });
+    // The control: once the broken row is one of the search's documents, the scan reads it and cannot apply.
+    const all = fresh.search(query).semantic;
+    assert.ok(
+      all !== undefined && !all.applied,
+      `expected the unfiltered scan to hit the broken blob: ${JSON.stringify(all)}`,
+    );
+  } finally {
+    fresh.close();
+  }
+});
+
+test("the TUI runner passes a dash-prefixed search query after -- and gets JSON back", async (t) => {
+  const root = tempRoot(t);
+  const homeDir = join(root, "home");
+  mkdirSync(homeDir, { recursive: true });
+  const keyStore = memoryKeyStore();
+  const host = fakeHost({ homeDir, env: { AGENT_WHISKER_RERANK: "off" } });
+  assert.equal(await runCli(["init"], host, { keyStore }), 0, host.stderr.join(""));
+  const note = join(homeDir, "dash.md");
+  writeFileSync(note, "# Dash\n\nThe -dashquery flag is a word here.\n");
+  assert.equal(await runCli(["ingest", note, "--scope", "user"], host, { keyStore }), 0, host.stderr.join(""));
+  const runner = hostRunner(host, (argv, inner) => runCli(argv, inner, { keyStore }), "/nowhere/taskstate", homeDir);
+  const answer = await runner.cli(["search", "--limit", "5", "--no-rerank", "--", "-dashquery"]);
+  assert.ok(answer.ok, JSON.stringify(answer));
+  const json = answer.json as { hits?: { source: string }[] };
+  assert.ok(Array.isArray(json.hits), answer.text);
+  assert.ok(
+    json.hits.some((hit) => hit.source.endsWith("dash.md")),
+    `the query was searched, not read as an option: ${answer.text}`,
+  );
 });
 
 test("CLI launcher refuses credentials in AGENT_WHISKER_EXTRACT_URL, displayField strips BiDi overrides, and taskstate rejects directory --target", (t) => {

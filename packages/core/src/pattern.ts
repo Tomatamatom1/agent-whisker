@@ -6,9 +6,10 @@
 // The expression is always compiled with the `u` flag, so that a character is a character and byte ranges are exact.
 // Its source is read once into tokens (lex) and written once from them (emit), so that every rule of the rewrite is one
 // case in one function: a space stands for any run of whitespace, line breaks included (extracted PDF text breaks its
-// lines where the page did), `^` starts a line after the form feeds of a page break, a brace or bracket that opens or
-// closes nothing is a character, and an escape `u` refuses is the character it escapes. Nothing in the text is
-// normalised: a word the extractor split, hyphenated or wrote with a ligature character matches only as the text holds it.
+// lines where the page did), and for one whitespace character where a quantifier counts it, directly or as the branch of
+// a group it repeats; `^` starts a line after the form feeds of a page break, a brace or bracket that opens or closes
+// nothing is a character, and an escape `u` refuses is the character it escapes. Nothing in the text is normalised: a
+// word the extractor split, hyphenated or wrote with a ligature character matches only as the text holds it.
 import { invalidArgument } from "./errors.ts";
 
 /** Longest pattern, in UTF-8 bytes. */
@@ -253,7 +254,8 @@ const CLASS_ESCAPE = /^\\(?:[dDsSwW]|[pP]\{.*\})$/su;
 
 /**
  * The source the tokens are compiled from, each token written once:
- * - a run of space chars becomes `\s+`; when a quantifier follows it, its last space becomes `\s` and keeps it;
+ * - a run of space chars becomes `\s+`; when a quantifier follows it, its last space becomes `\s` and keeps it; when it
+ *   is a whole branch of a repeating group (repeatedBranchSpaces), it becomes `\s`;
  * - any other char is written as itself, escaped when it is syntax (a brace or `]` that opens or closes nothing, and
  *   every such character of a fixed pattern);
  * - `^` becomes LINE_START; `\<` and `\>` become WORD_START and WORD_END;
@@ -262,41 +264,6 @@ const CLASS_ESCAPE = /^\\(?:[dDsSwW]|[pP]\{.*\})$/su;
  * - everything else is copied as it is.
  * Pure; checks nothing.
  */
-/**
- * Positions in tokens where a space run forms a whole branch of a group repeated with greedy `*` or `+`, such as
- * `a( )+b`, `key( )*=` or `( |\t)+end`. Writing `\s` instead of `\s+` there keeps the matched language and span
- * identical (`(\s+)+` === `(\s)+`, `(A|\s+)+` === `(A|\s)+`) without nested-quantifier backtracking. Pure.
- */
-function repeatedBranchSpaces(tokens: readonly Token[]): Set<number> {
-  const stack: { open: number; bars: number[] }[] = [];
-  const out = new Set<number>();
-  for (let i = 0; i < tokens.length; i++) {
-    const token = tokens[i] as Token;
-    if (token.kind === "group") stack.push({ open: i, bars: [] });
-    else if (token.kind === "syntax" && token.text === "|") stack.at(-1)?.bars.push(i);
-    else if (token.kind === "syntax" && token.text === ")") {
-      const frame = stack.pop();
-      const next = tokens[i + 1];
-      if (frame === undefined || next?.kind !== "quantifier" || (next.text !== "+" && next.text !== "*")) continue;
-      const bounds = [frame.open, ...frame.bars, i];
-      for (let b = 0; b + 1 < bounds.length; b++) {
-        const start = (bounds[b] ?? 0) + 1;
-        const end = bounds[b + 1] ?? 0;
-        if (start >= end) continue;
-        let onlySpaces = true;
-        for (let k = start; k < end; k++) {
-          if (tokens[k]?.kind !== "char" || tokens[k]?.text !== " ") {
-            onlySpaces = false;
-            break;
-          }
-        }
-        if (onlySpaces) out.add(start);
-      }
-    }
-  }
-  return out;
-}
-
 function emit(tokens: readonly Token[]): string {
   const singleBranch = repeatedBranchSpaces(tokens);
   let out = "";
@@ -318,6 +285,84 @@ function emit(tokens: readonly Token[]): string {
     else out += token.text;
   }
   return out;
+}
+
+/**
+ * Where emit writes one `\s` for a run of spaces instead of `\s+`: the index of the run's first token, for each run that
+ * is a whole branch of a repeating group. A group repeats when a quantifier that can match it more than once follows
+ * its `)` (repeatsMore: `+`, `*`, `{2}`, `{2,}`, `{1,5}`, greedy or lazy), and when it is a branch, alone or with other
+ * groups only, of a repeating group: `(( ))+`, `(?:( )|\t)+?` and `((( ))){2,}` reach the inner space. There `\s+` would
+ * put one unbounded quantifier inside another, and a run of whitespace with no match after it would be split every way
+ * there is before the search moved on (seconds for a few dozen spaces, doubling with each). With `\s` each repetition
+ * takes one whitespace character, so a run is read one way only. A run that is a branch of an unbounded repeat, alone
+ * or through single groups, matches the same text as before (`(\s+)+` and `(\s)+`, `(A|\s+)*` and `(A|\s)*`); in a
+ * bounded repeat, or beside another group, the quantifier counts whitespace characters, as it does for a quantified
+ * space (`( ){2}` is two, as ` {2}` is, and `(( )( ))+` an even number). A group repeated at most once (`?`, `{1}`,
+ * `{0,1}`) and a branch that holds anything but spaces, or groups, keep `\s+`. Parentheses that do not pair are left for
+ * the engine to refuse. Pure.
+ */
+function repeatedBranchSpaces(tokens: readonly Token[]): Set<number> {
+  // Each group by the index of its opening token: the `|` at its own depth and its `)`.
+  const groups = new Map<number, { bars: number[]; close: number }>();
+  const open: { at: number; bars: number[] }[] = [];
+  for (const [at, token] of tokens.entries()) {
+    if (token.kind === "group") open.push({ at, bars: [] });
+    else if (token.kind === "syntax" && token.text === "|") open.at(-1)?.bars.push(at);
+    else if (token.kind === "syntax" && token.text === ")") {
+      const group = open.pop();
+      if (group !== undefined) groups.set(group.at, { bars: group.bars, close: at });
+    }
+  }
+  const repeating = new Set([...groups].filter(([, { close }]) => repeatsMore(tokens[close + 1])).map(([at]) => at));
+  const out = new Set<number>();
+  // A group opens before the groups inside it, so in this order it is settled before its branches pass it on.
+  for (const at of [...groups.keys()].sort((a, b) => a - b)) {
+    const group = groups.get(at);
+    if (group === undefined || !repeating.has(at)) continue;
+    const bounds = [at, ...group.bars, group.close];
+    for (let b = 0; b + 1 < bounds.length; b++) {
+      const start = (bounds[b] ?? 0) + 1;
+      const end = bounds[b + 1] ?? 0;
+      if (start >= end) continue;
+      if (tokens.slice(start, end).every((token) => token.kind === "char" && token.text === " ")) out.add(start);
+      else for (const inner of branchGroups(tokens, groups, start, end)) repeating.add(inner);
+    }
+  }
+  return out;
+}
+
+/**
+ * The groups that make up the tokens from start to end, a branch of a group, each optionally quantified: their opening
+ * tokens' indexes, or none when the branch holds anything else. Pure.
+ */
+function branchGroups(
+  tokens: readonly Token[],
+  groups: ReadonlyMap<number, { close: number }>,
+  start: number,
+  end: number,
+): number[] {
+  const found: number[] = [];
+  for (let at = start; at < end; ) {
+    const close = groups.get(at)?.close;
+    if (close === undefined || close >= end) return [];
+    found.push(at);
+    at = tokens[close + 1]?.kind === "quantifier" && close + 1 < end ? close + 2 : close + 1;
+  }
+  return found;
+}
+
+/**
+ * Whether token is a quantifier that can match what it follows more than once: `*`, `+`, `{n,}`, and `{n}` or `{n,m}`
+ * whose largest count is 2 or more, each also lazy. `?`, `{0}`, `{1}`, `{0,1}` and the like are not. Pure.
+ */
+function repeatsMore(token: Token | undefined): boolean {
+  if (token?.kind !== "quantifier") return false;
+  const greedy = token.text.length > 1 && token.text.endsWith("?") ? token.text.slice(0, -1) : token.text;
+  if (greedy === "*" || greedy === "+") return true;
+  const braced = /^\{([0-9]+)(?:,([0-9]*))?\}$/u.exec(greedy);
+  if (braced === null) return false;
+  const most = braced[2] ?? braced[1] ?? "";
+  return most === "" || Number(most) >= 2;
 }
 
 /** A class as emit writes it: its members copied, except an escape `u` refuses and a hyphen next to a class escape. */
