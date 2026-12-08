@@ -1,7 +1,5 @@
-// Defines the install steps, their dependencies and order, and how check results are described.
-// A passing check runs no action; a step not named, a dry run, or a failed dependency only reports, and configuration
-// changes happen only through explicitly named actions. Nothing is required: a step for a program that is not
-// installed has nothing to do.
+// A passing check runs no action, and configuration changes happen only through explicitly named actions. Nothing is
+// required: a step for a program that is not installed has nothing to do.
 import { existsSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import {
@@ -151,36 +149,26 @@ import {
   writeWrapper,
 } from "./wrapper.ts";
 
-/** A client's MCP step id: `mcp-<client id>`. */
 export type ClientStepId = `mcp-${ClientId}`;
 
-/** The id of a client's MCP step. */
 export function clientStepId(row: ClientRow): ClientStepId {
   return `mcp-${row.id}` as ClientStepId;
 }
 
-/** The ids of the client MCP steps, in table order; `--apply mcp` names all of them. */
+/** `--apply mcp` names all of them. */
 export const CLIENT_STEP_IDS: readonly ClientStepId[] = CLIENTS.map(clientStepId);
 
-/** A client's rules step id: `rules-<client id>`. */
 export type RuleStepId = `${typeof RULES_GROUP}-${ClientId}`;
 
-/** The id of a client's rules step. */
 export function ruleStepId(row: ClientRow): RuleStepId {
   return `${RULES_GROUP}-${row.id}` as RuleStepId;
 }
 
-/** The ids of the rules steps that have an action (every client with a spot), in table order; `rules` names them. */
 export const RULE_STEP_IDS: readonly RuleStepId[] = CLIENTS.filter((row) => RULE_SPOTS[row.id] !== null).map(
   ruleStepId,
 );
 
-/**
- * The step ids in the order of the step table (STEPS), which install runs and reports them in and the usage errors
- * list them in: the client MCP steps after pi-package, then the units of Claude Code, Codex, Antigravity and dsh (its
- * plugin before its skill), the rules steps (which ask whether a unit passed), herdr-mod after herdr-plugin and before
- * service. tests/cli/install-step-lists.test.ts holds the two orders together.
- */
+/** tests/cli/install-step-lists.test.ts holds this order and STEPS' together. */
 export const STEP_IDS = [
   "node",
   "frameworks",
@@ -202,29 +190,14 @@ export const STEP_IDS = [
 ] as const;
 export type StepId = (typeof STEP_IDS)[number];
 
-/** A step's status (one of six). */
 export type StepStatus = "ok" | "applied" | "pending" | "manual" | "blocked" | "failed";
 
 /**
- * A step's result, i.e. one item of steps in --json (`{ id, status, detail, commands }`).
- * commands are the commands this step will run (pending) or has run (applied, failed), each an argument array; empty
- * for ok, manual, blocked and refused failed. The init and service actions run in-process (runInit, installService),
- * so commands lists the equivalent commands (`agent-whisker init`, `agent-whisker service install`); wrapper only writes a
- * file and has no command. herdr-mod's commands are empty before it runs (the temporary folder name is random, so
- * listing it is useless) and, once run (applied, failed), the actual `herdr-app check <temporary folder>`.
+ * The in-process actions (init, service) list the equivalent commands. herdr-mod's commands are empty before it runs:
+ * the temporary folder name is random, so listing it is useless.
  */
 export type StepReport = { id: StepId; status: StepStatus; detail: string; commands: string[][] };
 
-/**
- * What the steps use:
- * - ctx: the command context (host, data directory, key store). wrapper: the launcher path.
- * - lookup: whether a command exists in the login shell, asked for real only once per name per install
- *   (external.ts's lookupOnce).
- * - magpie: Magpie's entry, read once per run until an action forgets it (mcp.ts's magpieOnce).
- * - viaMagpie: whether `--via magpie` asks for clients that Magpie does not list yet to be given to it.
- * - modSource: source directory of the three Herdr app mod files. Defaults to this repository's
- *   packages/herdr-plugin/app-mod/ (ctx.appModDir); tests pass three made-up files in a temporary directory.
- */
 export type StepContext = {
   ctx: CommandContext;
   wrapper: string;
@@ -232,30 +205,14 @@ export type StepContext = {
   magpie: { get(): MagpieView; forget(): void };
   viaMagpie: boolean;
   modSource: string;
-  /**
-   * The agent list the launcher carries now: its own line's value, null for none,
-   * undefined when there is no launcher; and the programs this run's list (ctx.agents) turns on that it leaves off,
-   * whose steps need wrapper first.
-   */
   launcherAgents: string | null | undefined;
   turnedOn: readonly string[];
 };
 
 /**
- * The result of one check.
- * - ok: the step is already done. detail: one human-readable sentence on the current state (may contain paths, never
- *   a key).
- * - plan: the commands the action will run (written into the message and commands when pending).
- * - refusal: why the action cannot run now (the launcher's Node is wrong, the magpie entry's command is wrong, the
- *   check itself did not complete, …); null means it can run.
- * - run: runs the action and returns the commands actually run; throws on failure (StepFailure carries the commands
- *   already run). Steps without an action have none.
- * - caution: a sentence a person must see before naming the step, when the action touches more than this step; it
- *   goes last in the pending message. Only a client step going through Magpie sets it, when it has commands to run
- *   (magpie syncs the whole Library).
- * - applied: a sentence a person must see once the action has run, after the applied state (codex-plugin's line on
- *   trusting the hooks).
- * - unitOff: the step passed, but the program has its unit switched off, so the unit gives nothing (gives below).
+ * - caution: a sentence a person must see before naming the step, when the action touches more than this step (magpie
+ *   syncs the whole Library).
+ * - unitOff: the step passed, but the program has its unit switched off, so the unit gives nothing.
  */
 type Checked = {
   ok: boolean;
@@ -268,57 +225,36 @@ type Checked = {
   unitOff?: true;
 };
 
-/** A step: id, dependencies, whether it has an action, and its check. */
 type Step = {
   id: StepId;
   deps: readonly StepId[];
   hasAction: boolean;
-  /** The session-source id of the program the step sets up, if any: off, the step runs nothing (offGate). */
   program?: Harness;
-  /**
-   * done says whether a step earlier in this run passed (ok or applied); gives, whether it passed with its unit on.
-   * Only the rules steps and dsh-skill ask them.
-   */
   check(s: StepContext, done: (id: StepId) => boolean, gives: (id: StepId) => boolean): Checked;
 };
 
-/**
- * The programs the frameworks step and doctor report: the clients' programs, Magpie, the Herdr TUI and the Herdr app.
- * None is required; each is found or not.
- */
 export const PROGRAMS: readonly string[] = [...CLIENTS.map((row) => row.program), MAGPIE, HERDR_TUI, HERDR_APP];
 
-/** The `herdr-pi` action. */
 const HERDR_INSTALL_PI = ["herdr", "integration", "install", "pi"];
 
-/** Message for a step whose program is not installed (the Herdr programs by HERDR_TUI_NAME and HERDR_APP_NAME). */
 function programAbsent(program: string): string {
   return `${program} is not installed; nothing to do`;
 }
 
-/** Refusal when a check did not complete (an external command did not answer, a lookup could not tell whether a command exists, the check threw): the action does not run. */
 const CHECK_UNFINISHED = "the check did not finish, so the action is not run";
 
-/** Commands equivalent to the two in-process actions (see StepReport). */
 const INIT_EQUIVALENT = [LAUNCHER_NAME, "init"];
 const SERVICE_EQUIVALENT = [LAUNCHER_NAME, "service", "install"];
-/** The command the service step's restart runs (packages/service's restartService), for the messages. */
 const RESTART_EQUIVALENT = ["/bin/launchctl", "kickstart", "-k", "gui/<uid>/dev.agent-whisker.service"];
 
-/** The commands the service step's restart on Windows runs: stop by the stop file, then start again. */
 const WINDOWS_RESTART_EQUIVALENT = [
   [LAUNCHER_NAME, "service", "uninstall"],
   [LAUNCHER_NAME, "service", "ensure"],
 ];
 
-/** "Run nothing" for steps without an action. */
 const NO_ACTION = { plan: [] as string[][], refusal: null };
 
-/**
- * The steps that work on Windows so far, a set (its order is nobody's): every client's MCP step and the unit steps
- * whose row says windows. Every other step says it is not on Windows yet (windowsGate). A unit step a row names that
- * is not in STEP_IDS does not compile here.
- */
+/** A unit step a row names that is not in STEP_IDS does not compile here. */
 const ON_WINDOWS: readonly StepId[] = [
   "node",
   "frameworks",
@@ -330,10 +266,8 @@ const ON_WINDOWS: readonly StepId[] = [
   "service",
 ];
 
-/** What Windows says of a program or a route nobody has seen work there (Antigravity, Magpie). */
 export const NOT_VERIFIED_ON_WINDOWS = "not verified on Windows";
 
-/** What a step not built for Windows yet reports and refuses, whatever the machine holds: nothing is checked. */
 function windowsGate(id: StepId): Checked {
   return {
     ok: false,
@@ -343,7 +277,6 @@ function windowsGate(id: StepId): Checked {
   };
 }
 
-/** The gate for a step on a Windows host that is not built there (apply refuses it, remove counts it as nothing to remove); null otherwise. */
 export function notOnWindows(host: Pick<Host, "platform">, id: StepId): Checked | null {
   return host.platform === "win32" && !ON_WINDOWS.includes(id) ? windowsGate(id) : null;
 }
@@ -389,10 +322,6 @@ const STEPS: readonly Step[] = [
     },
   },
   {
-    // Check: `<shell> -lc 'command -v <name>'` once for each of PROGRAMS (through s.lookup; later steps share the
-    // answers). Reports each as found (its path) or not installed, and an agent program that is off as off, without
-    // looking it up; nothing is required, so it passes unless a lookup cannot tell, which is manual with the command to
-    // check again. No action.
     id: "frameworks",
     deps: [],
     hasAction: false,
@@ -428,9 +357,6 @@ const STEPS: readonly Step[] = [
     },
   },
   {
-    // Check: which programs' sessions a sync collects and from which directories, which it leaves alone, and where the
-    // agent list comes from (agents.ts's sessionsLine); only directory existence is read. No action: it reports, before
-    // anything is written.
     id: "sessions",
     deps: [],
     hasAction: false,
@@ -439,20 +365,10 @@ const STEPS: readonly Step[] = [
     },
   },
   {
-    // Check: `<home>/.local/bin/agent-whisker` is a regular file whose content equals the expected content byte for byte,
-    // and it is executable; the same for the taskstate launcher beside it; and the rerank key, when the installing
-    // environment or the launcher has one, is in the key store for the origin of the rerank URL that comes with it
-    // (reads files and the key store, runs nothing else). A launcher that names the key in a form install did not write
-    // is refused, so the key in it is not lost; so is anything else there that is not a launcher install wrote
-    // (wrapperState's foreign: a file, a link, a folder), a taskstate there that install did not write, since every
-    // unit's hooks would run it, a rerank or embedding URL with a user name or password, which the launcher would show
-    // to every local user (launcherUrlRefusal), and a key with no http or https URL to be kept for. The detail also
-    // says when a URL the launcher carries (rerank or embedding) is plain http to another machine (plainHttpText) and
-    // when the kept key is not sent to it (keptKeyText).
-    // Action: the key into the key store, read back; then each launcher that differs: a temporary file, then rename,
-    // 0755. A failure between them leaves the key in both places. Refused when the Node range or path is unacceptable
-    // (wrapper.ts). Once both launchers are in place, it also says when the login shell does not find them by name
-    // (notFoundText).
+    // A launcher that names the key in a form install did not write is refused, so the key in it is not lost; so is a
+    // taskstate there that install did not write, since every unit's hooks would run it, and a URL with a user name or
+    // password, which the launcher would show to every local user. A failure between the key store write and the
+    // launcher write leaves the key in both places.
     id: "wrapper",
     deps: [],
     hasAction: true,
@@ -505,10 +421,9 @@ const STEPS: readonly Step[] = [
         task === "current"
           ? `${taskstate} runs this checkout's taskstate`
           : `${taskstate} ${task === "missing" ? "does not exist" : "differs from the one install writes now"}; install writes it to run this checkout's taskstate on the same node`;
-      // The installing environment's key wins over the launcher's, as a runtime value wins over the launcher's. A key is
-      // kept for the origin of the rerank URL that comes with it: for
-      // a key given now, the URL the new launcher carries; for the key an old launcher holds, that launcher's own URL,
-      // the address the key has been sent to, so moving it never sends it to a URL given only now.
+      // The installing environment's key wins over the launcher's, as a runtime value wins over the launcher's. The key
+      // an old launcher holds is kept for that launcher's own URL, the address it has been sent to, so moving it never
+      // sends it to a URL given only now.
       const given = host.env[RERANK_ENV.key];
       const held = facts?.key?.value;
       const fromEnv = given !== undefined && given !== "";
@@ -622,9 +537,6 @@ const STEPS: readonly Step[] = [
     },
   },
   {
-    // Check and action are the init command's two halves: commands/init.ts's inspectInit and runInit.
-    // Check: the data directory is initialised. Action: create it, with a device id minted from the hostname (as init
-    // without --device-id). Neither touches a key store.
     id: "init",
     deps: [],
     hasAction: true,
@@ -646,7 +558,6 @@ const STEPS: readonly Step[] = [
           run,
         };
       }
-      // Same message as the init command's error (commands/init.ts's runInit).
       const detail =
         state.status === "absent"
           ? `the data directory ${ctx.home} is not initialised`
@@ -655,9 +566,6 @@ const STEPS: readonly Step[] = [
     },
   },
   {
-    // Check: pi's row in `herdr integration status` reads `current (…)`. Action: `herdr integration install pi`.
-    // A Herdr TUI step: without the TUI it passes and runs no external command; when presence is unknown it fails and
-    // the action does not run (programGate).
     id: "herdr-pi",
     deps: [],
     hasAction: true,
@@ -679,15 +587,9 @@ const STEPS: readonly Step[] = [
     },
   },
   {
-    // Check: the user-level packages of `pi list --no-approve` hold the extension once: this repository's
-    // packages/pi-extension, or a copy from another source (piExtensionCopy), which counts as done, since pi loads
-    // each source as its own copy and two rename /agent-whisker;
-    // a copy of an older layout (a Git copy from before the package named its skills) is refused with pi's own update
-    // command, which install does not run (it fetches from the copy's source). Two or more: refused, naming the pi
-    // remove commands; install removes no package. Without pi it passes and runs nothing (programGate).
-    // Action: `pi install <that path> --no-approve`. Both pass --no-approve to skip pi's project trust (see
-    // external.ts's PI_NO_APPROVE); the option goes after the source, as in the step table (pi's parser does not care
-    // about order).
+    // A copy from another source counts as done, since pi loads each source as its own copy and two rename
+    // /agent-whisker. An older layout's copy is refused with pi's own update command, which install does not run (it
+    // fetches from the copy's source). install removes no package.
     id: "pi-package",
     deps: [],
     hasAction: true,
@@ -724,7 +626,6 @@ const STEPS: readonly Step[] = [
       };
     },
   },
-  // One step per client (clients.ts): direct through the client's own command, or through Magpie (clientCheck).
   // Depends on wrapper and init: the entry runs the launcher, and the server opens the data directory.
   ...CLIENTS.map(
     (row): Step => ({
@@ -736,13 +637,8 @@ const STEPS: readonly Step[] = [
     }),
   ),
   {
-    // Check: `claude plugin list --json` (claude-plugin.ts's lookPlugin) has agent-whisker@agent-whisker at user scope, read
-    // in place from this checkout's packages/claude-plugin. Action: `claude plugin install agent-whisker --marketplace
-    // <checkout> --scope user`. Both run in an empty directory, as the client checks do, so no project's plugin
-    // settings count. rules-claude, after it, says the plugin gives the start line only when this step passed with the
-    // plugin enabled (a disabled one passes as unitOff).
-    // Without claude it passes and runs nothing (programGate). A plugin of that name from anywhere else is refused,
-    // never replaced; a disabled one is left disabled. Depends on wrapper: the plugin's hooks call `agent-whisker`.
+    // Runs in an empty directory, as the client checks do, so no project's plugin settings count. A plugin of that name
+    // from anywhere else is refused, never replaced; a disabled one is left disabled.
     id: "claude-plugin",
     deps: ["wrapper"],
     hasAction: true,
@@ -787,13 +683,8 @@ const STEPS: readonly Step[] = [
     },
   },
   {
-    // Check: codex-plugin.ts's lookCodexPlugin (`codex plugin list --json`, and `codex plugin marketplace list --json`
-    // when it lists no agent-whisker plugin), against this checkout's Codex manifest's version. Action:
-    // `codex plugin marketplace add <checkout>` when that marketplace is not added, then
-    // `codex plugin add agent-whisker@agent-whisker`, which also replaces a copy of another version; then the line on
-    // trusting the hooks (codexTrust). A marketplace or a plugin of that name from anywhere else is refused, never
-    // replaced; a disabled one is left disabled, since `codex plugin add` turns it on. Without codex it passes and runs
-    // nothing (programGate). Depends on wrapper: the plugin's hooks run agent-whisker and taskstate.
+    // A marketplace or a plugin of that name from anywhere else is refused, never replaced; a disabled one is left
+    // disabled, since `codex plugin add` would turn it on.
     id: "codex-plugin",
     deps: ["wrapper"],
     hasAction: true,
@@ -840,11 +731,7 @@ const STEPS: readonly Step[] = [
     },
   },
   {
-    // Check: antigravity-plugin.ts's lookAgyPlugin (`agy plugin list --json`, and the files of the copy it lists).
-    // Action: `agy plugin install <this checkout's packages/antigravity-plugin>`, which also replaces an older copy and
-    // keeps a disabled one disabled. A plugin of that name from anywhere else is refused, never replaced; a disabled
-    // one of this checkout is left disabled. Without agy it passes and runs nothing (programGate). Depends on wrapper:
-    // the plugin's hooks run agent-whisker and taskstate.
+    // A plugin of that name from anywhere else is refused, never replaced.
     id: "antigravity-plugin",
     deps: ["wrapper"],
     hasAction: true,
@@ -879,13 +766,7 @@ const STEPS: readonly Step[] = [
     },
   },
   {
-    // Check: dsh.ts's lookDshPlugin and pluginState, the plugin row of the home layer dsh reads against the row install
-    // writes: this checkout's packages/dsh-plugin/index.js, with the launcher and taskstate the wrapper step wrote as
-    // its config (read files, runs nothing). Action: writes the home layer with the server's entry and the row when it
-    // does not exist and no layer holds an entry, or writes the new text over it when it is exactly a text install
-    // wrote; a file of a person's or a symbolic link is never edited, and the
-    // step gives the line.
-    // Depends on wrapper, whose launchers the row names. Without dsh it passes.
+    // A file of a person's or a symbolic link is never edited.
     id: "dsh-plugin",
     deps: ["wrapper"],
     hasAction: true,
@@ -893,12 +774,8 @@ const STEPS: readonly Step[] = [
     check: dshPluginCheck,
   },
   {
-    // Check: dsh.ts's lookDshSkill, the folder `$DSH_HOME/skills/task-state` against this checkout's skill and review
-    // files (reads files, runs nothing). Action: writes them there (writeDshSkill), when the folder is absent or holds
-    // install's own skill of another text, clearing the temporary files of an interrupted write; a folder with anything
-    // else, or whose SKILL.md is not install's, is refused. dsh has no command for a skill and reads the folder itself,
-    // so this is the one unit install writes into a program's home. After dsh-plugin, so that it says what the plugin
-    // gives when that step passed in this run with the plugin on, and what dsh lacks otherwise. Without dsh it passes.
+    // dsh has no command for a skill and reads the folder itself, so this is the one unit install writes into a
+    // program's home. A folder with anything else, or whose SKILL.md is not install's, is refused.
     id: "dsh-skill",
     deps: [],
     hasAction: true,
@@ -949,9 +826,8 @@ const STEPS: readonly Step[] = [
       };
     },
   },
-  // One rules step per client (rules.ts): the block in the client's global instruction file, written only when named,
-  // never by `all`; Claude Code's reports only. No dependency: each asks itself whether the client has the server
-  // (rulesCheck), since dsh's comes from the layers dsh reads, not from its step's status.
+  // Written only when named, never by `all`. No dependency: each asks itself whether the client has the server, since
+  // dsh's comes from the layers dsh reads, not from its step's status.
   ...CLIENTS.map(
     (row): Step => ({
       id: ruleStepId(row),
@@ -962,9 +838,6 @@ const STEPS: readonly Step[] = [
     }),
   ),
   {
-    // Check: `herdr plugin list` includes agent-whisker. Action: `herdr plugin link <packages/herdr-plugin path>`.
-    // Depends on wrapper: the plugin manifest calls `agent-whisker` (through the launcher). Like herdr-pi, a Herdr TUI
-    // step (programGate).
     id: "herdr-plugin",
     deps: ["wrapper"],
     hasAction: true,
@@ -986,9 +859,7 @@ const STEPS: readonly Step[] = [
     },
   },
   {
-    // The Herdr app mod. The order of decisions and the action are herdr-mod.ts's inspectMod and installMod.
-    // Depends on wrapper: the mod calls agent-whisker through the launcher. The check only reads files and never runs
-    // herdr-app; herdr-app check runs only in the action.
+    // The check only reads files and never runs herdr-app; herdr-app check runs only in the action.
     id: "herdr-mod",
     deps: ["wrapper"],
     hasAction: true,
@@ -997,11 +868,8 @@ const STEPS: readonly Step[] = [
     },
   },
   {
-    // Check: packages/service's launchAgentState (plist present, content right, loaded; runs `/usr/bin/id -u` and
-    // `/bin/launchctl print …`). A plist there that install could not have written is refused (foreignPlist), so the
-    // action, which would boot out the service and write over it, does not run.
-    // Action: installService (writes the plist, `launchctl bootstrap`). Depends on wrapper and init: the plist calls the
-    // launcher and logs go into the data directory.
+    // A plist there that install could not have written is refused, so the action, which would boot out the service and
+    // write over it, does not run.
     id: "service",
     deps: ["wrapper", "init"],
     hasAction: true,
@@ -1044,11 +912,7 @@ const STEPS: readonly Step[] = [
   },
 ];
 
-/**
- * The service step on Windows, where nothing is installed for the service (it starts when needed): passes when the
- * launcher exists and the running service, if any, is not stale; a stale one is restarted (stop file, then start), which
- * the plan says. Without a launcher it fails, saying so; the wrapper step comes first.
- */
+/** Nothing is installed for the service on Windows: it starts when needed. */
 function windowsServiceCheck(s: StepContext): Checked {
   const host = s.ctx.host;
   if (!existsSync(s.wrapper)) {
@@ -1071,30 +935,22 @@ function windowsServiceCheck(s: StepContext): Checked {
   return { ok: false, detail: stale, plan: WINDOWS_RESTART_EQUIVALENT, refusal: null, run };
 }
 
-/** What two or more copies of the pi extension do, as the pi-package step and doctor say it. */
 export function piTwiceText(sources: readonly string[]): string {
   const command = `/${LAUNCHER_NAME}`;
   return `pi loads this extension ${sources.length} times, from ${sources.join(", ")}: ${command} becomes ${command}:1 and ${command}:2, and a plain ${command} goes to the model as a prompt`;
 }
 
-/** The default data directory (resolveHome's result without AGENT_WHISKER_HOME). */
 function defaultHome(host: Host): string {
   return resolveHome({}, host.homeDir);
 }
 
-/** How an existing launcher differs from the one install would write now (wrapperState's problem), as words. */
 const WRAPPER_PROBLEMS = {
   missing: "does not exist",
   differs: "differs from the wrapper install writes now",
   "not-executable": "is not executable",
 } as const;
 
-/**
- * What a rewrite of an existing launcher (facts) leaves out, since the new one carries only the installing
- * environment's settings: its data directory when home is now the default (the carried values are kept, keptText),
- * and each variable it carries that install no longer writes (a setting no longer read, such as the rerank second
- * stage's) and the environment does not set. Pure.
- */
+/** The new launcher carries only the installing environment's settings. */
 function leftOut(host: Host, home: string, facts: WrapperFacts | null): string[] {
   if (facts === null) return [];
   const written = new Set<string>([...CARRIED, RERANK_ENV.key, AGENTS_ENV, "AGENT_WHISKER_HOME"]);
@@ -1104,12 +960,6 @@ function leftOut(host: Host, home: string, facts: WrapperFacts | null): string[]
   ];
 }
 
-/**
- * What the new launcher keeps from the old one (wrapperContent's keep rule): each carried
- * value the installing environment does not set, and the agent list when this process took it from the launcher's line
- * (from); a list the launcher carries that came in the environment is said as carried. "" when there is nothing to say.
- * Pure.
- */
 function keptText(
   host: Host,
   facts: WrapperFacts | null,
@@ -1129,10 +979,8 @@ function keptText(
 }
 
 /**
- * The wrapper step's sentence for launchers that are in place but that the login shell does not find by name (a new
- * macOS account has no ~/.local/bin on its PATH): that folder is not on the PATH, with the line that adds it for zsh,
- * the default login shell there; on Windows, the PowerShell line that adds it to the user's PATH, for a person to run. "" when the shell finds the launcher, or cannot tell. Asked only once the launcher is
- * in place, since `command -v` finds no file that is not there and s.lookup keeps its first answer for the run.
+ * A new macOS account has no ~/.local/bin on its PATH. Asked only once the launcher is in place, since `command -v`
+ * finds no file that is not there and s.lookup keeps its first answer for the run.
  */
 function notFoundText(s: StepContext): string {
   const found = s.lookup(LAUNCHER_NAME);
@@ -1159,14 +1007,7 @@ function notFoundText(s: StepContext): string {
   return `${reason}; for ${shell}: ${line}, then open a new terminal`;
 }
 
-/**
- * A step for one program (the Herdr TUI steps, pi-package, each client step) first checks for that program:
- * - Absent: the check passes, ok, with message absent, running no external command. This keeps the rule that a
- *   passing check is ok and a second run has no action.
- * - Unknown: the check fails and the action does not run (the check did not complete); the message gives the command
- *   that failed.
- * - Present: returns null and the step checks as usual.
- */
+/** Absent passes with no external command, so a second run has no action. Unknown fails with no action. */
 function programGate(s: StepContext, program: string, absent: string): Checked | null {
   const found = s.lookup(program);
   if (found.kind === "missing") return { ok: true, detail: absent, ...NO_ACTION };
@@ -1174,15 +1015,6 @@ function programGate(s: StepContext, program: string, absent: string): Checked |
   return null;
 }
 
-/**
- * A client step's check, the first of these that applies:
- * 1. the client's program is not installed: nothing to do (programGate);
- * 2. a patch row (dsh): decided by the layers dsh reads alone (dshCheck);
- * 3. Magpie is installed and its entry cannot be read: not finished, no action;
- * 4. Magpie's entry lists the client: through Magpie, Magpie's entry checked field by field (throughMagpie);
- * 5. --via magpie: given to Magpie, unless the client has its own entry (askedForMagpie);
- * 6. otherwise direct, through the client's own command (direct).
- */
 function clientCheck(s: StepContext, row: ClientRow): Checked {
   const checked = clientCheckOn(s, row);
   // A row whose entry nobody has seen the program run on Windows (windowsUnverified) says so there.
@@ -1215,7 +1047,6 @@ function clientCheckOn(s: StepContext, row: ClientRow): Checked {
   return direct(s, row);
 }
 
-/** What a Magpie route answers on Windows: nothing is checked beyond reading Magpie's entry, and nothing is run. */
 function notOnWindowsMagpie(what: string): Checked {
   return {
     ok: false,
@@ -1225,11 +1056,7 @@ function notOnWindowsMagpie(what: string): Checked {
   };
 }
 
-/**
- * A client Magpie serves (or is to serve: wanted holds the names it must list then). Only the entry's command and the
- * wrong fields matter; the client's own configuration is Magpie's to write. The action reconciles Magpie's entry
- * (mcp.ts's applyMcp) and forgets the entry read, so the check after it reads again.
- */
+/** The client's own configuration is Magpie's to write. The action forgets the entry read, so the check reads again. */
 function throughMagpie(s: StepContext, row: CommandRow, entry: McpEntry, wanted: readonly string[]): Checked {
   const host = s.ctx.host;
   const run = () => {
@@ -1270,10 +1097,7 @@ function throughMagpie(s: StepContext, row: CommandRow, entry: McpEntry, wanted:
   };
 }
 
-/**
- * --via magpie for a client Magpie does not list yet: refused without Magpie, or when the client has its own entry
- * (Magpie would write over it); otherwise Magpie's entry is added, or given the client's names.
- */
+/** Refused when the client has its own entry: Magpie would write over it. */
 function askedForMagpie(s: StepContext, row: CommandRow, magpie: MagpieView): Checked {
   const host = s.ctx.host;
   if (magpie.kind === "none") {
@@ -1311,11 +1135,7 @@ function askedForMagpie(s: StepContext, row: CommandRow, magpie: MagpieView): Ch
   };
 }
 
-/**
- * Direct registration: the client's own entry (clients.ts's lookClient) runs the launcher with `mcp`, or there is none
- * and the action is the row's add command (run in an empty directory, as the check is), or it runs something else and
- * install neither replaces nor removes it, naming the row's remove command.
- */
+/** Something else is neither replaced nor removed. */
 function direct(s: StepContext, row: CommandRow): Checked {
   const host = s.ctx.host;
   const wanted = mcpArgv(host, s.wrapper);
@@ -1345,14 +1165,7 @@ function direct(s: StepContext, row: CommandRow): Checked {
   };
 }
 
-/**
- * The dsh step: the layers dsh reads hold the entry (ok, a disabled
- * one said so), or the home layer is written when it does not exist; anything else is refused with what to do, since
- * install edits no file it did not write and replaces no entry. Magpie's list only adds a note. --via magpie does not
- * apply. The action writes the home layer (dsh.ts's writeHomeLayer), the check after it reads the layers again. The
- * temporary files a cut-off write of the home layer left (lookDsh's leftover) are removed by that action, or, where the
- * layers already serve dsh, by an action of their own.
- */
+/** install edits no file it did not write and replaces no entry. */
 function dshCheck(s: StepContext, row: PatchRow): Checked {
   const host = s.ctx.host;
   const magpie = s.magpie.get();
@@ -1418,27 +1231,20 @@ function dshCheck(s: StepContext, row: PatchRow): Checked {
   };
 }
 
-/** What dsh needs once the home layer changed: its plugins are read at start. */
 export const DSH_RESTART = "dsh loads the plugin when it next starts: restart it";
 
-/** The row install writes for this machine: this checkout's plugin, the launcher and taskstate of the wrapper step. */
 function wantedRow(s: StepContext): PluginRow {
   return { file: DSH_PLUGIN_FILE, launcher: s.wrapper, taskstate: taskstatePathOf(s.ctx.host) };
 }
 
-/** The clause on profiles whose own file has a plugin row, which serves only them; "" for none. */
 function profileRows(state: PluginState): string {
   if (state.profiles.length === 0) return "";
   return `the patch ${state.profiles.length === 1 ? "file" : "files"} of ${state.profiles.length === 1 ? "profile" : "profiles"} ${state.profiles.join(", ")} ${state.profiles.length === 1 ? "has" : "have"} a plugin row, which serves only ${state.profiles.length === 1 ? "that profile" : "those profiles"}`;
 }
 
 /**
- * The dsh-plugin step's check: ok for the row install writes, enabled (its unit
- * on) or disabled by a person (unitOff); an action for a home layer that is absent while no layer holds the server's
- * entry (the whole text, the entry with the row) or that is exactly install's text (the row written in, the entry's
- * command kept); refused with the line to add or the line to replace for a file of a person's or a home layer that is
- * a symbolic link (written over, the link would become a plain file), and for an absent home layer while a profile has
- * its own entry, which a home layer with the entry would load twice.
+ * A home layer that is a symbolic link is refused: written over, the link would become a plain file. So is an absent
+ * home layer while a profile has its own entry, which a home layer with the entry would load twice.
  */
 function dshPluginCheck(s: StepContext): Checked {
   const gate = programGate(s, CLIENT.dsh.program, programAbsent(CLIENT.dsh.program));
@@ -1524,13 +1330,8 @@ function dshPluginCheck(s: StepContext): Checked {
 }
 
 /**
- * A rules step's check: nothing for a client that is not installed, only
- * the reason for Claude Code (naming the plugin's start line as given only when claude-plugin passed in this run with
- * the plugin on), and for a program whose unit (its row's) passed in this run with the unit on (gives), no block: a
- * block in any file it could read is a second copy, refused with the remove command. Otherwise nothing written for a
- * client without the server, which for a command row is its MCP step having passed in this run (done) and for dsh an
- * entry in a layer dsh reads (the every or profiles state, not Magpie's list); then rules.ts's lookRule decides, the
- * action is its write, and the step says why the block is offered (the unit is not on).
+ * A block in any file a program with its unit on could read is a second copy, refused with the remove command. For dsh
+ * the server counts when a layer dsh reads holds its entry, not Magpie's list.
  */
 function rulesCheck(
   s: StepContext,
@@ -1592,18 +1393,7 @@ function rulesCheck(
   };
 }
 
-/**
- * The herdr-mod step's check: turns herdr-mod.ts's inspectMod into Checked.
- * - No app: ok, with programAbsent(HERDR_APP_NAME). Unknown: fails, no action.
- * - HERDR_APP_HOME is relative, the app directory is missing or not a folder, the source cannot be read, or the target
- *   was not written by this step: fails with a refusal. When not named the refusal goes into the pending message; when
- *   named it is failed (runStep).
- * - Not installed or outdated: fails with an action (installMod); plan is empty and the message says in one sentence
- *   what will be done (the temporary folder name is random).
- * - All three files byte-identical: ok.
- * With an app present, the message always names the app directory used. Read-only: the three source files are each
- * read into memory once per check, and run installs that same copy.
- */
+/** The three source files are each read into memory once per check, and run installs that same copy. */
 function herdrModCheck(s: StepContext): Checked {
   const host = s.ctx.host;
   const seen = inspectMod(s.lookup(HERDR_APP), host.env, host.homeDir, s.modSource);
@@ -1661,15 +1451,7 @@ function herdrModCheck(s: StepContext): Checked {
   };
 }
 
-/**
- * Runs every step in the step table's order (STEP_IDS) under the dependency and authorisation rules and returns each
- * step's result.
- * Parameters: s, see StepContext; named is the set of steps whose actions run this time (named by --apply; empty for
- * --dry-run).
- * Does not throw: errors from checks and actions become the step's message (a check error: not passed, action not
- * run; an action error: failed).
- * Side effects: only the actions of steps that are named, have passing dependencies and failed their check.
- */
+/** Does not throw: errors from checks and actions become the step's message. */
 export function runSteps(s: StepContext, named: ReadonlySet<StepId>): StepReport[] {
   const final = new Map<StepId, StepStatus>();
   const on = new Set<StepId>();
@@ -1683,14 +1465,8 @@ export function runSteps(s: StepContext, named: ReadonlySet<StepId>): StepReport
   return reports;
 }
 
-/** The steps that have no action: naming one in `--apply` or `--remove` is a usage error. */
 export const NO_ACTION_STEPS: readonly StepId[] = STEPS.filter((step) => !step.hasAction).map((step) => step.id);
 
-/**
- * One step: check → (not passed, named, dependencies passed, not refused) run the action → check again. Returns the
- * report and whether the step passed with its unit switched off (Checked's unitOff); on holds the steps that passed
- * with their unit on.
- */
 function runStep(
   step: Step,
   s: StepContext,
@@ -1758,16 +1534,11 @@ function runStep(
   return report({ id, status: "failed", detail: `still not done after the action: ${second.detail}`, commands: ran });
 }
 
-/** Only ok and applied count as passed (dependencies see earlier steps' state after this run). */
 function passed(status: StepStatus | undefined): boolean {
   return status === "ok" || status === "applied";
 }
 
-/**
- * The pending message (which lists the commands to run): the current state; the reason when the action would be
- * refused; otherwise the commands to run and how to name the step, `agent-whisker install --apply <id>`, with caution
- * last, so after reading what will run and how to name it the reader sees what else it touches.
- */
+/** caution goes last, so after reading what will run the reader sees what else it touches. */
 function pendingDetail(id: StepId, checked: Checked): string {
   if (checked.refusal !== null) return joinParts([checked.detail, checked.refusal]);
   const would = checked.plan.length === 0 ? [] : [`would run: ${checked.plan.map(shellLine).join("; ")}`];
@@ -1779,7 +1550,6 @@ function pendingDetail(id: StepId, checked: Checked): string {
   ]);
 }
 
-/** Runs a step's check; if the check throws (unreadable file, data directory in maintenance, launchctl not answering, …) it counts as not passed, the action does not run, and the message is that error. */
 function safeCheck(step: Step, s: StepContext, done: (id: StepId) => boolean, gives: (id: StepId) => boolean): Checked {
   try {
     return step.check(s, done, gives);
@@ -1789,7 +1559,6 @@ function safeCheck(step: Step, s: StepContext, done: (id: StepId) => boolean, gi
   }
 }
 
-/** Joins message parts with `; `, dropping empty ones. */
 export function joinParts(parts: readonly string[]): string {
   return parts.filter((part) => part !== "").join("; ");
 }
