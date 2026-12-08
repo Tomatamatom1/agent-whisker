@@ -39,7 +39,7 @@ Claude Code 插件 `agent-whisker`。它让 agent 看到自己手上任务的状
 
 每次运行都会自动记下（无需传任何参数）启动目录的 git 提交（`HEAD`），以及当时已跟踪的文件有没有未提交的改动；不在 git 工作树里或没有 `git` 时，两者都是 null。`facts` 在每次运行的那一行显示它们；一条预期的可用通过运行起始于不同的提交或带有未提交的改动时，它也会指出来。这些只用于显示，从不作为拒绝 `met` 的理由。
 
-`taskstate list` 列出所有任务，连同各自的状态（`open`、`held`、`parked` 或 `closed`）和目标；`taskstate where` 打印存放任务状态的目录。`list`、`show [<T>]`、`facts [<T>]` 和 `where` 接受 `--json`，打印一行 JSON，其中含 `"schema": 1`，供 `agent-whisker tui` 这样的程序读取。`facts --json` 对每条预期给出 `facts` 打印的那个判定：`runs`、`passing`、`usable`、`seenRed`、`changed`、`failed`、`reasons` 和 `canBeMet`。`show --json` 给出同样的内容，外加每条预期最新的结论，带 `stale`（结论之后又记录了这条预期的运行，或者结论是 `met` 而这条预期现在已不能判为达成）和 `selfReview`（它依据中的每一次运行都由写结论者本身记录，即同一会话、同一 Agent，没有其他写入者的运行作为支撑）。不带 `--json` 时，这些命令打印的内容不变。
+`taskstate list` 列出所有任务，连同各自的状态（`open`、`held`、`parked` 或 `closed`）和目标；`taskstate where` 打印存放任务状态的目录。`list`、`show [<T>]`、`facts [<T>]` 和 `where` 接受 `--json`，打印一行 JSON，其中含 `"schema": 1`，供 `agent-whisker tui` 这样的程序读取。`facts --json` 对每条预期给出 `facts` 打印的那个判定：`runs`、`passing`、`usable`、`seenRed`、`changed`、`failed`、`reasons` 和 `canBeMet`。`show --json` 给出同样的内容，外加每条预期最新的结论，带 `stale`（结论之后又记录了这条预期的运行，或者结论是 `met` 而这条预期现在已不能判为达成）和 `selfReview`（它依据中的每一次运行都由写结论者本身记录，即同一会话、同一 Agent，没有其他写入者的运行作为支撑）。`list --json` 给每条预期标出 `void`：它最新的通过运行已不算数、也没有别的运行算数时为 `changed` 或 `failed`，否则为 `null`。不带 `--json` 时，这些命令打印的内容不变。
 
 `taskstate show [--json] --session <id>` 供会话之外的程序使用：它打印 `show <T>` 对下面这个任务所打印的内容，即该会话的会话文件所附着的未关闭任务，否则是该会话最后写入的那条条目所属的任务；会话没有任务、`<id>` 不是安全的 id、或同时给出任务 id 或 `--task` 时退出码为 1。它不写入任何内容，忽略运行它的 shell 自己的会话，也绝不退回到“唯一的未关闭任务”。只有 `show` 接受 `--session`。
 

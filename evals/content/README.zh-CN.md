@@ -33,12 +33,11 @@ evals/content/
     validate.py           # 检查题目格式，以及每行证据是否恰好出现一次（会复制进工作目录）
     run_eval.py           # 每道题用四种问法搜索，并给命中打分
     explore_eval.py       # 测量探索题：要收集的文档盖到了多少
-    rerank_eval.py        # 用评判模型重排 50 个词法候选，比较几种排序
     freeze_candidates.py  # 把每道题的词法候选连同标签保存一次
     score_candidates.py   # 用一个模型给冻结的候选打分，保存每个分数（不加 --send 时只演练）
     tune_threshold.py     # 用保存的分数离线调阈值并检查
     probe_context.py      # 用第二套盲写的查询再搜一遍
-    probe_rankers.py      # 在同一批候选上，拿本地交叉编码器和评判模型对比
+    probe_rankers.py      # 在 probe_context.py 保存的候选上运行本地交叉编码器
     probe_tables.py       # 存有表格证据的那一页，能不能回答对应的问题
     probe_agent.py        # 让对话模型通过 MCP 服务自己选文档库工具
     corpus.py             # 由标示找到原文件的唯一一处
@@ -147,9 +146,7 @@ python3 -I evals/content/tools/explore_eval.py "$W/explore.json"
 
 哈希取自给定的 `--state-db`：`documents.current_version` 按 `max_tier`、`scope`、`doc_id` 和 `version` 连接到 `versions.source_hash`。这是导入文件本身字节的哈希，不是抽取文本的哈希；文档目录和检索的回答里都没有它。来源没有哈希或有好几个、数据库读不了、`also` 的形状不对，运行都会停下，而不是算作未命中。
 
-`rerank_eval.py` 另外保留一种更早、更宽的分数：任何文档的块，只要逐字包含一行证据就算。它和同一原文件的分数不是一回事，两者不能混用。
-
-两个脚本都只给返回了合法 `hits` 数组的检索打分；空数组算未命中。检索退出码不是零、返回的 JSON 不合法或命中形状不对，运行就停下。所以故障永远不会被算成未命中，也只有完整的运行（退出码 0）才能拿来比较。
+`run_eval.py` 只给返回了合法 `hits` 数组的检索打分；空数组算未命中。检索退出码不是零、返回的 JSON 不合法或命中形状不对，运行就停下。所以故障永远不会被算成未命中，也只有完整的运行（退出码 0）才能拿来比较。
 
 ## 上下文占用
 
@@ -191,7 +188,7 @@ done
 `packages/core/src/rerank.ts` 里的 `RERANK_THRESHOLD = 0.5` 只是读评判模型回答时的缺省值，没有在你的文档库上调过。下面三个工具照 Husain 和 Saha 的 [How To Use Decision Models for Evals](https://hamel.dev/blog/posts/decision-model-evals/) 来做：先定最低要求，再用保存的分数做交叉验证调阈值，然后看分数能不能当概率读，最后权衡成本。调阈值不发任何请求。每个输出都含有段落文本或题号，所以都放在仓库之外的目录里。
 
 1. **`freeze_candidates.py <W> <F> --store <store copy> --mode agent|zh+agent|zh|en`** 用这个检出目录的 CLI，在给定的存储上（`AGENT_WHISKER_HOME`；缺省存储 `~/.agent-whisker` 会被拒绝）把每道题搜一次：带 `--no-rerank` 和 `AGENT_WHISKER_RERANK=off`，取 50 条，按文本哈希去重，保留第一次出现的名次。每个候选有两个标签：`strict`（来源相同，区间和证据重叠）和 `any`（`strict`，或者文本逐字包含一行证据）。它把 `candidates.jsonl`、`pools.jsonl`、`unanswerable.jsonl`（每个候选池去掉 `any` 为真的条目，作为一组文档库答不了的题）和 `freeze.json` 写进 `F`；目录权限是 0700，文件是 0600。检索失败、索引落后、有块被丢掉，或者重排生效了，它都会停下，什么也不写。CLI 最多返回 50 条，所以无答案的候选池不会补齐。
-2. **`score_candidates.py <F> --name <arm> --backend gateway|rerank --query zh|en|agent|both [--questions <W>/questions.jsonl]`** 缺省只演练：数出要发多少个请求，估算它们的输入 token。真的发送需要 `--send` 和 `--max-calls N`，发满 N 个就停；花费由你的服务端点决定。端点和模型用 `--url` 和 `--model` 指定（或者 `EVAL_SCORE_URL` 和 `EVAL_SCORE_MODEL`）；bearer 密钥从 `--key-env` 指定的变量里读（缺省 `EVAL_SCORE_KEY`），不会打印，也不会写进文件。`gateway` 发送的内容和 `rerank.ts` 发给[评判网关](../../packages/core/README.zh-CN.md#评判网关)的逐字节相同，每个请求一个候选；`rerank` 发送 `{model, query, documents}`，每道题一个请求。只发送 `open` 层级的段落。分数追加到 `F/scores-<arm>.jsonl`，每行记下题目、候选、分数、输入 token、用时、后端、模型和问法；运行可以接着上次继续，失败的调用下次会重试。分数文件的后端既不是 `gateway` 也不是 `rerank` 时，这个工具和 `tune_threshold.py` 都会停下，并给出文件名和行号。
+2. **`score_candidates.py <F> --name <arm> --query zh|en|agent|both [--questions <W>/questions.jsonl]`** 缺省只演练：数出要发多少个请求，估算它们的输入 token。真的发送需要 `--send` 和 `--max-calls N`，发满 N 个就停；花费由你的服务端点决定。端点和模型用 `--url` 和 `--model` 指定（或者 `EVAL_SCORE_URL` 和 `EVAL_SCORE_MODEL`）；bearer 密钥从 `--key-env` 指定的变量里读（缺省 `EVAL_SCORE_KEY`），不会打印，也不会写进文件。它发送的内容和 `rerank.ts` 发给[重排服务](../../packages/core/README.zh-CN.md#重排)的逐字节相同，即 `{model, query, documents}`，每道题一个请求。只发送 `open` 层级的段落。分数追加到 `F/scores-<arm>.jsonl`，每行记下题目、候选、分数、输入 token、用时、后端、模型和问法；运行可以接着上次继续，失败的调用下次会重试。分数文件的后端不是 `rerank` 时，这个工具和 `tune_threshold.py` 都会停下，并给出文件名和行号。
 3. **`tune_threshold.py <F> <scores file>... [--final]`** 按每种 `kind` 留出五分之一的题（固定种子），只有加 `--final` 才在上面评估；其余的题做重复的五折交叉验证。它报告这些内容：排序（按分数重排后的前 3 和前 8，以及和词法顺序比较的胜负）；留不留一段（召回不低于下限的最高阈值，留出部分上的精确率、召回率和 F1，并排列出 0.50 时的同样数字）；能不能说“文档库里没有答案”（有答案的题被错误拒答的数量，以及无答案集上的拒答）；校准（Brier 分数、五组可靠性、在折外拟合的 Platt 缩放）；以及成本。达不到下限的切分记为不可行，下限从不放宽。它写出 `report.json`、`report.txt`（只含数字和题号）和 `review-labels.jsonl`，后者列出分数最高的负例，供人工核对标签。
 
 阈值只对产生这些分数的模型版本成立。打分要用固定的版本号，不要用会跳到新版本的别名；模型换了就重新打分。每一行分数都记有模型名。
@@ -199,7 +196,7 @@ done
 ```sh
 F="/absolute/path/outside/the/repository/agent"
 python3 -I evals/content/tools/freeze_candidates.py "$W" "$F" --store "${EVAL_STORE_COPY:?a copy of the store}" --mode agent
-python3 -I evals/content/tools/score_candidates.py "$F" --name judge-zh --backend gateway --query zh   # 演练
+python3 -I evals/content/tools/score_candidates.py "$F" --name judge-zh --query zh   # 演练
 # 然后：... --send --max-calls <limit> --url <endpoint> --model <version>
 python3 -I evals/content/tools/tune_threshold.py "$F" "$F/scores-judge-zh.jsonl"
 ```
@@ -209,18 +206,18 @@ python3 -I evals/content/tools/tune_threshold.py "$F" "$F/scores-judge-zh.jsonl"
 每个实验回答一个关于这些工具的问题；每个脚本的开头写着它的用法。
 
 - **`probe_context.py <W> <store copy> [--rows FILE] [--candidates FILE]`** 用每道题的 `zh` 原文和 `agent` 查询检索；对 `probe_blind.json` 里的题，再用 `zh` 原文和盲写的查询检索。它按三条规则报告在第 1、3、8、20、50 名之内找到了多少：上面的命中规则、块里含有一行证据，以及在正确的文档里找到所有证据行。`--candidates` 把盲写题去重后的候选保存下来，供 `probe_rankers.py` 使用。
-- **`probe_rankers.py <candidates> <out> --model <ONNX directory> | --judge`** 用本地交叉编码器，或者用评判模型给同一批候选打分。评判模型的地址是 `--url`（或 `EVAL_SCORE_URL`），模型是 `--judge-model`（或 `EVAL_SCORE_MODEL`），密钥在 `--key-env` 指定的变量里（缺省 `EVAL_SCORE_KEY`）。它报告证据在深度 10、20 和 50 时的名次，只接受 `EVAL_SOURCE_PREFIX` 之下、`open` 层级、用户作用域的文档。
+- **`probe_rankers.py <candidates> <out> --model <ONNX directory>`** 用本地交叉编码器给同一批候选打分，报告证据在深度 10、20 和 50 时的名次，只接受 `EVAL_SOURCE_PREFIX` 之下、`open` 层级、用户作用域的文档。
 - **`probe_tables.py <W> <out> --ids ID,… [--ask] [--anchors-only]`** 取出指定的表格题，找出每行证据所在的页。加 `--ask` 时，它把问题连同那一页交给对话模型：一次是 `pdftotext` 的普通输出，一次加 `-layout`（加 `--anchors-only` 时只给证据行）。端点是一个兼容 OpenAI 的 chat completions 地址：`--url`（或 `EVAL_CHAT_URL`）、`--model`（或 `EVAL_CHAT_MODEL`），密钥在 `--key-env` 指定的变量里（缺省 `EVAL_CHAT_KEY`）。
 - **`probe_agent.py <store copy> <out>`** 把 MCP 服务的三个文档库工具交给对话模型，让它完成 `probe_agent.json` 里的每个任务：最多四轮工具调用，每轮最多两次。对话端点的设置和 `probe_tables.py` 相同。它把每个任务、三个工具的说明和服务的回答原样发给这个端点，所以存储里只能有 `EVAL_SOURCE_PREFIX` 之下的文档，不能有收集来的会话（运行过 `sessions sync` 的存储会被拒绝），这样你的其他文档和会话都不会被发出去。它显示的是工具能不能被用上、模型怎样用它们，不是成功率。
 
-`rerank_eval.py` 从 `EVAL_SCORE_URL`、`EVAL_SCORE_MODEL` 和 `EVAL_SCORE_KEY` 读取评判模型的设置，只把 `open` 层级的段落发给它，和 core 的重排一样；其他层级的段落不打分，留在原来的位置。没有哪个脚本带缺省的端点、模型或密钥；没有端点和模型时，它会在发出第一个请求之前停下。
+没有哪个脚本带缺省的端点、模型或密钥；没有端点和模型时，它会在发出第一个请求之前停下。
 
 ## 前提与尚未具备的部分
 
 - **没有示例数据。** 没有示例数据目录，没有替你为 `manifest.jsonl` 挑选文档的工具，也没有起草题目或证据行的工具：这些都要你按上面的说明自己写。
 - **只支持 PDF。** `prepare.py` 用 `pdftotext` 抽取；由 Markdown、DOCX 或其他文件组成的文档库，用这套工具现在的样子评测不了。
 - **`zh` 必须是中文。** `validate.py` 要求 `zh` 题目含有中文，`en` 和 `agent` 查询不含中文：这套工具是为用中文提问、文档大多是英文的人写的。换一对语言，就得改这些检查，还有 `probe_agent.py` 和 `probe_tables.py` 用中文写的系统提示。
-- **用的是安装好的启动脚本。** `explore_eval.py`、`probe_agent.py`、`probe_context.py` 和 `rerank_eval.py` 按 `~/.local/bin/agent-whisker` 这个路径运行它，`run_eval.py` 不加 `--checkout-cli` 时也一样；只有 `freeze_candidates.py` 总是运行这个检出目录里的 CLI。
+- **用的是安装好的启动脚本。** `explore_eval.py`、`probe_agent.py` 和 `probe_context.py` 按 `~/.local/bin/agent-whisker` 这个路径运行它，`run_eval.py` 不加 `--checkout-cli` 时也一样；只有 `freeze_candidates.py` 总是运行这个检出目录里的 CLI。
 - **缺省值按一套题设定。** `tune_threshold.py --max-false-refusal` 缺省是 3/124，即一套 124 道题里允许三次错误拒答；请传入适合你那套题的比例。
 - **结果归你自己。** 这里没有任何东西会上传；你产生的东西也都不该进仓库：数据目录、工作目录和输出都放在仓库之外。
 
@@ -229,12 +226,12 @@ python3 -I evals/content/tools/tune_threshold.py "$F" "$F/scores-judge-zh.jsonl"
 全部是合成的，不用语料、存储、CLI、网络或模型：
 
 ```sh
-python3 -I evals/content/tools/test_search.py        # run_eval.py 和 rerank_eval.py 的打分，explore_eval.py 的上下文占用
+python3 -I evals/content/tools/test_search.py        # run_eval.py 的打分，explore_eval.py 的上下文占用
 python3 -I evals/content/tools/test_corpus.py        # 由标示找到原文件；准备工作目录
 python3 -I evals/content/tools/test_saved_scores.py  # freeze、score 和 tune
 python3 -I evals/content/tools/test_endpoints.py     # 端点、模型和密钥的设置；导航文件的匹配规则
 ```
 
-`test_saved_scores.py` 把 `gateway` 的请求体和 `node` 通过 `rerank.ts` 生成的请求体逐字节比较。
+`test_saved_scores.py` 把重排请求体和 `node` 通过 `rerank.ts` 生成的请求体逐字节比较。
 
 CI 在 `pnpm run check` 之后运行这四个测试，命令是 `python3 -I -B -m unittest discover -s evals/content/tools -p 'test_*.py'`；改了工具之后请手动运行。
