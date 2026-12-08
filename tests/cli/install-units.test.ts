@@ -502,7 +502,11 @@ test("codex-plugin: a listing that answers past its bound names Codex's own refr
 
   machine.failNext((line) => line === CODEX_LIST.join(" "), { code: null });
   const row = await doctorRow(host, "codex-plugin");
-  assert.equal(row?.detail, `cannot tell whether Codex has the agent-whisker plugin: ${late}`);
+  // doctor waits far less than install does for the same listing, and says it gave up on that command
+  assert.match(
+    row?.detail ?? "",
+    /^cannot tell whether Codex has the agent-whisker plugin: codex plugin list --json did not finish/,
+  );
 
   // A codex that could not start is not said to be refreshing.
   machine.failNext((line) => line === CODEX_LIST.join(" "), { code: 127 });
