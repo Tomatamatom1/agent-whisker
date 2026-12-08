@@ -1,46 +1,29 @@
 // agent-whisker mod for the Herdr app
-// Herdr's agent-whisker mod: a dialog showing this device's local agent-whisker status.
 // Keep the marker as the first line: the installer uses it to recognize its own mod directory.
-// This file only wires focus, commands, status.js rows and Refresh/Close buttons.
-// Keep command selection, result classification and row/tone decisions in status.js: app-only imports
-// cannot load in Node, so tests can only check this file statically.
-// Open with mod.open and { "name": "agent-whisker" }. mod.json's place: none prevents docking;
-// overlay permits a 560×360 dialog. No key binding is prescribed.
+// Keep decisions in status.js: app-only imports cannot load in Node, so tests can only check this file statically.
 // Import only gpui-kit, gpui-base, herdr and ./status.js; no Node APIs, timers or top-level await.
-// Run async work inside cx.spawn. Never retain cx for later; each callback uses its own context.
+// Never retain cx for later; each callback uses its own context.
 // Fetch on open and Refresh, never poll: each redraw repaints the entire window.
-// While loading show one row and ignore Refresh. In checking() mode, skip file reads/exec and
-// render status.js SAMPLE through the real rendering path instead.
 
 import { h_flex, v_flex } from "gpui-base";
 import { div, View } from "gpui-kit";
 import { checking, closeOverlay, exec, focused, home, props, readTextFile, spaces, theme } from "herdr";
 import { callOf, linesOf, outcomeOf, SAMPLE } from "./status.js";
 
-/** Loading result, with the same { outcome, project } shape as fetched data so rendering needs one path. */
 const LOADING = Object.freeze({ outcome: Object.freeze({ kind: "loading" }), project: "none" });
 
-/**
- * Format Unix milliseconds as local HH:MM:SS for linesOf's timeOf.
- * Use the device's local clock for the dialog; tests supply a fake formatter.
- */
 function clock(ms) {
   const at = new Date(ms);
   return [at.getHours(), at.getMinutes(), at.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":");
 }
 
-/** Map tones to theme colors only: normal = foreground, warn = ansi3, error = ansi1. */
 function toneColor(t, tone) {
   if (tone === "error") return t.ansi1;
   if (tone === "warn") return t.ansi3;
   return t.foreground;
 }
 
-/**
- * Fetch once and return outcomeOf's result. Never rejects: classify every rejected call.
- * Read the wrapper first; null means missing, with no exec. Otherwise use callOf's arguments
- * and timeout. Pass cwd through --cwd, not exec's cwd option. Treat readTextFile rejection as no response too.
- */
+/** Never rejects. */
 async function fetchOutcome(call) {
   let wrapperText;
   try {
@@ -57,28 +40,19 @@ async function fetchOutcome(call) {
   }
 }
 
-/**
- * Dialog instance, created per open. init runs once; render reruns on cx.notify, theme or live-data changes.
- * this.shown holds { outcome, project }: LOADING, fetched result or SAMPLE during checks.
- * this.busy marks an in-flight fetch and suppresses additional Refresh clicks.
- */
 export default class AgentWhiskerStatus extends View {
   init(_props, cx) {
     this.busy = false;
     this.shown = LOADING;
     if (checking()) {
-      // Checks render fixed data without commands/files, so installer checks never run agent-whisker as a side effect.
+      // Installer checks must never run agent-whisker as a side effect.
       this.shown = SAMPLE;
       return;
     }
     this.start(cx);
   }
 
-  /**
-   * Start a fetch unless one is active; return true if started. Snapshot focus/spaces synchronously
-   * for callOf, then await only inside cx.spawn, using that task's cx to redraw. Do not notify here:
-   * init cannot call cx.notify; the Refresh event callback does so itself.
-   */
+  /** Does not notify: init cannot call cx.notify, and the Refresh callback does so itself. */
   start(cx) {
     if (this.busy) return false;
     this.busy = true;
@@ -89,7 +63,7 @@ export default class AgentWhiskerStatus extends View {
       try {
         outcome = await fetchOutcome(call);
       } catch (rejection) {
-        // fetchOutcome never rejects, but reset busy even on unexpected errors so Refresh cannot stay disabled forever.
+        // So that Refresh cannot stay disabled forever.
         outcome = outcomeOf({ rejection });
       }
       this.shown = { outcome, project: call.project };
@@ -99,16 +73,11 @@ export default class AgentWhiskerStatus extends View {
     return true;
   }
 
-  /** Refresh: redraw immediately on starting a fetch to show loading; ignore clicks during a fetch. */
   refresh(cx) {
     if (this.start(cx)) cx.notify();
   }
 
-  /**
-   * Render title, status.js label/value rows and two bottom buttons. Use theme names: muted labels,
-   * tone-based values, popover background, raised/input/hover/solid/solid_foreground buttons and dim
-   * subtitle, following the built-in machine-add. The middle scrolls for long/many rows; buttons stay at the bottom.
-   */
+  /** Theme names follow the built-in machine-add dialog. */
   render() {
     const t = theme();
     const lines = linesOf(this.shown.outcome, { project: this.shown.project, timeOf: clock });
