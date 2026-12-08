@@ -1,16 +1,5 @@
-// `agent-whisker read <doc id>` by one locator, as MCP library_read: --chunk (a search hit's chunk, cut on chunk
-// boundaries; core returns `chunks`), --page (a physical PDF page; core returns `pages`) or --section, each widened by
-// --before/--after in its own unit; --from (a next a cut read returned); or the byte range --start/--end, which MCP
-// leaves out. Given several, core reads by the first of --from, --start/--end, --chunk, --page and --section and names
-// the others, which the text output prints. No locator reads from the start; --outline adds the outline, or alone
-// prints only the outline.
-//
-// The view is the current project plus user, or user alone when no project is found; the tier ceiling is personal
-// (currentView in store-access.ts). Arguments go to store.readSection as given: this file only checks that the integer
-// options are non-negative integers (otherwise a usage error, exit code 2); a malformed --from, ranges and an
-// out-of-range page or section index are checked by core and reported as InvalidArgument (exit code 1), and a
-// --max-bytes below 4 is raised to it. A missing document or version is NoSuchDocument, exit code 1; for a document
-// `document remove` took out, whatever version is asked, its message names the `document restore` command.
+// --start/--end is a locator MCP leaves out. Given several locators, core reads by the first and names the others,
+// which the text output prints. Ranges and indexes are checked by core (InvalidArgument), so MCP and the CLI agree.
 import { type ReadSectionResult, type Store, StoreError } from "@agent-whisker/core";
 import { type Command, displayField, EXIT, integerOption, listOf, parseCommandArgs, writeResult } from "../command.ts";
 import { currentView, type View, withStore } from "../store-access.ts";
@@ -29,22 +18,7 @@ const OPTIONS = {
   outline: { type: "boolean" },
 } as const;
 
-/**
- * The `read` entry in the command table.
- *
- * Output:
- * - --json: the object store.readSection returns, unchanged: `{ docId, scope, version, start, end, text, more, next?,
- *   bytes, outline?, pages?, chunks?, omitted?, ignored?, raisedMaxBytes? }`.
- * - Text: with --outline, first each outline section as `<index>  <#s for the level> <title>  [<start>, <end>)`
- *   (`no sections` when there are none), then a blank line; then the body as is (control characters are not replaced:
- *   this is source text for a person to read, as with cat), with a newline added if it lacks one. When the read
- *   stopped before the end of what was asked (next), the next line is
- *   `[more: agent-whisker read <doc id> --from <next>]`, which reads on to that end in the same version. A chunk read
- *   then ends with `[chunks <first>-<last> of <count>]`, followed by how many requested chunks --max-bytes left out on
- *   each side when it left any out; a page or section window that --max-bytes left some out of ends with a line
- *   saying how many on each side. Options core ignored follow as `[ignored --<option>…: <reason>]`, and a raised
- *   budget as `[--max-bytes <n> is below the minimum; <used> was used]`.
- */
+/** The body is printed as is, control characters included: source text for a person to read, as with cat. */
 export const readCommand: Command = {
   name: "read",
   summary: "Read a document's outline, chunk, PDF page, section, continuation, or byte range",
@@ -98,10 +72,8 @@ export const readCommand: Command = {
 };
 
 /**
- * The error to report for error from a read of docId: for a NoSuchDocument where the view holds docId as a removed
- * document (store.state.document, first visible scope first), a NoSuchDocument saying so and giving the restore
- * command, worded as ingest's note; any other error unchanged. Core answers a removed document as a missing one, the
- * same to an agent over MCP; only a person at the command line is told how to bring it back. Reads state.db.
+ * Core answers a removed document as a missing one, the same to an agent over MCP; only a person at the command line
+ * is told how to bring it back.
  */
 function removedError(store: Store, view: View, docId: string, error: unknown): unknown {
   if (!(error instanceof StoreError) || error.code !== "NoSuchDocument") return error;
@@ -117,14 +89,9 @@ function removedError(store: Store, view: View, docId: string, error: unknown): 
   );
 }
 
-/** Why core ignored an option of read, by core's field name. */
 const LOCATOR_RULE = "a read uses the first given of --from, --start/--end, --chunk, --page and --section";
 const WINDOW_RULE = "--before and --after widen only a --chunk, --page or --section read";
 
-/**
- * Text output of read, as described on readCommand; unit names what result.omitted counts, and maxBytes is the
- * --max-bytes given, which a raised budget names.
- */
 function readText(result: ReadSectionResult, unit: "pages" | "sections", maxBytes: number | undefined): string {
   let out = "";
   if (result.outline !== undefined) {

@@ -1,7 +1,4 @@
-// What install and doctor say about the agent list, AGENT_WHISKER_AGENTS: a program that is
-// off, the directories a sync will read, and a service that runs with an older launcher's settings. The list itself
-// is core's (agentsSetting); the value in force is ../launcher.ts's (agentsInForce). Reads only directory existence,
-// the launcher's modification time and the service's state file; writes nothing.
+// Reads only directory existence, the launcher's modification time and the service's state file; writes nothing.
 import { statSync } from "node:fs";
 import {
   AGENTS_ENV,
@@ -15,20 +12,14 @@ import { serviceStatus } from "@agent-whisker/service";
 import manifest from "../../package.json" with { type: "json" };
 import { LAUNCHER_NAME } from "./external.ts";
 
-/** Whether the program with session-source id id is off in a list that is right. */
 export function isOff(agents: AgentsSetting, id: Harness): boolean {
   return agents.ok && agents.off.some((off) => off === id);
 }
 
-/** "<name> is off for agent-whisker (AGENT_WHISKER_AGENTS=<list>)": the program's state, as doctor's row gives it. */
 export function offStatement(name: string, agents: AgentsSetting): string {
   return `${name} is off for agent-whisker (${AGENTS_ENV}=${agents.ok ? agents.text : ""})`;
 }
 
-/**
- * An install step's detail for a program that is off: the state, that the step does nothing, and the command that
- * turns the program on (the list with its session-source id added, in table order).
- */
 export function offDetail(name: string, id: Harness, agents: AgentsSetting): string {
   const now = agents.ok ? (agents.text ?? "") : "";
   const turned = agentsSetting(`${now},${id}`);
@@ -36,11 +27,7 @@ export function offDetail(name: string, id: Harness, agents: AgentsSetting): str
   return `${offStatement(name, agents)}; nothing to do; to turn it on: ${AGENTS_ENV}=${list} ${LAUNCHER_NAME} install --apply all`;
 }
 
-/**
- * The install `sessions` line: which programs' sessions a sync collects and from which directory, which it leaves
- * alone (their directories only checked to exist), and where the list comes from. launcher is the list the launcher
- * carries now (its own line's value), null when it carries none, undefined when there is no launcher yet.
- */
+/** launcher is null when it carries no list, undefined when there is no launcher yet. */
 export function sessionsLine(host: Host, agents: AgentsSetting, launcher: string | null | undefined): string {
   if (!agents.ok) return agents.why;
   const roots = sessionRoots(host.env, host.homeDir);
@@ -75,10 +62,8 @@ export function sessionsLine(host: Host, agents: AgentsSetting, launcher: string
 }
 
 /**
- * When the background service runs but started before the launcher was last written, and so runs with an earlier
- * launcher's settings (the agent list among them), or runs another version than this command (an update in place, as
- * npm's, leaves the launcher as it was), or one that recorded none (code from before versions were recorded): the
- * sentence that says so; null otherwise, also when there is no launcher, no state file or no running service.
+ * An update in place, as npm's, leaves the launcher as it was, so a service can also run another version than this
+ * command, or one that recorded none.
  */
 export function staleService(host: Host, wrapper: string): string | null {
   let written: number;

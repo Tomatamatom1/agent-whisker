@@ -1,28 +1,20 @@
-// Frames and their output. A frame is one encoded string per terminal row, each exactly `cols` columns wide, built
-// from styled spans; flush turns the difference between two frames into the bytes to write: only changed rows, each
-// placed with an absolute cursor move (CUP) and ended with erase-to-end-of-line (EL), inside a synchronized update
-// (`?2026h` … `?2026l`, ignored by terminals without it). A row is drawn whole, so a cluster whose width a terminal
-// draws differently can disturb only its own row.
+// Only changed rows are written, inside a synchronized update (`?2026h` … `?2026l`, ignored by terminals without it). A
+// row is drawn whole, so a cluster whose width a terminal draws differently can disturb only its own row.
 import { type Ambiguous, clusters } from "./width.ts";
 
-/** The 16-colour foregrounds this interface uses: 31 red (fault), 32 green (ok), 33 yellow (warn). */
 type Colour = "red" | "green" | "yellow";
 
-/** A span's style: bold (titles), dim (secondary text), inverse (selection, current tab) and a foreground. */
 export type Style = { bold?: boolean; dim?: boolean; inverse?: boolean; fg?: Colour };
 
-/** A run of text in one style. Its text must already be sanitized (width.ts sanitize). */
+/** Its text must already be sanitized (width.ts sanitize). */
 export type Span = { text: string; style?: Style };
 
-/** One row: spans drawn left to right, cut or padded to the row's width when encoded. */
 export type Row = Span[];
 
 const FG: Record<Colour, string> = { red: "31", green: "32", yellow: "33" };
 
-/** How spans become bytes: the measured ambiguous width, and whether colours are drawn (NO_COLOR drops them). */
 export type Paint = { ambiguous: Ambiguous; colour: boolean };
 
-/** The SGR sequence for a style, or "" for the default style. */
 function sgr(style: Style | undefined, paint: Paint): string {
   if (style === undefined) return "";
   const codes: string[] = [];
@@ -33,10 +25,7 @@ function sgr(style: Style | undefined, paint: Paint): string {
   return codes.length === 0 ? "" : `\x1b[${codes.join(";")}m`;
 }
 
-/**
- * A row encoded to exactly cols columns: spans in order, each in its style followed by a reset; cut at cols (a wide
- * cluster that would cross it becomes a space) and padded with plain spaces. Returns the bytes.
- */
+/** A wide cluster that would cross cols becomes a space. */
 export function encodeRow(row: Row, cols: number, paint: Paint): string {
   let out = "";
   let col = 0;
@@ -64,18 +53,13 @@ export function encodeRow(row: Row, cols: number, paint: Paint): string {
   return out;
 }
 
-/** A frame: the encoded rows, one per terminal row. */
 export type Frame = string[];
 
-/** Trailing plain spaces of an encoded row, which EL clears anyway. */
+/** EL clears them anyway. */
 function trimEnd(row: string): string {
   return row.replace(/ +$/u, "");
 }
 
-/**
- * The bytes that turn the screen showing prev into next: every row when prev is null (after a resize or a resume, with
- * a clear first), otherwise only the rows that differ. Each row: CUP to its start, its bytes, SGR reset, EL.
- */
 export function flush(next: Frame, prev: Frame | null): string {
   let out = "";
   if (prev === null || prev.length !== next.length) out += "\x1b[0m\x1b[2J";

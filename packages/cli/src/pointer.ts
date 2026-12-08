@@ -1,11 +1,5 @@
-// What a host's hook tells an agent about the sessions recorded where it works, host-neutral: at session start, and at
-// a subagent's start, that earlier main sessions exist, in one short line naming the call that lists them; at a prompt,
-// that earlier sessions hold a rare anchor and a specific word together, or else name a file the prompt names, in one
-// line naming the call that searches them. No session content is ever put in a line: a prompt's line holds the user's
-// own two words or file path, a count, a date and a call.
-// The host's adapter (commands/hook.ts) maps its own input and output and gives the call as its model writes it.
-// It reads the store as MCP session_search and countSessions do and never syncs or refreshes; it writes only what every
-// store open and project resolution write, and, after a prompt's line, the pairs said in that session (remember).
+// No session content is ever put in a line: a prompt's line holds the user's own two words or file path, a count, a date
+// and a call. It reads the store as MCP session_search and countSessions do and never syncs or refreshes.
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -20,21 +14,11 @@ import {
 } from "@agent-whisker/core";
 import { counted, displayField } from "./command.ts";
 
-/**
- * start: SessionStart, also after a resume, a clear or a compaction. subagent: a subagent's start, whose host gives the
- * native id of the main session that started it. prompt: a prompt the user submitted, before the model sees it.
- */
 export type PointerEvent = "start" | "subagent" | "prompt";
 
 /**
- * What the adapter took from the host's input: the hook's working directory (absolute), the host's own id for the
- * session running the hook (the source's native id), the session source that host writes, the event, and the call as
- * the host's model writes it. At start and at a subagent's start, call is the whole listing call:
- * `session_search {"project":true}`, a full tool name before the arguments, or a generic tool's call that wraps them;
- * scope is what it lists, and so what the line counts: left out, the registered project of cwd (project: true);
- * "directory", cwd and the directories below it, for a call that names cwd itself (session_search's cwd). At a prompt,
- * call is session_search's name as the host's model writes it, which the line follows with the arguments as JSON, and
- * prompt is the prompt's text; scope does not apply, since a prompt's line counts every shown session.
+ * call is as the host's model writes it. scope "directory" is for a call that names cwd itself (session_search's cwd);
+ * left out, the registered project of cwd. A prompt's line counts every shown session, so scope does not apply there.
  */
 export type PointerAsk = {
   cwd: string;
@@ -46,10 +30,9 @@ export type PointerAsk = {
   prompt?: string;
 };
 
-/** Titles in a line are cut to this many characters. */
 const TITLE_CHARS = 60;
 
-/** Summarize the main sessions the listing call would show. Only a subagent's start includes its parent. */
+/** Only a subagent's start includes its parent. */
 export function pointer(store: Store, ask: PointerAsk): string[] {
   const { sessions, lastMs, noProject } = store.mainSessionSummary({
     ...(ask.scope === "directory" ? { cwd: ask.cwd } : { projectCwd: ask.cwd }),
@@ -63,33 +46,25 @@ export function pointer(store: Store, ask: PointerAsk): string[] {
   ];
 }
 
-// ---------------------------------------------------------------------------
-// At a prompt
-// ---------------------------------------------------------------------------
-
-/** Two of the prompt's candidates, as the user typed them, rarer first: the line names them in this order. */
+/** Rarer first: the line names them in this order. */
 type Pair = readonly [string, string];
 
 type Candidate = { word: string; cjk: boolean; priority: number; topic: boolean };
 
-/** Only this much of a prompt counts, in UTF-8 bytes, cut between characters. */
 const PROMPT_BYTES = 400;
 
 /** Ignore document-length turns: the inspected prefix must cover at least half the prompt. */
 const MAX_PROMPT_BYTES = 2 * PROMPT_BYTES;
 
-/** A prompt with fewer distinct candidates gets no line. */
 const PROMPT_MIN_CANDIDATES = 3;
 
 const PROMPT_CANDIDATES = 24;
 
-/** The most words the line's call searches with: its pair, then the prompt's other rare candidates. */
 const CALL_WORDS = 8;
 
 /** A shorter word of another script than CJK is no candidate. */
 const WORD_MIN_CHARS = 3;
 
-/** At most this many prompt lines in a session; the pairs said are kept to know (remember). */
 export const PROMPT_LINES = 3;
 
 const STOPWORDS = new Set(
@@ -104,21 +79,17 @@ const STOPWORDS = new Set(
 const HYPHENATED = /([A-Za-z0-9]+(?:-[A-Za-z0-9]+)+)/u;
 const OTHER_WORDS = /[\p{L}\p{N}][\p{L}\p{M}\p{N}]*(?:[_.:][\p{L}\p{N}][\p{L}\p{M}\p{N}]*)*/gu;
 
-/** What a prompt's decision needs beyond the ask: the pairs already said in the session, and the budget. */
 type PromptMemory = {
   said: readonly Pair[];
-  /** True once the hook's time budget has passed: the decision then stops and gives nothing. */
   overdue: () => boolean;
 };
 
-/** A prompt's line and what it said: a pair of words, or a file path twice ([path, path]). */
+/** A file path is said as [path, path]. */
 type PromptLine = { line: string; pair: Pair };
 
 /**
- * Count the prompt's most specific words before testing pairs. A pointer needs one rare anchor and a second
- * content word held with it in an entry of another main session. When no pair is found and the budget allows, a file
- * path the prompt names that entries of few other main sessions name, a tool call's included, gives the line instead
- * (filePointer). Honor the deadline and skip already said pairs and paths.
+ * A pointer needs one rare anchor and a second content word held with it in an entry of another main session. Without
+ * a pair, a file path the prompt names that few other main sessions name gives the line instead.
  */
 export function promptPointer(store: Store, ask: PointerAsk, memory: PromptMemory): PromptLine | null {
   const text = ask.prompt ?? "";
@@ -148,10 +119,6 @@ export function promptPointer(store: Store, ask: PointerAsk, memory: PromptMemor
   return filePointer(store, ask, memory, visible, mainSessions);
 }
 
-/**
- * The pair line of promptPointer: the rarest pair of the prompt's candidates (candidatesOf of its visible prefix) that
- * an entry of a few other main sessions holds, or null.
- */
 function pairPointer(
   store: Store,
   ask: PointerAsk,
@@ -220,18 +187,12 @@ function pairPointer(
 }
 
 /**
- * A file path with at least one directory and an extension starting with a letter, as a prompt names one: a relative
- * path, or one from `/`, `~/` or a Windows drive (C:\ or C:/), its directories separated by `/` or a Windows `\`, not
- * inside a word, a path or a URL (the character before is none of these), and ending before a `:line`, a sentence's
- * period or the like.
+ * Not inside a word, a path or a URL, and ending before a `:line`, a sentence's period or the like.
  */
 const FILE_PATH =
   /(?<![\p{L}\p{N}._~/\\:-])(?:~\/|[A-Za-z]:[\\/]|[\\/])?(?:[\p{L}\p{N}._-]+[\\/])+[\p{L}\p{N}._-]+\.[A-Za-z][A-Za-z0-9]{0,7}(?![\p{L}\p{N}_/\\-])/gu;
 
-/**
- * The file paths the visible prefix of a prompt names, each once in order, with `/` for each `\` (as a search's file
- * reads one) and without a leading `./`. Pure.
- */
+/** `/` for each `\`, as a search's file reads one. */
 function filePaths(visible: string): string[] {
   const paths = new Set<string>();
   for (const [path] of visible.matchAll(FILE_PATH)) {
@@ -242,14 +203,9 @@ function filePaths(visible: string): string[] {
 }
 
 /**
- * The file line of promptPointer, when no pair gave one: of the file paths the prompt's visible prefix names
- * (filePaths) and the session has not been told of, the first SESSION_MAX_QUERIES, each counted by the other main
- * sessions with an entry of any role naming that file at a path boundary (countSessions' files, as session search's
- * file filter matches it: a tool call that edited the file counts; a.ts.bak or my-a.ts does not name a.ts), the one
- * named by the fewest of them, from one to as many as a specific word may be in, with the call that searches it in
- * every role, kept to the sessions it counted: file, the same path-boundary filter, and except_session, the asking
- * session when it has an id, so that following the call finds neither a.ts.bak's sessions nor the one asking. Null
- * without a path, a main session or a session index, or once the budget has passed.
+ * Counted at a path boundary, as session search's file filter matches it: a tool call that edited the file counts;
+ * a.ts.bak or my-a.ts does not name a.ts. The call keeps the same filter and excludes the asking session, so following
+ * it finds neither a.ts.bak's sessions nor the one asking.
  */
 function filePointer(
   store: Store,
@@ -288,10 +244,6 @@ function filePointer(
   };
 }
 
-/**
- * What the angle brackets of a type's generic arguments hold, brackets included: names, paths of `::` or `.`,
- * separated by commas (`<String>`, `<UserId, Token>`, `<io::Error>`).
- */
 const GENERIC_ARGUMENTS = /^<[\p{L}_$][\p{L}\p{N}_$.:]*(?:\s*,\s*[\p{L}_$][\p{L}\p{N}_$.:]*)*>$/u;
 
 // A tag or a comment, with a quoted '>' inside it, or one left open at the end of the text.
@@ -299,11 +251,8 @@ const MARKUP =
   /<!--[\s\S]*?(?:-->|$)|<(\/?)[!?]?([\p{L}_:][\p{L}\p{N}_.:-]*)(?:[^>"']|"[^"]*(?:"|$)|'[^']*(?:'|$))*(?:>|$)/gu;
 
 /**
- * The text of a prompt without its markup: tags and comments are left out, and so is what an envelope's id field
- * holds (from an open tag named like an id to its closing tag). Markup left open at the end counts only when the
- * text was cut there (cut); otherwise a `<` is ordinary text, as in `i < n` or `session_read <id>`. A type's generic
- * arguments are no tag: an opening tag right after a letter, digit, `_` or `$` that holds only names and commas
- * (GENERIC_ARGUMENTS) and is never closed in the text keeps its names, as in `Vec<String>` or `HashMap<K, V>`.
+ * Markup left open at the end counts only when the text was cut there; otherwise a `<` is ordinary text, as in `i < n`
+ * or `session_read <id>`. A type's generic arguments are no tag, as in `Vec<String>` or `HashMap<K, V>`.
  */
 function promptBody(text: string, cut: boolean): string {
   let body = "";
@@ -342,8 +291,7 @@ function promptBody(text: string, cut: boolean): string {
 }
 
 /**
- * A topic word: not a stopword and, for a CJK word, one whose part of speech can name a topic (core's queryRuns) and
- * that is no reduplication (问问, 是不是, and forms of address such as 宝宝). Other scripts carry no part of speech
+ * Reduplications (问问, 是不是, and forms of address such as 宝宝) are no topic. Other scripts carry no part of speech
  * here; their generic words are left to the stopwords and to the session counts.
  */
 function topicWord(word: string, substantive: boolean | undefined): boolean {
@@ -351,7 +299,6 @@ function topicWord(word: string, substantive: boolean | undefined): boolean {
   return substantive === undefined || (substantive && !/^(.)[不没]?\1$/u.test(word));
 }
 
-/** What of a prompt counts: its first PROMPT_BYTES bytes, cut between characters, without markup (promptBody). */
 function visiblePrefix(text: string): string {
   const bytes = Buffer.from(text, "utf8");
   let end = Math.min(bytes.length, PROMPT_BYTES);
@@ -360,7 +307,7 @@ function visiblePrefix(text: string): string {
   return promptBody(bytes.subarray(0, end).toString("utf8"), end < bytes.length);
 }
 
-/** Distinct words in a prompt's visible prefix: Jieba words and intact identifiers, never single CJK characters. */
+/** Never single CJK characters. */
 function candidatesOf(visible: string): Candidate[] {
   const seen = new Set<string>();
   const candidates: Candidate[] = [];
@@ -386,9 +333,7 @@ function candidatesOf(visible: string): Candidate[] {
 }
 
 /**
- * The words of the line's call: the pair, then the other rare candidates in rare's order (rarest first), each once, at
- * most CALL_WORDS, the last dropped until queryWords reads every one as a word of its own within its bound. A search
- * with the pair alone would find only the sessions that hold it, often not the one the prompt is about. Pure.
+ * A search with the pair alone would find only the sessions that hold it, often not the one the prompt is about.
  */
 function callWords(pair: Pair, rare: readonly string[]): string[] {
   const words = [...pair, ...rare.filter((word) => !pair.includes(word))].slice(0, CALL_WORDS);
@@ -408,10 +353,7 @@ function tieBreak(a: Candidate, b: Candidate): number {
   return a.cjk ? 0 : order(a.word, b.word);
 }
 
-/**
- * What tells two words apart, close to what the session index tells apart: NFKC, lower case, and each run of
- * characters that are neither letters, marks nor digits as one space (`node:sqlite` and `Node-SQLite` are one word).
- */
+/** Close to what the session index tells apart (`node:sqlite` and `Node-SQLite` are one word). */
 function wordKey(word: string): string {
   return word
     .normalize("NFKC")
@@ -420,26 +362,18 @@ function wordKey(word: string): string {
     .trim();
 }
 
-/** The deterministic order of two words: by UTF-16 code units, as `<` compares strings. */
 function order(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-/** How a pair is known in a session's state: both words by wordKey, in code-unit order. */
 function pairKey(pair: Pair): string {
   return JSON.stringify(pair.map(wordKey).sort(order));
 }
 
-/** A session's state older than this is removed when the hook next writes one (remember). */
 const STATE_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
 
-/** A native id kept as it is in a state file's name; any other is named by its hash. */
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
-/**
- * The state file of the session ask names: `<home>/run/hook/prompt-<harness>-<native id>.json`, the native id as it
- * is when SAFE_ID allows it, else `h` and the first 32 hexadecimal digits of its SHA-256. Pure.
- */
 function statePath(home: string, ask: PointerAsk): string {
   const id = SAFE_ID.test(ask.nativeId)
     ? ask.nativeId
@@ -447,10 +381,6 @@ function statePath(home: string, ask: PointerAsk): string {
   return join(home, "run", "hook", `prompt-${ask.harness}-${id}.json`);
 }
 
-/**
- * The pairs already said in the session ask names, from its state file (`{"pairs":[[a,b],…]}`); none when the file is
- * missing, unreadable or of another shape. Never throws.
- */
 export function saidIn(home: string, ask: PointerAsk): Pair[] {
   try {
     const state: unknown = JSON.parse(readFileSync(statePath(home, ask), "utf8"));
@@ -466,12 +396,8 @@ export function saidIn(home: string, ask: PointerAsk): Pair[] {
 }
 
 /**
- * Records that pairs were said in the session ask names: removes the files of `<home>/run/hook/` named `prompt-…`
- * last changed more than STATE_MAX_AGE_MS before nowMs (other sessions' states, and temporary files a killed hook
- * left), then writes `{"pairs":[…]}` to a temporary file (0600) in that directory, which is created (0700) when
- * missing, and renames it over the state file, so that a reader sees the old state or the new one. No shared
- * primitive writes a file atomically, so this does it itself. home is a data directory the caller opened. Throws
- * file-system errors; the hook says nothing about them.
+ * Removing old `prompt-…` files also clears temporary files a killed hook left. No shared primitive writes a file
+ * atomically, so this does it itself.
  */
 export function remember(home: string, ask: PointerAsk, pairs: readonly Pair[], nowMs: number): void {
   const path = statePath(home, ask);
@@ -495,10 +421,6 @@ export function remember(home: string, ask: PointerAsk, pairs: readonly Pair[], 
   }
 }
 
-/**
- * A title on one line, control characters as `?` (displayField), cut to TITLE_CHARS characters with `…` if cut; the
- * form a pointer line gives a title in, used by the lines of `sessions wait` (session-wait.ts).
- */
 export function cut(title: string): string {
   const chars = [...displayField(title.replace(/\s+/g, " ").trim())];
   if (chars.length <= TITLE_CHARS) return chars.join("");
@@ -508,7 +430,7 @@ export function cut(title: string): string {
     .trimEnd()}…`;
 }
 
-/** The local calendar date of a time in milliseconds, `YYYY-MM-DD`, as session_search's since and until take it. */
+/** As session_search's since and until take it. */
 function localDate(ms: number): string {
   const d = new Date(ms);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
