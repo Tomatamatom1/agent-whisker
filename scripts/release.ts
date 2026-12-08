@@ -152,13 +152,11 @@ export function bump(dir: string, next: string, override?: string, base = latest
 }
 
 export function verifyAuthors(dir: string): void {
-  const commits = git(dir, "log", "-z", "--format=%h%x00%an <%ae>%x00%B", "HEAD", "--not", "--remotes=origin").split(
-    "\0",
-  );
-  for (let index = 0; index < commits.length - 1; index += 3) {
-    const [sha, author, body] = commits.slice(index, index + 3);
-    if (author !== "Tomatamatom1 <Tomatamatom1@users.noreply.github.com>" || /^Co-Authored-By:/im.test(body ?? ""))
-      throw new Error(`check author/trailers of outgoing commit ${sha}: ${author}`);
+  const commits = git(dir, "log", "-z", "--format=%h%x00%an <%ae>", "HEAD", "--not", "--remotes=origin").split("\0");
+  for (let index = 0; index < commits.length - 1; index += 2) {
+    const [sha, author] = commits.slice(index, index + 2);
+    if (author !== "Tomatamatom1 <Tomatamatom1@users.noreply.github.com>")
+      throw new Error(`check author of outgoing commit ${sha}: ${author}`);
   }
 }
 
@@ -167,8 +165,10 @@ function preflight() {
   verifyAuthors(root);
   const { workspace } = releaseVersions(root);
   const run = (command: string, ...args: string[]) => execFileSync(command, args, { cwd: root, stdio: "inherit" });
-  if (process.platform === "win32") run("cmd.exe", "/d", "/c", "pnpm run check");
-  else run("pnpm", "run", "check");
+  for (const script of ["check", "docs:parity"]) {
+    if (process.platform === "win32") run("cmd.exe", "/d", "/c", `pnpm run ${script}`);
+    else run("pnpm", "run", script);
+  }
   run(process.execPath, "scripts/code-map.ts", "--check");
   for (const action of ["pack", "check"]) run(process.execPath, "scripts/package.ts", action);
   if (spawnSync("docker", ["info"], { stdio: "ignore", timeout: 5_000 }).status !== 0) {

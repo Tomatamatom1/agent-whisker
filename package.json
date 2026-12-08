@@ -37,6 +37,7 @@
   "scripts": {
     "release": "node scripts/release.ts",
     "test": "node --test \"tests/**/*.test.ts\"",
+    "docs:parity": "node --test tests/readme-parity.prepush.ts",
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
     "check": "pnpm run typecheck && pnpm run lint && pnpm test"

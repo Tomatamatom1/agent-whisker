@@ -54,6 +54,7 @@ jobs:
           cache: true
       - run: pnpm install --frozen-lockfile
       - run: pnpm run check
+      - run: pnpm run docs:parity
       # The content eval kit's own tests (evals/content/README.md#tests): Python's standard library, stubs and a loopback
       # server, no network; a few seconds. -B writes no bytecode into the checkout.
       - run: python3 -I -B -m unittest discover -s evals/content/tools -p 'test_*.py'

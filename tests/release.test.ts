@@ -126,7 +126,7 @@ test("a write failure after the first replacement restores the whole release", (
   assert.equal(git("status", "--porcelain"), "");
 });
 
-test("author and trailer checks cover all outgoing commits but not origin history", (t) => {
+test("the author check covers all outgoing commits but not origin history, and passes an agent's co-author line", (t) => {
   const { dir, git, commit } = repo(t);
   commit("old", "Previous Contributor <previous@example.invalid>");
   git("update-ref", "refs/remotes/origin/main", "HEAD");
@@ -135,8 +135,7 @@ test("author and trailer checks cover all outgoing commits but not origin histor
   verifyAuthors(dir);
   commit("three\n\nCo-authored-by: Other <other@example.invalid>");
   commit("four");
-  assert.throws(() => verifyAuthors(dir), /author\/trailers/);
-  git("update-ref", "refs/remotes/origin/main", "HEAD");
+  verifyAuthors(dir);
   commit("five", "Unexpected <other@example.invalid>");
   assert.throws(() => verifyAuthors(dir), /Unexpected/);
 });

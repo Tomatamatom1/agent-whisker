@@ -15,14 +15,16 @@ node scripts/code-map.ts --check    # verify docs/code-map.md anchors
 pnpm run check                      # full gate: typecheck + lint + full test suite
 ```
 
-A failing check names the rule it enforces: follow its message instead of loosening the check.
+A failing check names the rule it enforces. Follow its message when the rule protects something that matters. A check added out of caution that keeps failing is the defect: say so, then narrow or delete it, and do not add to it. Keep guides and comments short, and leave a file you touch with less commentary than you found.
+
+Commits are authored as `Tomatamatom1 <Tomatamatom1@users.noreply.github.com>`. An agent that took part (Claude, Devin and the like) adds its `Co-Authored-By:` line: the work is shared, and so is the responsibility for it.
 
 Implementation subagents work in an isolated `git worktree` on their own branch, never in the main checkout in place: local plugins, hooks and the launcher may run directly from the main checkout.
 
 ## Release
 
 1. From a clean checkout with current origin refs and tags, run `pnpm release status`, then `pnpm release bump <version>` (optional `--plugins <version>`). The three host manifests share a separate version; a change to their shipped files since the last reachable release tag defaults to a host patch bump.
-2. Review the bilingual release lines and manifest diff, commit as `Tomatamatom1 <Tomatamatom1@users.noreply.github.com>` without co-author trailers, then run `pnpm release preflight`. It checks outgoing commits, the suite, code map and the offline installation of `dist/release/*.tgz`; a running Docker daemon also enables the optional Linux smoke command.
+2. Review the bilingual release lines and manifest diff, commit, then run `pnpm release preflight`. It checks the author of outgoing commits, the suite, the bilingual guides, code map and the offline installation of `dist/release/*.tgz`; a running Docker daemon also enables the optional Linux smoke command.
 3. Stop for explicit authorization before pushing a commit or creating/pushing any tag. On an authorized release tag the full Ubuntu (pinned and Node 24), macOS and Windows CI must pass before the `npm` approval. Only after publication are GitHub notes created; backports and prereleases do not take GitHub Latest.
 
 ## Package boundaries
@@ -37,5 +39,5 @@ Implementation subagents work in an isolated `git worktree` on their own branch,
 - **Truth vs. rebuildable derived**: `truth/journal.db`, `truth/blobs/`, and `truth/sessions.db` hold authoritative data; everything under `derived/` (`state.db`, `index.db`, `sessions.db`, and `vectors.db` once a store has embedded) is disposable and comes back from `truth/` through `agent-whisker index repair`, the vectors by way of the embedding endpoint that made them. Database version gates and schema upgrade rules live in [packages/core/README.md](packages/core/README.md#storage-compatibility) and `packages/core/src/schema.ts`.
 - **Read-only MCP**: `@agent-whisker/mcp` exposes read-only retrieval tools (`readOnlyHint: true`). It may catch up internal projections/indexes or refresh a read session, but never initializes the store, mutates user registrations, or deletes data. When changing `packages/mcp/src/tools/definitions.ts`, update `tests/mcp/tool-definitions.json` and `TOOLS_LIST_BUDGET` in `tests/mcp/server.test.ts`.
 - **Safe installer & secret handling**: `install` never modifies user-owned files outside marked rule blocks (`<!-- agent-whisker:begin -->` .. `<!-- agent-whisker:end -->`) or files `install` itself wrote. Never write `AGENT_WHISKER_RERANK_KEY` or credentials into launcher scripts or logs: `install` refuses any newly supplied rerank URL that carries a user name, password or credential query parameter. The one exception is compatibility: an existing launcher's legacy rerank URL with a credential in its query is kept untouched on rewrite, and `doctor`'s `wrapper` row warns of it.
-- **Bilingual documentation parity**: User-facing English Markdown guides (`README.md`, `packages/*/README.md`, `docs/{README,architecture,roadmap}.md`, `evals/{content,flow}/README.md`) have synchronized `*.zh-CN.md` counterparts with matching headings, code blocks, and per-section inline code spans (`node --test tests/readme-parity.test.ts tests/markdown-links.test.ts`).
+- **Bilingual guides, aligned before a push**: The English guides (`README.md`, `packages/*/README.md`, `docs/{README,architecture,roadmap}.md`, `evals/{content,flow}/README.md`) have `*.zh-CN.md` counterparts. Edit the English freely, and bring the counterpart into line before pushing to the remote: `pnpm run docs:parity` compares headings, code blocks and per-section inline code spans, and CI and `pnpm release preflight` run it.
 - **Hermetic tests & local safety**: Tests must use temporary directories and synthetic fixtures—never read or write the developer's live `~/.agent-whisker`, `~/.local/bin`, or agent home directories. Never `git push`, publish to npm, or run `install --apply` against the real machine unless the user explicitly asks.
