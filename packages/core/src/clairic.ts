@@ -22,7 +22,7 @@ import { type DocumentSource, onDiskPath } from "./sources.ts";
 import type { Store } from "./store.ts";
 import { isPlainObject } from "./validation.ts";
 
-/** Bytes of one extraction answer read at most, as for the reranking gateway (rerank.ts): a longer body fails the call. */
+/** A longer answer body fails the call. */
 const ANSWER_MAX_BYTES = 1_048_576;
 
 export const EXTRACT_ENV = {
@@ -62,7 +62,6 @@ export function extractConfigured(env: Host["env"]): boolean {
   return !off(env) && Boolean(env[EXTRACT_ENV.url]?.trim());
 }
 
-/** Whether url is an http or https address whose host is loopback (isLoopback). Pure; an unparseable URL is not loopback. */
 export function isLoopbackExtractUrl(url: string): boolean {
   return URL.canParse(url) && /^https?:$/u.test(new URL(url).protocol) && isLoopback(url);
 }

@@ -1,28 +1,20 @@
-// A pure decoder of the protobuf wire format: the fields of a message read without a schema, for session sources
-// whose records are protobuf messages with no published schema (Antigravity's).
-// Core's only runtime dependency is jieba-wasm, so this is its own. It decodes the four wire types a message holds (varint,
-// 64-bit, length-delimited, 32-bit) and nothing else: groups, a truncated field, a field number 0 or a varint of more
-// than 64 bits make the message malformed, and text must be valid UTF-8. No function here throws, whatever the length
-// of a message or of a repeated field. Text is checked with extract.ts's strict decoder, its only import.
+// A schemaless decoder of the protobuf wire format, for session records with no published schema (Antigravity's).
+// Core's only runtime dependency is jieba-wasm, so this is its own. No function here throws, whatever the length of a
+// message or of a repeated field.
 
 import { STRICT_UTF8 } from "./extract.ts";
 
-/** One field's value: a varint as a number (exact up to 2^53), or the bytes of a 64-bit, length-delimited or 32-bit field. */
+/** A varint is exact only up to 2^53. */
 type ProtoValue =
   | { readonly wire: 0; readonly value: number }
   | { readonly wire: 1 | 2 | 5; readonly value: Uint8Array };
 
-/** A decoded message: each field number's values in the order they appear. */
 export type ProtoMessage = ReadonlyMap<number, readonly ProtoValue[]>;
 
-/** The longest varint: ten bytes hold 64 bits, nine of seven bits and a tenth that may hold the 64th bit only. */
+/** Ten bytes hold 64 bits: nine of seven bits and a tenth that may hold the 64th bit only. */
 const MAX_VARINT_BYTES = 10;
 
-/**
- * The fields of the message in bytes, or null when bytes is no well-formed message (a group, a truncated field, a
- * field number 0, a varint of more than ten bytes or 64 bits). Length-delimited values are views into bytes, not
- * copies. Pure.
- */
+/** Length-delimited values are views into bytes, not copies. */
 export function decodeMessage(bytes: Uint8Array): ProtoMessage | null {
   const fields = new Map<number, ProtoValue[]>();
   let at = 0;
@@ -60,11 +52,7 @@ export function decodeMessage(bytes: Uint8Array): ProtoMessage | null {
   return fields;
 }
 
-/**
- * The values at a path of field numbers: the values of path[0] in message, then of path[1] in each of those decoded as
- * a message, and so on, in order. Empty when a field on the way is absent; null when one on the way is not a
- * well-formed message (not length-delimited, or malformed). Pure.
- */
+/** Empty when a field on the way is absent; null when one on the way is not a well-formed message. */
 export function valuesAt(message: ProtoMessage, path: readonly number[]): ProtoValue[] | null {
   let current: readonly ProtoValue[] = message.get(path[0] ?? 0) ?? [];
   for (const number of path.slice(1)) {
@@ -81,7 +69,6 @@ export function valuesAt(message: ProtoMessage, path: readonly number[]): ProtoV
   return [...current];
 }
 
-/** The text of a length-delimited value, or null when it is another wire type or not valid UTF-8. Pure. */
 export function textOf(value: ProtoValue): string | null {
   if (value.wire !== 2) return null;
   try {
@@ -92,11 +79,7 @@ export function textOf(value: ProtoValue): string | null {
   }
 }
 
-/**
- * A varint at bytes[at] and the index after it, or null when it is truncated, longer than ten bytes, or holds more
- * than 64 bits (a tenth byte above 1). An encoder never writes those bits, and read past them the value would be no
- * 64-bit number at all.
- */
+/** A tenth byte above 1 holds more than 64 bits: an encoder never writes those, so the varint is malformed. */
 function readVarint(bytes: Uint8Array, at: number): { value: number; next: number } | null {
   let value = 0;
   let scale = 1;

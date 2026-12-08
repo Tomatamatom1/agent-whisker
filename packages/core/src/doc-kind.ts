@@ -1,12 +1,10 @@
-// Deterministic document-kind heuristics use the label (source) and extracted text, not PDF extensions alone.
-// Callers give explicit docKind values precedence; manual maintenance also uses this for older documents. A label is
-// a file's path, never a URL, so only front matter can say a document is a web page.
+// Document-kind heuristics from the label (source) and extracted text, not PDF extensions alone. A label is a file's
+// path, never a URL, so only front matter can say a document is a web page.
 import type { DocKind } from "./reducers/library.ts";
 
 const REFERENCES_HEADING =
   /(?:^|[\n\f])[ \t]*(?:#{1,6}[ \t]*)?(?:\d+(?:\.\d+)*(?:[.)][ \t]*|[ \t]+))?(?:references|bibliography|参考文献)(?:[ \t]*[:：])?(?:[ \t]+#+)?[ \t]*(?=[\r\n\f]|$)/i;
 
-/** Infer one of four default kinds from a label and extracted text. Pure; no throws, disk I/O, or locks. */
 export function inferDocKind(source: string, text: string): DocKind {
   const head = text.slice(0, 128_000);
   const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(head)?.[1] ?? "";

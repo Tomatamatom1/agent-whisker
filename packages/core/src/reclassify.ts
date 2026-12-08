@@ -11,14 +11,8 @@ import { projectAndQuery } from "./replay.ts";
 import { REDUCERS } from "./state.ts";
 
 /**
- * Reclassify notes across all scopes and tiers in home, including hidden documents; return checked and changed counts.
- * The caller must not hold a store handle. Acquire the exclusive maintenance lock, read current-version text,
- * and append doc.put events only if the entire batch succeeds. Old explicit notes cannot be distinguished from
- * old defaults: this is an opt-in reassessment, leaving other kinds unchanged.
- * Throw InvalidEvent for invalid home, barrier/open/projection/append errors, MissingBlob, CorruptBlob, or
- * StorageFailed (a blob that cannot be read);
- * no events commit on failure. Side effects: maintenance request files, derived/state.db catch-up,
- * and truth/journal.db appends. Do not write blobs or versions.
+ * The caller must not hold a store handle. Old explicit notes cannot be distinguished from old defaults, so this is an
+ * opt-in reassessment. No event commits unless the whole batch succeeds.
  */
 export function reclassifyDocumentKinds(options: { home: string }): { checked: number; changed: number } {
   if (typeof options?.home !== "string" || options.home.trim() === "") {

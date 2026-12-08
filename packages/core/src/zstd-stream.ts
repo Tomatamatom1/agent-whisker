@@ -1,20 +1,16 @@
 // Reads a Zstandard file front to back from synchronous code in bounded memory. node:zlib decompresses a stream only
 // asynchronously, and its one synchronous call decompresses a whole buffer; sync is a synchronous pass over rollouts of
 // up to hundreds of megabytes that may neither wait for an event loop nor hold one whole. So a worker thread decompresses
-// the file through node:zlib's stream and hands the bytes over through a ring of fixed slots in shared memory: the
-// reading thread blocks (Atomics.wait) until a slot is full and the worker until one is free, so neither runs ahead of the
-// other by more than the ring, and memory is the ring plus what node:zlib holds, not the size of the file.
-// It reads the open file it is given and writes nothing; the caller owns the descriptor. Imports nothing of the package.
+// through node:zlib's stream into a ring of fixed slots in shared memory, and each side blocks (Atomics.wait) on the other.
+// The caller owns the descriptor.
 
 import { Worker } from "node:worker_threads";
 
-/** The longest wait for the worker's next chunk before it counts as gone. */
 const STALL_MS = 60_000;
 
 /**
- * The shared memory, given to the worker with the file: the ring has `slots` slots of `slotBytes` (a decompressed chunk is
- * at most slotBytes, the zlib chunk size). Counters (32-bit, at `header`), then each slot's length (`lengths`), the text
- * of a failure (`text`, `textBytes`), and the ring (`ring`). A counter named here is an index into the counters.
+ * A decompressed chunk is at most slotBytes, the zlib chunk size. A counter named here is an index into the 32-bit
+ * header; the other offsets are bytes into the shared memory.
  */
 const LAYOUT = {
   slots: 4,
@@ -35,24 +31,19 @@ const LAYOUT = {
   ring: 560,
 } as const;
 
-/** A failure of the stream: not Zstandard, damaged, cut short (a file still being written), or a worker that went silent. */
+/** Not Zstandard, damaged, cut short (a file still being written), or a worker that went silent. */
 export class ZstdError extends Error {}
 
-/** A Zstandard file read forward (openZstd). */
 export type ZstdStream = {
-  /** Fill up to into.length bytes of into with the next decompressed bytes and return how many; 0 at the end. Throws ZstdError. */
+  /** 0 at the end. */
   read(into: Uint8Array): number;
-  /** Stop the worker; the descriptor stays the caller's. Safe to call twice. */
+  /** The descriptor stays the caller's. Safe to call twice. */
   close(): void;
 };
 
 type Start = { fd: number; size: number; shared: SharedArrayBuffer; layout: typeof LAYOUT };
 
-/**
- * The worker's whole program, which runs as source and so names nothing outside itself: decompress the first size bytes
- * of the open file fd into the ring, each chunk once a slot is free, then say how the stream ended; stop when the reading
- * thread sets `stop`.
- */
+/** Runs as source in the worker, so it names nothing outside itself. */
 function work(): void {
   const { workerData } = process.getBuiltinModule("node:worker_threads");
   const { createReadStream } = process.getBuiltinModule("node:fs");
@@ -112,11 +103,7 @@ function work(): void {
   }
 }
 
-/**
- * Start reading the first size bytes of the Zstandard file behind fd, which must stay open until close, with a worker
- * thread that decompresses ahead of the reader by at most the ring. Never throws: a worker that cannot start is the first
- * read's ZstdError.
- */
+/** fd must stay open until close. Never throws: a worker that cannot start is the first read's ZstdError. */
 export function openZstd(fd: number, size: number): ZstdStream {
   const L = LAYOUT;
   const shared = new SharedArrayBuffer(L.ring + L.slots * L.slotBytes);
@@ -154,7 +141,6 @@ export function openZstd(fd: number, size: number): ZstdStream {
     return { state, produced: Atomics.load(header, L.produced) };
   };
 
-  /** Give back the slot held and take the next full one; null once the stream has ended. Throws ZstdError. */
   const advance = (): Uint8Array | null => {
     if (held !== null) {
       Atomics.add(header, L.consumed, 1);
