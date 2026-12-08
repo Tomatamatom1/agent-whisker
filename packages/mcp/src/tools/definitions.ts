@@ -13,10 +13,11 @@ import {
 } from "@agent-whisker/core";
 
 /**
- * session_read's default byte budget, a third of core's (SESSION_READ_DEFAULT_BYTES, 24 KB, which the CLI keeps): 8 KB,
- * so an answer with its own fields (the entry at names and each tool output under it come up to the budget each) stays
- * below the 10,000 bytes from which a client such as Antigravity stores a tool's output in a file rather than showing
- * it, and a read is not followed by a second call to read that file. max_bytes still has no maximum.
+ * session_read's default byte budget, a third of core's (SESSION_READ_DEFAULT_BYTES, 24 KB, which the CLI keeps): 8 KB.
+ * It bounds the whole serialized answer (shapeRead in tools/sessions.ts), every field with its JSON escapes included:
+ * the session's cwd and title, the entry at names and each tool output under it, cut when the answer needs it. So the
+ * answer stays below the 10,000 bytes from which a client such as Antigravity stores a tool's output in a file rather
+ * than showing it, and a read is not followed by a second call to read that file. max_bytes still has no maximum.
  */
 export const SESSION_READ_TOOL_BYTES = 8 * 1024;
 

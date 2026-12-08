@@ -1324,6 +1324,64 @@ test("session_read at a call with 256 short outputs stays within max_bytes and k
   await client.end();
 });
 
+// A session whose retained cwd alone takes more than max_bytes as JSON: read at a short entry with max_bytes 4096, the
+// answer shortens the cwd (to a quarter of the budget, ending in …) rather than the entry at names, so it stays within
+// max_bytes with that entry whole and room for its neighbour. Under a budget the answer fits, and with whole: true
+// without max_bytes, the cwd is shown whole.
+test("session_read shortens a cwd longer than max_bytes, not the entry at names", async (t: TestContext) => {
+  const lib = library(t);
+  const cwd = `/${"deep-folder-name/".repeat(260)}`;
+  assert.ok(Buffer.byteLength(JSON.stringify(cwd)) > 4096, "the cwd alone is over the budget as JSON");
+  const dir = dirAt(lib.homeDir, ".pi", "agent", "sessions", "--deep--");
+  const at = (i: number) => `2026-04-05T00:00:0${i}.000Z`;
+  const said = (i: number, role: string, text: string) => ({
+    type: "message",
+    id: `d${i}`,
+    timestamp: at(i),
+    message: { role, content: [{ type: "text", text }] },
+  });
+  const lines = [
+    { type: "session", version: 3, id: "deep-one", timestamp: at(0), cwd },
+    said(0, "user", "Where does the compost bin go?"),
+    said(1, "assistant", "Behind the shed, out of the wind."),
+  ];
+  writeFileSync(
+    join(dir, "2026-04-05T00-00-00-000Z_deep.jsonl"),
+    `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`,
+  );
+  withStore(lib.home, (store) => store.syncSessions(sessionRoots({}, lib.homeDir)));
+  const client = startServer(t, lib.host(lib.elsewhere));
+  await client.initialize();
+  type Read = { cwd: string; items: WideItem[]; note?: string; truncated?: true };
+  const outcome = await client.call("session_read", { session: "deep-one", at: 0, max_bytes: 4096 });
+  assert.equal(outcome.isError, false, outcome.text);
+  const size = Buffer.byteLength(outcome.text, "utf8");
+  t.diagnostic(`max_bytes 4096: ${size} bytes`);
+  assert.ok(size <= 4096, `${size} bytes within 4096`);
+  const answer = outcome.value as Read;
+  assert.equal(answer.items[0]?.at, 0, "the entry at names is shown");
+  assert.deepEqual(
+    [answer.items[0]?.text, answer.items[0]?.cut],
+    ["Where does the compost bin go?", undefined],
+    "the entry at names is whole",
+  );
+  assert.deepEqual(
+    answer.items.map((item) => item.at),
+    [0, 1],
+    "the shortened cwd leaves room for the neighbour",
+  );
+  assert.equal(answer.truncated, undefined);
+  assert.ok(answer.cwd.endsWith("…"), `the cwd is marked shortened: ${answer.cwd.slice(-40)}`);
+  assert.ok(cwd.startsWith(answer.cwd.slice(0, -1)), "the shortened cwd is the start of the real one");
+  assert.ok(Buffer.byteLength(JSON.stringify(answer.cwd)) <= 1024, "at most a quarter of the budget as JSON");
+  for (const args of [{}, { whole: true }]) {
+    const roomy = await client.call("session_read", { session: "deep-one", ...args });
+    assert.equal(roomy.isError, false, roomy.text);
+    assert.equal((roomy.value as Read).cwd, cwd, `${JSON.stringify(args)}: the cwd is whole when the answer fits`);
+  }
+  await client.end();
+});
+
 // A session_read around at holds the entry at in its first answer, whatever before, after and max_bytes, with the
 // nearest neighbours that fit. An answer that holds fewer entries than the window asked for is truncated, and its note
 // says how to get the rest: entries before from by raising max_bytes, entries from next on by reading on.

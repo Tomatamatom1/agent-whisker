@@ -247,7 +247,9 @@ function filePaths(visible: string): string[] {
  * sessions with an entry of any role naming that file at a path boundary (countSessions' files, as session search's
  * file filter matches it: a tool call that edited the file counts; a.ts.bak or my-a.ts does not name a.ts), the one
  * named by the fewest of them, from one to as many as a specific word may be in, with the call that searches it in
- * every role. Null without a path, a main session or a session index, or once the budget has passed.
+ * every role, kept to the sessions it counted: file, the same path-boundary filter, and except_session, the asking
+ * session when it has an id, so that following the call finds neither a.ts.bak's sessions nor the one asking. Null
+ * without a path, a main session or a session index, or once the budget has passed.
  */
 function filePointer(
   store: Store,
@@ -274,7 +276,12 @@ function filePointer(
       best = { path, sessions: count.sessions, lastMs: count.lastMs };
   }
   if (best === null) return null;
-  const call = `${ask.call} ${JSON.stringify({ queries: [best.path], role: "all" })}`;
+  const call = `${ask.call} ${JSON.stringify({
+    queries: [best.path],
+    file: best.path,
+    role: "all",
+    ...(ask.nativeId === "" ? {} : { except_session: ask.nativeId }),
+  })}`;
   return {
     line: `agent-whisker has ${counted(best.sessions, "earlier session")} referencing "${displayField(best.path)}" (latest match: ${localDate(best.lastMs)}). Search: ${call}`,
     pair: [best.path, best.path],

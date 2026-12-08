@@ -336,9 +336,11 @@ const GREP_NATIVE: Readonly<Record<string, PropertySchema>> = {
 
 /**
  * Arguments a tool takes although its schema leaves them out, each with the definition it is checked by:
- * names other agents give for what the schema names otherwise, and on the grep tools GREP_NATIVE. They cost tools/list
- * nothing, and an unknown-argument refusal does not list them; runTool says in note what it did with them. query and
- * queries as one string are read before the check (withQueryAlias).
+ * names other agents give for what the schema names otherwise, on the grep tools GREP_NATIVE, and on session_search
+ * file and except_session, which the prompt pointer's printed call carries (core's file and exceptSession: the
+ * sessions naming that file at a path boundary, without the asking session). They cost tools/list nothing, and an
+ * unknown-argument refusal does not list them; runTool says in note what it did with a name it read as another or
+ * ignored. query and queries as one string are read before the check (withQueryAlias).
  */
 const UNLISTED: Readonly<Partial<Record<ToolName, Readonly<Record<string, PropertySchema>>>>> = {
   library_search: { max_results: { type: "integer" } },
@@ -350,7 +352,7 @@ const UNLISTED: Readonly<Partial<Record<ToolName, Readonly<Record<string, Proper
     source: { type: "string" },
   },
   library_catalog: { max_results: { type: "integer" } },
-  session_search: { max_results: { type: "integer" } },
+  session_search: { max_results: { type: "integer" }, file: { type: "string" }, except_session: { type: "string" } },
   library_grep: { max_results: { type: "integer" }, ...GREP_NATIVE },
   session_grep: { max_results: { type: "integer" }, ...GREP_NATIVE, path: { type: "string" } },
 };

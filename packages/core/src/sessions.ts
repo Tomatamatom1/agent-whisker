@@ -190,6 +190,9 @@ export type SessionHitGroup = Omit<
  * boundary (a tool call's arguments included), in a listing and in a search; it is trimmed, read with `/` for `\`,
  * without a leading `./` or a trailing `/`, and must leave a non-empty path of at most 1024 UTF-8 bytes. A relative
  * path also matches after a `/`, so src/a.ts names /repo/src/a.ts; neither my-a.ts nor src/a.tsx names src/a.ts.
+ * exceptSession leaves one session out of a listing and a search alike (its hits, its title match and the outside
+ * counts), named as session names one; one that names no single shown session leaves nothing out and is not an error,
+ * as countSessions' exceptSession: the caller's own session may not be collected yet.
  *
  * since and until accept local calendar dates or ISO 8601 timestamps with T.
  * until includes the specified day or instant. Search filters entry times;
@@ -214,6 +217,11 @@ export type SessionSearchQuery = {
   countOutside?: boolean;
   /** A file path the session must name in a shown entry of any role (mentionsFile); listing and search alike. */
   file?: string;
+  /**
+   * A session left out, named as session names one (its id, a main session's unique native id, or a child's unique
+   * alias; at most 512 characters); one that names no single shown session leaves nothing out.
+   */
+  exceptSession?: string;
 };
 
 /** Arguments of store.countSessions. Only these six fields are allowed; queries and files do not go together. */

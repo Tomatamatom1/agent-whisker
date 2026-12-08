@@ -2,9 +2,10 @@
 // tools are not project-scoped: the call's working directory narrows the sessions only when project: true asks for it.
 // session_search's defaults are this layer's (dialogue entries of main sessions), not core's or the CLI's, and a note
 // names the argument that lifts a default which left entries out. session_read fits its whole serialized answer to
-// max_bytes (by default SESSION_READ_TOOL_BYTES, smaller than core's) by dropping whole units farthest from where the
-// read is centred, never the centre's own, then cutting the texts of that unit, and leaving out its emptied tool outputs
-// from the end, all but the first, when their fields alone are too many (shapeRead, fitUnit).
+// max_bytes (by default SESSION_READ_TOOL_BYTES, smaller than core's) by shortening a cwd that takes more than a quarter
+// of it, dropping whole units farthest from where the read is centred, never the centre's own, then cutting the texts
+// of that unit, and leaving out its emptied tool outputs from the end, all but the first, when their fields alone are
+// too many, and last shortening the cwd and title further (shapeRead, fitUnit, clipJson).
 import {
   AGENTS_ENV,
   GREP_DEFAULT_LIMIT,
@@ -44,9 +45,11 @@ const NO_SESSION_INDEX_HINT =
  * Execute session_search/session_read after schema type/range checks. Core validates date syntax
  * and IDs (InvalidArgument/NoSuchSession become isError). Times are ISO 8601 UTC. session_search without role
  * searches user and assistant entries (role "all": every kind), and without subagents leaves subagent sessions out
- * unless parent is given; core and the CLI keep their own defaults (every kind, subagents included). Search with
- * queries returns `{ synced, note?, sessions, hits: [{ session, time, who, origin?, child?, error?, at, text, matched?,
- * chars? }], more?, library_search? }` with excerpts, sessions stating each hit's session once with its span and the
+ * unless parent is given; core and the CLI keep their own defaults (every kind, subagents included). file and
+ * except_session, in no schema (UNLISTED), are core's file and exceptSession: a listing or a search keeps to the
+ * sessions naming that file at a path boundary, and leaves out that session. Search with queries returns `{ synced,
+ * note?, sessions, hits: [{ session, time, who, origin?, child?, error?, at, text, matched?, chars? }], more?,
+ * library_search? }` with excerpts, sessions stating each hit's session once with its span and the
  * entries of it the search read beyond its hits (sessionsOf), then the sessions core found by their title alone
  * (titled, with titleMatch), and the hits in core's order; group: "session" gives groups in place of both, a titled
  * session as a group without hits. origin and child are core's (on a user entry no person typed: task-notification, a
@@ -77,7 +80,8 @@ const NO_SESSION_INDEX_HINT =
  * and each tool output under it up to max_bytes each, and shapeRead cuts them further until the answer with its own
  * fields and JSON escapes fits, leaving out outputs it emptied from the end, all but the first, when they are too many
  * even so (a call with hundreds of outputs), before it cuts the entry at names, so ITEM_CUT_NOTE's call shows an item
- * whole only with room for the envelope (shapeRead).
+ * whole only with room for the envelope (shapeRead). The session's cwd and title are cut, ending in …, only for an
+ * answer over its budget: a cwd taking more than a quarter of it first, both further once nothing else is left to cut.
  * It adds note to a truncated answer; whole: true without max_bytes has no budget, so nothing is dropped or cut and the
  * answer has neither truncated nor next; beside max_bytes it reads forward within it, from from when given. A cut
  * answer around at still holds at.
@@ -180,6 +184,9 @@ export function runSessionTool(
     ...(args.group === "session" ? { group: "session" } : {}),
     ...(args.project === true ? { projectCwd: cwd } : {}),
     ...(asked.limit === undefined ? {} : { limit: asked.limit }),
+    // Unlisted: the file a session must name at a path boundary, and a session left out (the prompt pointer's call).
+    ...(args.file === undefined ? {} : { file: args.file as string }),
+    ...(args.except_session === undefined ? {} : { exceptSession: args.except_session as string }),
     // What a default left out is worth a count; what the caller chose to leave out is not.
     ...(!listing && (args.role === undefined || mainOnly) ? { countOutside: true } : {}),
   });
@@ -675,8 +682,12 @@ function endNote(role: RoleName, first: number, entries: number): string | null 
  * that unit's texts are then cut, its outputs first, and its emptied outputs but the first left out from its end before
  * its entry's text is cut (fitUnit), so the answer never exceeds maxBytes unless its envelope alone does. An item
  * is so shown whole only when maxBytes leaves room for the answer's other fields beside its escaped text, as
- * ITEM_CUT_NOTE says. The loops are bounded by the unit count, NAMED_DOCUMENTS, the unit's outputs and fitUnit's
- * halvings.
+ * ITEM_CUT_NOTE says. The session's cwd and title are cut only for a finite maxBytes the answer is over (clipJson,
+ * ending in …): first, before any unit goes, a cwd larger as JSON than a quarter of maxBytes (and 256 bytes) is cut
+ * to that, so that a deep directory leaves the entries room; then, once the unit's texts are cut and the answer is
+ * still over, the cwd and after it the title by what it is over, until it fits or both are empty. Its envelope is
+ * then only what no cut shortens: the session id, the notes and the other fixed fields. The loops are bounded by the
+ * unit count, NAMED_DOCUMENTS, the unit's outputs, fitUnit's halvings, clipJson's searches and the two fields.
  */
 function shapeRead(
   result: SessionReadResult,
@@ -713,6 +724,9 @@ function shapeRead(
   let listed = NAMED_DOCUMENTS;
   /** True once fitUnit left out tool outputs of the centre's unit: the answer then says it was cut, as for a cut item. */
   let droppedOutputs = false;
+  /** The session's cwd and title as the answer shows them: clipJson cuts them only when the answer is over maxBytes. */
+  let cwd = result.cwd;
+  let title = result.title;
   const build = () => {
     const items = units.slice(first, last + 1).flat();
     const onward = read.paged ? WHOLE_CUT_NOTE : READ_CUT_NOTE;
@@ -722,8 +736,8 @@ function shapeRead(
     return {
       session: result.session,
       harness: result.harness,
-      cwd: result.cwd,
-      title: result.title,
+      cwd,
+      title,
       entries: result.entries,
       bytes: result.bytes,
       from,
@@ -762,6 +776,12 @@ function shapeRead(
     };
   };
   let shaped = build();
+  // A cwd that takes more than a quarter of the budget goes down to that before any entry goes for it.
+  const cwdCap = Math.max(256, Math.floor(maxBytes / 4));
+  if (Number.isFinite(maxBytes) && jsonBytes(cwd) > cwdCap && jsonBytes(shaped) > maxBytes) {
+    cwd = clipJson(cwd, cwdCap);
+    shaped = build();
+  }
   // Precompute serialized item bytes per unit so large windows trim in O(U) before exact envelope fitting.
   const unitBytes = units.map((unit) => Math.max(0, Buffer.byteLength(JSON.stringify(unit)) - 2));
   let itemsBytes = unitBytes.reduce((sum, n) => sum + n, 0) + Math.max(0, last - first);
@@ -784,13 +804,13 @@ function shapeRead(
     pretrimmed = true;
   }
   if (pretrimmed) shaped = build();
-  while (last > first && Buffer.byteLength(JSON.stringify(shaped)) > maxBytes) {
+  while (last > first && jsonBytes(shaped) > maxBytes) {
     dropOne();
     shaped = build();
   }
   // Only the centre's unit is left: its documents go from the line's end, metadata that never takes an answer past
   // max_bytes, at most NAMED_DOCUMENTS rounds.
-  while (listed > 0 && Buffer.byteLength(JSON.stringify(shaped)) > maxBytes) {
+  while (listed > 0 && jsonBytes(shaped) > maxBytes) {
     listed = Math.max(0, Math.min(listed, shaped.library_read?.length ?? 0) - 1);
     shaped = build();
   }
@@ -799,6 +819,13 @@ function shapeRead(
     shaped = fitUnit(units[first] ?? [], maxBytes, build, shaped, () => {
       droppedOutputs = true;
     });
+    // Still over with the unit's texts cut: the cwd, then the title, shorter by what the answer is over.
+    for (let over = jsonBytes(shaped) - maxBytes; over > 0; over = jsonBytes(shaped) - maxBytes) {
+      if (cwd !== "") cwd = clipJson(cwd, jsonBytes(cwd) - over);
+      else if (title !== "") title = clipJson(title, jsonBytes(title) - over);
+      else break;
+      shaped = build();
+    }
   }
   return shaped;
 }
@@ -818,7 +845,6 @@ function shapeRead(
  * returned as it is.
  */
 function fitUnit<T>(unit: ShownItem[], maxBytes: number, build: () => T, shaped: T, dropOutputs: () => void): T {
-  const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
   let answer = shaped;
   /** Leave out the last count outputs of unit, never its entry, and build the answer again. */
   const drop = (count: number) => {
@@ -859,6 +885,33 @@ function fitUnit<T>(unit: ShownItem[], maxBytes: number, build: () => T, shaped:
     answer = build();
   }
   return answer;
+}
+
+/** The UTF-8 size of value serialized as JSON. Pure. */
+function jsonBytes(value: unknown): number {
+  return Buffer.byteLength(JSON.stringify(value));
+}
+
+/**
+ * text as it fits in maxBytes serialized as JSON, quotes and escapes included: whole when it does, else its longest
+ * start cut at a character boundary (clipUtf8) that fits followed by "…", or "" when no character fits beside the "…".
+ * A start's JSON size only grows with its length, so a binary search over its UTF-8 length, at most maxBytes less the
+ * quotes and the "…" (5 bytes), finds it in rounds logarithmic in maxBytes, whatever the text's escapes. Pure.
+ */
+function clipJson(text: string, maxBytes: number): string {
+  if (jsonBytes(text) <= maxBytes) return text;
+  let fits = "";
+  let low = 1;
+  let high = Math.min(Buffer.byteLength(text, "utf8") - 1, maxBytes - 5);
+  while (low <= high) {
+    const middle = Math.floor((low + high) / 2);
+    const cut = clipUtf8(text, middle);
+    if (jsonBytes(`${cut}…`) <= maxBytes) {
+      if (cut !== "") fits = `${cut}…`;
+      low = middle + 1;
+    } else high = middle - 1;
+  }
+  return fits;
 }
 
 /** The longest start of text of at most maxBytes UTF-8 bytes that ends between two characters. Pure. */

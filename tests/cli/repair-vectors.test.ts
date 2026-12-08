@@ -5,7 +5,8 @@
 // lines, the same JSON keys and no request, a kept vectors.db left as it is. A refused configuration is one line and
 // the repair succeeds. An endpoint that fails part-way, or a SIGINT or SIGTERM, ends it with what was embedded kept, a
 // plain statement that the vectors are incomplete, and a status that says so. A repair killed after it moved derived/
-// aside (in a child, at a crash point) and run again keeps the healthy vectors.db it had moved.
+// aside (in a child, at a crash point) and run again keeps the healthy vectors.db it had moved, an ordinary open of the
+// store in between included.
 //
 // A fake endpoint answers every request (tests/helpers/fake-embed.ts) and a fake terminal carries the signals; nothing
 // reaches the network or a real terminal, and every store is in the temporary directory.
@@ -17,6 +18,7 @@ import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
 import { CRASH_EXIT_CODE } from "../../packages/core/src/crashpoints.ts";
 import type { HostFetch, HostTty } from "../../packages/core/src/host.ts";
+import { openStore } from "../../packages/core/src/index.ts";
 import { runFixture } from "../core/crash-helpers.ts";
 import { ageRequestFiles } from "../core/evidence-helpers.ts";
 import { fixtures } from "../core/store-helpers.ts";
@@ -308,8 +310,9 @@ test("index repair keeps a healthy vectors.db with the endpoint down, and drops 
 
 // A default repair killed after it moved derived/ aside, at derived.renamed (no derived/ yet) or derived.recreated (an
 // empty one), leaves the healthy vectors.db in the moved-aside directory. Repaired again, with the stage not configured
-// or the endpoint down, the store gets it back byte for byte instead of losing it with the leftovers; repaired again
-// with --vectors, it goes with them.
+// or the endpoint down, the store gets it back byte for byte instead of losing it with the leftovers, also when an
+// ordinary open of the store (as MCP, a search or the service makes, once the killed repair's request is stale) comes
+// first; repaired again with --vectors, it goes with them.
 test("index repair retried after a kill with derived/ moved aside keeps the healthy vectors.db, byte for byte", async (t) => {
   const { home, run, other, endpoint, hosts } = await setup(t);
   assertExit(await run(["index", "embed"]), 0, "index embed");
@@ -330,12 +333,25 @@ test("index repair retried after a kill with derived/ moved aside keeps the heal
     ageRequestFiles(home);
   };
   for (const point of ["derived.renamed", "derived.recreated"]) {
-    for (const [stage, again] of [
-      ["the stage not configured", quiet.run],
-      ["the endpoint down", run],
+    for (const [stage, again, opened] of [
+      ["the stage not configured", quiet.run, false],
+      ["the endpoint down", run, false],
+      ["an ordinary open first, the stage not configured", quiet.run, true],
+      ["an ordinary open first, the endpoint down", run, true],
     ] as const) {
       const label = `${point}, ${stage}`;
       await kill(point, label);
+      if (opened) {
+        // Not a repair: a reader's open, holding the shared lock, cleans up what maintenance left behind.
+        openStore({ home, yieldCheck: false }).close();
+        const [aside, ...more] = asides();
+        assert.deepEqual(more, [], `${label}: one moved-aside directory after the open`);
+        assert.equal(
+          existsSync(join(home, aside ?? "", "vectors.db")),
+          true,
+          `${label}: the open kept the moved-aside vectors.db while derived/ has none`,
+        );
+      }
       assertExit(await again(["index", "repair"]), 0, `${label}: index repair again`);
       assert.equal(vectorsDigest(home), before, `${label}: the healthy vectors.db came back whole`);
       assert.deepEqual(asides(), [], `${label}: no moved-aside directory is left`);

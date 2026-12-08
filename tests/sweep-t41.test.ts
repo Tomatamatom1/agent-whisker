@@ -6,7 +6,8 @@
 // 3. sessions search --file <path> keeps the sessions with a shown entry of any role naming that file at a path
 //    boundary, in a listing and in a search; the prompt pointer reads an absolute path as a path and not as a slash
 //    command, keeps a type's generic arguments as words, and points to an earlier session that touched a named file,
-//    counting only the sessions that name it at a path boundary (vectors.ts.bak and my-vectors.ts do not name vectors.ts).
+//    counting only the sessions that name it at a path boundary (vectors.ts.bak and my-vectors.ts do not name vectors.ts);
+//    the call the pointer prints, run as MCP session_search, keeps to those sessions and leaves out the asking session.
 //    A Windows path that only JSON tool arguments hold, its backslashes doubled (twice inside a JSON string), is named
 //    for --file and for the pointer, by its drive path and by its relative path, and a prompt's backslash path is a path.
 // 4. A dialogue search ranks a person's and the assistant's own turns ahead of a machine-delivered echo of the same
@@ -60,7 +61,9 @@ import { assistantStep, rawStep, userStep, writeConversation, writeSummaries } f
 import { newStore, tempDir } from "./core/store-helpers.ts";
 import { CONCEPTS, embedAll, embedHost, NOTES, notes, vectorMeta, withVectorsDb } from "./core/vector-helpers.ts";
 import { embedFetch, embedRequests, fakeVector, TEST_EMBED_ENV } from "./helpers/fake-embed.ts";
+import { fakeHost } from "./helpers/fake-host.ts";
 import { writeClaude } from "./helpers/session-writers.ts";
+import { startServer } from "./mcp/mcp-helpers.ts";
 
 const BASE_ENV = { AGENT_WHISKER_RERANK: "off" };
 
@@ -563,9 +566,25 @@ test("T41 item 3: a type's generic arguments in a prompt stay words of it", (t) 
   assert.equal(askPointer(store, w.work, "<String>quokka</String> explain"), null);
 });
 
-test("T41 item 3: a prompt naming a file an earlier main session touched points to it when no word pair does", (t) => {
+// The asking session (askPointer's nativeId, current) names the file too, last of all: it is no earlier session, so
+// neither the count nor the printed call holds it. The call, parsed from the line and sent as it stands to MCP
+// session_search, finds the earlier session that edited the file and neither the backup's nor the asking session.
+test("T41 item 3: a prompt naming a file an earlier main session touched points to it when no word pair does", async (t) => {
   const w = commonTree(t, 30);
   const roots = sessionRoots({}, w.homeDir);
+  writeClaude(roots, {
+    id: "current",
+    cwd: w.work,
+    steps: [
+      { time: time(50), say: "user", text: "Edit the module once more." },
+      {
+        time: time(51),
+        tool: "Edit",
+        input: { file_path: "/Users/me/repo/packages/core/src/vectors.ts", old_string: "b", new_string: "c" },
+      },
+      { time: time(52), say: "assistant", text: "Edited." },
+    ],
+  });
   // Near misses: each holds every word of packages/core/src/vectors.ts, but names another file.
   writeClaude(roots, {
     id: "near-bak",
@@ -621,8 +640,30 @@ test("T41 item 3: a prompt naming a file an earlier main session touched points 
   assert.deepEqual(answer.pair, [path, path]);
   assert.match(
     answer.line,
-    /^agent-whisker has 1 earlier session referencing "packages\/core\/src\/vectors\.ts" \(latest match: \d{4}-\d{2}-\d{2}\)\. Search: search \{"queries":\["packages\/core\/src\/vectors\.ts"\],"role":"all"\}$/,
+    /^agent-whisker has 1 earlier session referencing "packages\/core\/src\/vectors\.ts" \(latest match: \d{4}-\d{2}-\d{2}\)\. Search: search \{"queries":\["packages\/core\/src\/vectors\.ts"\],"file":"packages\/core\/src\/vectors\.ts","role":"all","except_session":"current"\}$/,
   );
+  const printed = /\. Search: search (\{.*\})$/u.exec(answer.line)?.[1];
+  assert.ok(printed !== undefined, `the line ends with the call's arguments: ${answer.line}`);
+  const client = startServer(
+    t,
+    fakeHost({ homeDir: w.homeDir, cwd: w.work, env: { AGENT_WHISKER_HOME: w.store, AGENT_WHISKER_RERANK: "off" } }),
+  );
+  await client.initialize();
+  const outcome = await client.call("session_search", JSON.parse(printed) as Record<string, unknown>);
+  assert.equal(outcome.isError, false, outcome.text);
+  const found = outcome.value as { sessions: { session: string; title: string }[]; hits: { session: string }[] };
+  assert.deepEqual(
+    found.sessions.map((session) => session.title),
+    ["Tidy the module."],
+    `only the earlier session that edited the file answers: ${outcome.text}`,
+  );
+  const target = found.sessions[0]?.session;
+  assert.ok(found.hits.length > 0, "the earlier session's entries are hits");
+  assert.ok(
+    found.hits.every((hit) => hit.session === target),
+    "no hit comes from the backup's session or the asking one",
+  );
+  await client.end();
   assert.deepEqual(
     askPointer(store, w.work, `please fix ${path}:37 now`)?.pair,
     [path, path],

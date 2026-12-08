@@ -72,15 +72,22 @@ export function checkHome(options: unknown): string {
  * Deletes directories under home whose names start with derived.removing- (step 3 of removeDerived, and
  * openStore's cleanup on open). Returns the deleted directory names.
  *
+ * With options.keepVectors, while home/derived/ holds no vectors.db, a directory that holds a vectors.db regular file
+ * is kept, with that file and its -wal, -shm and -journal, and only the rest of what it holds is deleted: it is a
+ * derived/ a default repair moved aside and died before bringing the vectors back (removeDerived's steps 1 and 2),
+ * and that repair, run again, finds them there (rescueVectors). Once derived/ holds a vectors.db again, or without
+ * keepVectors (removeDerived's step 3), every such directory goes. openStore passes it: an ordinary open, as MCP, a
+ * search or the service make once the dead repair's request is stale, must not lose the vectors the retry would keep.
+ *
  * Deletes directories only (symlinks and regular files are left alone: removeDerived never moves those aside).
  * A directory already gone is not an error (rmSync's force). home is not synced: what is deleted is garbage, and
  * if a deletion is lost (power failure) the next run deletes it again with the same result.
  * Requires the maintenance barrier's shared or exclusive lock. The derived store is moved aside only inside the
  * barrier, so while a shared lock is held no maintainer is moving one, and any leftovers seen were left by a
- * maintainer that died.
+ * maintainer that died; no process has a file of them open.
  * Throws: file-system errors from reading or deleting directories propagate as is (a missing home returns []).
  */
-export function removeDerivedLeftovers(home: string): string[] {
+export function removeDerivedLeftovers(home: string, options: { keepVectors?: boolean } = {}): string[] {
   let names: string[];
   try {
     names = readdirSync(home);
@@ -88,16 +95,27 @@ export function removeDerivedLeftovers(home: string): string[] {
     if (isErrno(error, "ENOENT")) return [];
     throw error;
   }
+  const keepVectors = options.keepVectors === true && lstatOrNull(join(home, "derived", VECTORS_SCHEMA.file)) === null;
   const removed: string[] = [];
   for (const name of names) {
     if (!name.startsWith(DERIVED_REMOVING_PREFIX)) continue;
     const path = join(home, name);
-    if (lstatOrNull(path)?.isDirectory()) {
-      rmSync(path, { recursive: true, force: true });
-      removed.push(name);
+    if (!lstatOrNull(path)?.isDirectory()) continue;
+    if (keepVectors && lstatOrNull(join(path, VECTORS_SCHEMA.file))?.isFile() === true) {
+      for (const entry of readdirSync(path)) {
+        if (!isVectorsFile(entry)) rmSync(join(path, entry), { recursive: true, force: true });
+      }
+      continue;
     }
+    rmSync(path, { recursive: true, force: true });
+    removed.push(name);
   }
   return removed;
+}
+
+/** Whether name is vectors.db or one of SQLite's files beside it (-wal, -shm, -journal). Pure. */
+function isVectorsFile(name: string): boolean {
+  return name === VECTORS_SCHEMA.file || ["-wal", "-shm", "-journal"].some((end) => name === VECTORS_SCHEMA.file + end);
 }
 
 /**
@@ -122,8 +140,9 @@ export function removeDerivedLeftovers(home: string): string[] {
  * and the matched pair is deleted with the directory. Step 1 uses a fresh random name so it never collides with
  * one a previous crash left undeleted. The vectors come back as their main file alone, after its log was folded
  * into it, so no -wal is ever paired with another file. Dying before they come back leaves them aside, where calling
- * this again finds them; an openStore in between deletes them with the rest of derived/ (its cleanup), and the next
- * embedding run makes them again. Dying after leaves the aside directory for openStore's cleanup.
+ * this again finds them; an openStore in between deletes the rest of that directory but keeps them while derived/
+ * holds no vectors.db (removeDerivedLeftovers' keepVectors). Dying after leaves the aside directory for openStore's
+ * cleanup.
  *
  * Parameter paths: the data directory paths (MaintenanceContext.paths); dropVectors: true to let vectors.db go with
  * the rest.

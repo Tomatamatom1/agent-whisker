@@ -139,6 +139,7 @@ const SEARCH_FIELDS: ReadonlySet<string> = new Set([
   "after",
   "countOutside",
   "file",
+  "exceptSession",
 ]);
 
 /**
@@ -148,6 +149,8 @@ const SEARCH_FIELDS: ReadonlySet<string> = new Set([
 type CheckedSearch = {
   parent?: string;
   session?: string;
+  /** The session left out (scopeFilter resolves it with namedSession; one naming none leaves nothing out). */
+  exceptSession?: string;
   queries: string[];
   matches: (string | null)[];
   /** Per subquery: its words (queryWords) and the expression holding every one of them, or null (allWordsMatch). */
@@ -231,16 +234,13 @@ const COUNT_FIELDS: ReadonlySet<string> = new Set([
  * file, or files beside queries, StoreTooNew for a newer session index, Busy or Corrupt for database errors.
  */
 export function storeCountSessions(ctx: CallContext, query: SessionCountQuery): SessionCount {
-  const { exceptSession, each, files, ...rest } = asArgumentCheck(() =>
-    checkQueryObject(query, COUNT_FIELDS, "countSessions"),
-  );
+  const { each, files, ...rest } = asArgumentCheck(() => checkQueryObject(query, COUNT_FIELDS, "countSessions"));
   if (each !== undefined && typeof each !== "boolean") throw invalidArgument("each must be a boolean");
   const targets = files === undefined ? null : checkFiles(files, rest.queries);
   const q = {
     ...asArgumentCheck(() => checkSearch({ ...rest, subagents: rest.subagents ?? true })),
     off: offSources(ctx),
   };
-  if (exceptSession !== undefined) checkSessionName(exceptSession, "exceptSession");
   const noProject = keepToProject(ctx, q);
   const found = withReader(ctx, (db): SessionCount => {
     const syncedMs = usableSyncedMs(db);
@@ -253,9 +253,7 @@ export function storeCountSessions(ctx: CallContext, query: SessionCountQuery): 
         ...alone((targets ?? q.matches).map(() => ({ sessions: 0, lastMs: null }))),
       };
     const filter = scopeFilter(db, q, { since: "e.ts_ms", until: "e.ts_ms" });
-    const left = exceptSession === undefined ? null : namedSession(db, exceptSession, q.off);
-    const except = left === null ? "" : " AND s.id <> ?";
-    const params = left === null ? filter.params : [...filter.params, left];
+    const params = filter.params;
     const latest = new Map<string, number>();
     /** One query's or file's count from its rows (a session and its latest entry each), added to latest. */
     const tally = (rows: readonly Record<string, unknown>[]): SessionCountEach => {
@@ -273,7 +271,7 @@ export function storeCountSessions(ctx: CallContext, query: SessionCountQuery): 
         `SELECT s.id, max(e.ts_ms) AS last FROM entry_fts
            JOIN kept.entries e ON e.entry_id = entry_fts.rowid
            JOIN kept.sessions s ON s.session_key = e.session_key
-          WHERE entry_fts MATCH ?${filter.sql}${except} AND ${SHOWN_ENTRY}
+          WHERE entry_fts MATCH ?${filter.sql} AND ${SHOWN_ENTRY}
           GROUP BY s.id`,
       );
       counts = q.matches.map((match, index): SessionCountEach => {
@@ -288,7 +286,7 @@ export function storeCountSessions(ctx: CallContext, query: SessionCountQuery): 
         `SELECT s.id, max(e.ts_ms) AS last FROM entry_fts
            JOIN kept.entries e ON e.entry_id = entry_fts.rowid
            JOIN kept.sessions s ON s.session_key = e.session_key
-          WHERE entry_fts MATCH ?${filter.sql}${except} AND ${named}
+          WHERE entry_fts MATCH ?${filter.sql} AND ${named}
           GROUP BY s.id`,
       );
       let unphrased: ReturnType<DatabaseSync["prepare"]> | undefined;
@@ -297,7 +295,7 @@ export function storeCountSessions(ctx: CallContext, query: SessionCountQuery): 
         unphrased ??= db.prepare(
           `SELECT s.id, max(e.ts_ms) AS last FROM kept.entries e
              JOIN kept.sessions s ON s.session_key = e.session_key
-            WHERE 1${filter.sql}${except} AND ${named}
+            WHERE 1${filter.sql} AND ${named}
             GROUP BY s.id`,
         );
         return tally(unphrased.all(...params, file.target));
@@ -311,12 +309,18 @@ export function storeCountSessions(ctx: CallContext, query: SessionCountQuery): 
 }
 
 /**
- * The id of the one shown session name names (findShown over kept, the attached truth/sessions.db), or null when it
- * names none, several, or one of a source that is off. Throws database errors as they come.
+ * The id of the one shown session name names (findShown over schema's truth/sessions.db: kept, attached to the session
+ * index, by default), or null when it names none, several, or one of a source that is off. Throws database errors as
+ * they come.
  */
-function namedSession(db: DatabaseSync, name: string, off: readonly Harness[]): string | null {
+function namedSession(
+  db: DatabaseSync,
+  name: string,
+  off: readonly Harness[],
+  schema: "main" | "kept" = "kept",
+): string | null {
   try {
-    return findShown(db, name, off, "kept").id;
+    return findShown(db, name, off, schema).id;
   } catch (error) {
     if (error instanceof StoreError && error.code === "NoSuchSession") return null;
     throw error;
@@ -411,7 +415,8 @@ function checkSearch(query: unknown): CheckedSearch {
   const role = checkRole(fields.role);
   const subagents = fields.subagents === undefined ? true : fields.subagents;
   if (typeof subagents !== "boolean") throw invalidArgument("subagents must be a boolean");
-  for (const name of ["parent", "session"]) if (fields[name] !== undefined) checkSessionName(fields[name], name);
+  for (const name of ["parent", "session", "exceptSession"])
+    if (fields[name] !== undefined) checkSessionName(fields[name], name);
   if (group !== undefined && group !== "session") throw invalidArgument("group must be session");
   if (projectCwd !== undefined && (typeof projectCwd !== "string" || projectCwd === "")) {
     throw invalidArgument("projectCwd must be a non-empty working directory");
@@ -438,6 +443,7 @@ function checkSearch(query: unknown): CheckedSearch {
     file,
     ...(fields.parent === undefined ? {} : { parent: String(fields.parent) }),
     ...(fields.session === undefined ? {} : { session: String(fields.session) }),
+    ...(fields.exceptSession === undefined ? {} : { exceptSession: String(fields.exceptSession) }),
     ...(after === undefined ? {} : { after }),
     // A search has no pages for after to continue, and a listing no entries for role to filter.
     ignored: [
@@ -622,10 +628,11 @@ function withReader<T>(ctx: CallContext, fn: (db: DatabaseSync | null) => T): T 
 }
 
 /**
- * Build WHERE predicates and bound parameters for parent, session, harness, the sources shown, cwd prefix, project
- * paths, subagents, and time, each as ` AND <predicate>` over the sessions s. time identifies the entry or session time
- * columns the bounds apply to (timeFilter), or is null for no time predicate. schema names truth/sessions.db as in
- * findSession: kept when it is attached to the session index (search), main when it is the connection's own database.
+ * Build WHERE predicates and bound parameters for parent, session, exceptSession (when it names one shown session),
+ * harness, the sources shown, cwd prefix, project paths, subagents, file, and time, each as ` AND <predicate>` over
+ * the sessions s. time identifies the entry or session time columns the bounds apply to (timeFilter), or is null for
+ * no time predicate. schema names truth/sessions.db as in findSession: kept when it is attached to the session index
+ * (search), main when it is the connection's own database.
  * Throw NoSuchSession when parent is neither the id nor the unique native id of a primary session, or when session
  * names no single session.
  */
@@ -676,6 +683,11 @@ function scopeFilter(
   if (q.session !== undefined) {
     parts.push("s.id = ?");
     params.push(findShown(db, q.session, q.off, schema).id);
+  }
+  const left = q.exceptSession === undefined ? null : namedSession(db, q.exceptSession, q.off, schema);
+  if (left !== null) {
+    parts.push("s.id <> ?");
+    params.push(left);
   }
   if (q.harness !== null) {
     parts.push("s.harness = ?");

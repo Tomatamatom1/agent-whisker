@@ -560,8 +560,9 @@ export type Store = {
  * taking a shared lock. Only check the truth layout after locking: maintenance
  * can change it before then. Open and validate journal.db before touching
  * derived/, so a journal this code refuses leaves the store unchanged. Then remove
- * invalid requests and stale derived or blob temporary files as needed, create or
- * open state.db, and start maintenance polling unless disabled.
+ * invalid requests and stale derived or blob temporary files as needed (a moved-aside
+ * vectors.db stays while derived/ has none, for index repair: removeDerivedLeftovers'
+ * keepVectors), create or open state.db, and start maintenance polling unless disabled.
  *
  * Throw InvalidEvent for invalid options; NotAStore for missing required paths
  * or an unrecognized store identity, including a journal.db from before format 3
@@ -601,8 +602,9 @@ export function openStore(options: OpenStoreOptions): Store {
       { path: paths.blobsTmp, kind: "dir" },
     ]);
     journal = openJournalDb(paths.journal, { check });
-    // Use the same cleanup as removeDerived for directories left by interrupted removal.
-    removeDerivedLeftovers(paths.home);
+    // Use the same cleanup as removeDerived for directories left by interrupted removal, keeping a moved-aside
+    // vectors.db while derived/ has none, for the repair run again to bring back.
+    removeDerivedLeftovers(paths.home, { keepVectors: true });
     const createdDerived = ensurePrivateDir(paths.derived);
     if (createdDerived) fsyncDir(paths.home);
     const stateExisted = lstatOrNull(paths.state) !== null;
