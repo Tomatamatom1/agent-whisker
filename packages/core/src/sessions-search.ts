@@ -604,7 +604,7 @@ function timeBound(value: unknown, name: "since" | "until"): number {
  */
 function withReader<T>(ctx: CallContext, fn: (db: DatabaseSync | null) => T): T {
   const opened = ctx.openedSessions();
-  const db = opened ?? peekSessionsDb(ctx.paths.sessions, { check: ctx.check });
+  const db = opened ?? peekSessionsDb(ctx.paths.sessions);
   if (db === null) return fn(null);
   try {
     const kept = peekKeptSessionsDb(ctx.paths.keptSessions, { check: false });

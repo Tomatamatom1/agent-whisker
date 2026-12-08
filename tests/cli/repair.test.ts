@@ -126,7 +126,8 @@ async function doctorStore(m: Machine): Promise<{ status: string; detail: string
 
 // Each derived file, damaged in its header and in its pages: the call that reads it fails with Corrupt naming the
 // file and the repair command, in the CLI and in MCP (where a damaged state.db page used to escape as a protocol
-// error), and doctor's store line fails naming both. index repair then rebuilds derived/ and both searches work.
+// error), and doctor's store line fails naming both where doctor reads the file. index repair then rebuilds derived/
+// and both searches work.
 test("each damaged derived file is reported with index repair, which rebuilds it", async (t) => {
   const m = machine(t);
   await fill(m);
@@ -156,9 +157,12 @@ test("each damaged derived file is reported with index repair, which rebuilds it
       const answer = await mcp(m, tool, args);
       assert.equal(answer.error, true, `${tool} with ${what}`);
       assert.match(answer.text, new RegExp(`^Corrupt: .*${file}.*${REPAIR}`), `${tool} with ${what}`);
-      const doctor = await doctorStore(m);
-      assert.equal(doctor.status, "fail", `doctor with ${what}: ${doctor.detail}`);
-      assert.match(doctor.detail, new RegExp(`Corrupt: .*${file}.*${REPAIR}`), `doctor with ${what}`);
+      // doctor reads no state.db table, and no derived file is quick-checked on open.
+      if (file !== "state.db" || how !== "pages") {
+        const doctor = await doctorStore(m);
+        assert.equal(doctor.status, "fail", `doctor with ${what}: ${doctor.detail}`);
+        assert.match(doctor.detail, new RegExp(`Corrupt: .*${file}.*${REPAIR}`), `doctor with ${what}`);
+      }
 
       const repaired = await m.run(["index", "repair"]);
       assertExit(repaired, 0, `index repair with ${what}`);

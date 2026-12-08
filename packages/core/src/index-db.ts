@@ -463,7 +463,7 @@ export function storeIndexStatus(ctx: CallContext): IndexStatus {
   const nodeUnicode = currentIndexRevs(ctx.observers?.index).unicode;
   const opened = ctx.openedIndex();
   if (opened !== null) return readStatus(opened, nodeUnicode);
-  const peeked = peekIndexDb(ctx.paths.index, { check: ctx.check });
+  const peeked = peekIndexDb(ctx.paths.index);
   if (peeked === null) return { present: false };
   try {
     return readStatus(peeked, nodeUnicode);

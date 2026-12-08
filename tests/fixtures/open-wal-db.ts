@@ -7,7 +7,7 @@ const observers = createObservers();
 observers.host.storeIO.stateOpen.afterIdentityRead = () => writeSync(1, "snapshot\n");
 const start = performance.now();
 try {
-  const db = openStateDb(process.argv[2] ?? "", { check: true }, observers.host);
+  const db = openStateDb(process.argv[2] ?? "", observers.host);
   writeSync(1, `opened ${db.prepare("PRAGMA busy_timeout").get()?.timeout}\n`);
   db.close();
 } catch (error) {

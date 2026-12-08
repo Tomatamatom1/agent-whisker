@@ -229,12 +229,7 @@ function readPeeked<T extends object>(
 
 /** readPeeked on vectors.db. */
 function readVectorsDb<T extends object>(ctx: CallContext, read: (db: DatabaseSync) => T): T | null {
-  return readPeeked(
-    ctx.openedVectors(),
-    () => peekVectorsDb(ctx.paths.vectors, { check: ctx.check }),
-    VECTORS_SCHEMA,
-    read,
-  );
+  return readPeeked(ctx.openedVectors(), () => peekVectorsDb(ctx.paths.vectors), VECTORS_SCHEMA, read);
 }
 
 /** A stored row without its vectors: what a plan compares with index.db. */
@@ -343,7 +338,7 @@ export function storeVectorPending(
     return (
       readPeeked(
         ctx.openedIndex(),
-        () => peekIndexDb(ctx.paths.index, { check: ctx.check }),
+        () => peekIndexDb(ctx.paths.index),
         INDEX_SCHEMA,
         (index) => compareWithIndex(index, stored, tiersUpTo(maxTier), 0).pending,
       ) ?? { documents: 0, chunks: 0 }

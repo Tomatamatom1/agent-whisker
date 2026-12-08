@@ -34,18 +34,22 @@ for (const [schema, open, peek] of [
   [STATE_SCHEMA, openStateDb, openStateDb],
   [INDEX_SCHEMA, openIndexDb, peekIndexDb],
   [SESSIONS_SCHEMA, openSessionsDb, peekSessionsDb],
-  [KEPT_SESSIONS_SCHEMA, openKeptSessionsDb, peekKeptSessionsDb],
+  [
+    KEPT_SESSIONS_SCHEMA,
+    (path: string) => openKeptSessionsDb(path, { check: true }),
+    (path: string) => peekKeptSessionsDb(path, { check: true }),
+  ],
 ] as const) {
   test(`${schema.file} distinguishes newer schemas from wrong identities on open and peek`, (t) => {
     const path = join(tempDir(t), schema.file);
-    open(path, { check: true }).close();
-    peek(path, { check: true })?.close();
+    open(path).close();
+    peek(path)?.close();
     const db = new DatabaseSync(path);
     db.exec(`PRAGMA user_version = ${schema.userVersion + 1}`);
     db.close();
     for (const read of [open, peek]) {
       assert.throws(
-        () => read(path, { check: true }),
+        () => read(path),
         (error) => newer(error, schema.userVersion, schema !== KEPT_SESSIONS_SCHEMA),
       );
     }
@@ -53,7 +57,7 @@ for (const [schema, open, peek] of [
     wrong.exec("PRAGMA application_id = 42");
     wrong.close();
     for (const read of [open, peek]) {
-      assert.throws(() => read(path, { check: true }), { code: "Corrupt" });
+      assert.throws(() => read(path), { code: "Corrupt" });
     }
   });
 }

@@ -27,7 +27,9 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { CRASH_ENV } from "../../packages/core/src/crashpoints.ts";
 import { applySchema, JOURNAL_SCHEMA, LOCK_SCHEMA, STATE_SCHEMA } from "../../packages/core/src/schema.ts";
+import { HARNESSES, type SessionRoots } from "../../packages/core/src/session-files.ts";
 import { initCreatesStore, initStore, openStore, type Store } from "../../packages/core/src/store.ts";
+import { ingestText } from "./index-helpers.ts";
 import { observersFor } from "./observer-helpers.ts";
 import {
   exclusiveAvailable,
@@ -97,6 +99,17 @@ function corruptTablePage(path: string, table: string): void {
     writeSync(fd, Buffer.alloc(size, 0xa5), 0, size, (root - 1) * size);
   } finally {
     closeSync(fd);
+  }
+}
+
+/** Creates truth/sessions.db and derived/sessions.db in home by a session sync over roots that do not exist. */
+function syncNoSessions(home: string, parent: string): void {
+  const roots = Object.fromEntries(HARNESSES.map((harness) => [harness, join(parent, "no-sessions", harness)]));
+  const store = openStore({ home, yieldCheck: false });
+  try {
+    store.syncSessions(roots as SessionRoots);
+  } finally {
+    store.close();
   }
 }
 
@@ -481,9 +494,9 @@ test("openStore refuses a directory that is not a store, a foreign file and a ne
   }
 });
 
-// After opening journal.db, failed PRAGMA quick_check or a non-database file produces Corrupt naming journal.db
-// and releases the shared lock. check:false skips the check for frequent, small read-only accesses.
-test("openStore reports a corrupt journal.db as Corrupt and releases the shared lock", (t) => {
+// A truth database that is not a database or fails PRAGMA quick_check is refused as Corrupt naming it: journal.db by
+// openStore, which releases the shared lock, truth/sessions.db by the first call that opens it. check:false skips it.
+test("a truth database that fails quick_check is refused as Corrupt naming it", (t) => {
   const parent = tempDir(t);
 
   const garbage = newStore(parent, "garbage");
@@ -499,9 +512,26 @@ test("openStore reports a corrupt journal.db as Corrupt and releases the shared 
   // check:false opens successfully, proving quick_check caused the preceding failure.
   openStore({ home: page, check: false, yieldCheck: false }).close();
   assert.equal(exclusiveAvailable(page), true);
+
+  const sessions = newStore(parent, "sessions");
+  syncNoSessions(sessions, parent);
+  corruptTablePage(join(sessions, "truth", "sessions.db"), "entries");
+  const store = openStore({ home: sessions, yieldCheck: false });
+  try {
+    const refused = throwsStoreError(() => store.sessionStatus(), "Corrupt", { file: "sessions.db" });
+    assert.doesNotMatch(refused.message, /index repair/, "no rebuild repairs truth/");
+  } finally {
+    store.close();
+  }
+  const unchecked = openStore({ home: sessions, check: false, yieldCheck: false });
+  try {
+    assert.equal(unchecked.sessionStatus().present, true);
+  } finally {
+    unchecked.close();
+  }
 });
 
-// Unopenable, invalid-identity, or failed-check state.db also produces Corrupt naming state.db and releases the shared lock.
+// An unopenable or invalid-identity state.db also produces Corrupt naming state.db and releases the shared lock.
 // openStore must not delete or alter it; rebuildDerived owns repair under maintenance.
 // A step of openStore on the store's directories that the file system refuses is StorageFailed, naming the directory
 // relative to the data directory and the errno code, and the shared lock is released: here derived/ cannot be made
@@ -544,7 +574,6 @@ test("openStore reports a corrupt state.db as Corrupt and releases the shared lo
     ["application_id", (path) => tamper(path, "PRAGMA application_id = 1095586644")],
     ["user_version", (path) => tamper(path, "PRAGMA user_version = 0")],
     ["wrong_app_new_version", (path) => tamper(path, "PRAGMA application_id = 42; PRAGMA user_version = 7")],
-    ["page", (path) => corruptTablePage(path, "versions")],
   ];
   for (const [name, damage] of cases) {
     const home = newStore(parent, name);
@@ -559,8 +588,38 @@ test("openStore reports a corrupt state.db as Corrupt and releases the shared lo
       [],
     );
   }
-  // A corrupt state.db page can still be opened when check:false skips verification.
-  openStore({ home: join(parent, "page"), check: false, yieldCheck: false }).close();
+});
+
+// No derived database is quick-checked on open: a damaged page shows when a read meets it, as Corrupt naming the file
+// and the command that rebuilds it.
+test("a derived database with a damaged page opens, and the read that meets it names the file and index repair", (t) => {
+  const parent = tempDir(t);
+  const home = newStore(parent);
+  const writer = openStore({ home, yieldCheck: false });
+  try {
+    ingestText(writer, join(parent, "files"), "alpha", "# Alpha\n\nquokka\n");
+    writer.syncIndex();
+  } finally {
+    writer.close();
+  }
+  syncNoSessions(home, parent);
+  corruptTablePage(join(home, "derived", "state.db"), "documents");
+  corruptTablePage(join(home, "derived", "index.db"), "chunks");
+  corruptTablePage(join(home, "derived", "sessions.db"), "session_meta");
+  const store = openStore({ home, yieldCheck: false });
+  try {
+    const reads: [string, () => unknown][] = [
+      ["state.db", () => store.catalog({ scopes: ["user"], maxTier: "personal" })],
+      ["index.db", () => store.search({ scopes: ["user"], maxTier: "personal", queries: ["quokka"] })],
+      ["sessions.db", () => store.countSessions({})],
+    ];
+    for (const [file, read] of reads) {
+      const error = throwsStoreError(read, "Corrupt", { file, sqlite: 11 });
+      assert.ok(error.message.endsWith("agent-whisker index repair"), file);
+    }
+  } finally {
+    store.close();
+  }
 });
 
 // Remove leftover derived.removing-* directories; create missing derived/ and state.db.

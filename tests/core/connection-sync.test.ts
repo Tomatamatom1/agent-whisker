@@ -46,8 +46,8 @@ test("truth/ connections sync each commit and derived connections only their che
       kept.close();
     }
     for (const [file, peek, expected] of [
-      ["index.db", () => peekIndexDb(paths.index, { check: true }), DERIVED],
-      ["derived/sessions.db", () => peekSessionsDb(paths.sessions, { check: true }), DERIVED],
+      ["index.db", () => peekIndexDb(paths.index), DERIVED],
+      ["derived/sessions.db", () => peekSessionsDb(paths.sessions), DERIVED],
       ["truth/sessions.db", () => peekKeptSessionsDb(paths.keptSessions, { check: true }), TRUTH],
     ] as const) {
       const db = peek();

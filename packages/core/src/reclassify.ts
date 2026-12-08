@@ -34,7 +34,7 @@ export function reclassifyDocumentKinds(options: { home: string }): { checked: n
     const journal = openJournalDb(paths.journal, { check: true });
     try {
       if (ensurePrivateDir(paths.derived)) fsyncDir(paths.home);
-      const state = openStateDb(paths.state, { check: true });
+      const state = openStateDb(paths.state);
       try {
         const documents = projectAndQuery(journal, state, REDUCERS, (db) =>
           db

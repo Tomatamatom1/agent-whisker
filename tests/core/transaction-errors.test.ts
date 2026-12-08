@@ -67,7 +67,7 @@ test("opening a new derived database keeps the original error when its rollback 
     if (sql === "ROLLBACK") throw new Error("rollback failed");
   });
   assert.throws(
-    () => openIndexDb(path, { check: false }),
+    () => openIndexDb(path),
     (e) => e === original,
   );
 });
@@ -82,7 +82,7 @@ test("opening or creating an FTS index on an incompatible SQLite reports a requi
     return exec.call(this, sql);
   });
   for (cause of messages) {
-    const error = throwsStoreError(() => openIndexDb(path, { check: false }), "NotAvailable");
+    const error = throwsStoreError(() => openIndexDb(path), "NotAvailable");
     assert.match(error.message, /SQLite 3\.43 or newer with FTS5/);
     throwsStoreError(() => createDatabaseFile(join(tempDir(t), "index.db"), INDEX_SCHEMA), "NotAvailable");
     const malformed = Object.assign(new Error(`malformed database schema: ${cause}`), {

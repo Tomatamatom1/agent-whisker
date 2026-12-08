@@ -862,7 +862,7 @@ export function refreshIndexedSession(
   previousKey: number | undefined,
 ): void {
   const opened = ctx.openedSessions();
-  const existing = opened ?? peekSessionsDb(ctx.paths.sessions, { check: false });
+  const existing = opened ?? peekSessionsDb(ctx.paths.sessions);
   if (existing === null) return;
   try {
     if (usableSyncedMs(existing) === null) return;

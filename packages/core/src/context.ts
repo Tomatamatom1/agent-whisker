@@ -42,8 +42,8 @@ export type CallContext = {
   readonly paths: StorePaths;
   readonly now: () => number;
   /**
-   * Open index.db lazily, creating it if absent or empty. Apply the configured
-   * quick_check and sync derived/ if a file was created. Reuse the connection until
+   * Open index.db lazily, creating it if absent or empty, and sync derived/ if a
+   * file was created. Reuse the connection until
    * close or yield. Do not call with journal or state transactions open: lock order
    * is journal, state, then index. Throw Corrupt, StorageFailed or Busy on open
    * failure and leave the slot empty for a retry.
@@ -66,7 +66,7 @@ export type CallContext = {
   readonly vectors: () => DatabaseSync;
   /** Return the handle's open vectors.db connection, or null without opening or creating it. */
   readonly openedVectors: () => DatabaseSync | null;
-  /** Whether to quick-check databases when opening them lazily or via read-only status paths. */
+  /** Whether to quick-check truth/sessions.db when opening it. */
   readonly check: boolean;
   /** The agent programs session calls work with (OpenStoreOptions.agents). */
   readonly agents: AgentsSetting;

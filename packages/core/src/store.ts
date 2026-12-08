@@ -226,7 +226,7 @@ export type OpenStoreOptions = {
   now?: () => number;
   /** Whether to start the maintenance timer (default true). Pre-call checks still run. */
   yieldCheck?: boolean;
-  /** Whether to run PRAGMA quick_check on open (default true). Frequent read-only clients may opt out. */
+  /** Whether to run PRAGMA quick_check on the truth databases (default true). Frequent read-only clients may opt out. */
   check?: boolean;
   /**
    * The agent programs the handle's session calls work with (agentsSetting of AGENTS_ENV):
@@ -608,7 +608,7 @@ export function openStore(options: OpenStoreOptions): Store {
     const createdDerived = ensurePrivateDir(paths.derived);
     if (createdDerived) fsyncDir(paths.home);
     const stateExisted = lstatOrNull(paths.state) !== null;
-    state = openStateDb(paths.state, { check }, options.observers?.host);
+    state = openStateDb(paths.state, options.observers?.host);
     if (!stateExisted) fsyncDir(paths.derived);
     removeOldBlobTemps(paths.blobsTmp, Date.now());
   } catch (error) {
@@ -617,7 +617,6 @@ export function openStore(options: OpenStoreOptions): Store {
     lock.release();
     throw openFailure(error, paths);
   }
-  // Keep check on the handle for the first lazy index open.
   const handle = new StoreHandle(
     paths,
     now,
@@ -653,15 +652,12 @@ function upgradeTokenizerIndexes(ctx: CallContext): void {
     }
   };
   if (
-    legacy(
-      () => peekIndexDb(ctx.paths.index, { check: false }),
-      "SELECT 1 FROM index_meta WHERE key = 'tokenizer_rev' AND value = 't1'",
-    )
+    legacy(() => peekIndexDb(ctx.paths.index), "SELECT 1 FROM index_meta WHERE key = 'tokenizer_rev' AND value = 't1'")
   )
     storeSyncIndex(ctx);
   if (
     legacy(
-      () => peekSessionsDb(ctx.paths.sessions, { check: false }),
+      () => peekSessionsDb(ctx.paths.sessions),
       "SELECT 1 FROM session_meta WHERE key = 'rev' AND value GLOB 't1/*'",
     )
   ) {
@@ -746,8 +742,6 @@ class StoreHandle implements Store {
   #sessions: DatabaseSync | null = null;
   /** vectors.db connection, null until the first CallContext.vectors() call. */
   #vectors: DatabaseSync | null = null;
-  /** Whether to quick-check lazily opened databases. */
-  readonly #check: boolean;
   #timer: ReturnType<typeof setInterval> | null = null;
   /** Call depth. Only the outermost call checks requests and performs a deferred yield. */
   #depth = 0;
@@ -756,7 +750,7 @@ class StoreHandle implements Store {
 
   /**
    * openStore passes already-locked connections, optional observers, and the
-   * quick-check setting for lazy opens. yieldCheck starts maintenance polling.
+   * truth quick-check setting. yieldCheck starts maintenance polling.
    */
   constructor(
     paths: StorePaths,
@@ -771,7 +765,6 @@ class StoreHandle implements Store {
   ) {
     this.paths = paths;
     this.now = now;
-    this.#check = check;
     this.#context = {
       observers,
       journal,
@@ -1017,7 +1010,7 @@ class StoreHandle implements Store {
     if (this.#index?.isOpen) return this.#index;
     if (this.#status !== "open") throw new InternalError("the index connection was asked for on a closed handle");
     const existed = lstatOrNull(this.paths.index) !== null;
-    this.#index = openIndexDb(this.paths.index, { check: this.#check });
+    this.#index = openIndexDb(this.paths.index);
     if (!existed) fsyncDir(this.paths.derived);
     return this.#index;
   }
@@ -1032,7 +1025,7 @@ class StoreHandle implements Store {
     if (this.#sessions?.isOpen) return this.#sessions;
     if (this.#status !== "open") throw new InternalError("the sessions connection was asked for on a closed handle");
     const existed = lstatOrNull(this.paths.sessions) !== null;
-    this.#sessions = openSessionsDb(this.paths.sessions, { check: this.#check });
+    this.#sessions = openSessionsDb(this.paths.sessions);
     if (!existed) fsyncDir(this.paths.derived);
     return this.#sessions;
   }
@@ -1042,7 +1035,7 @@ class StoreHandle implements Store {
     if (this.#vectors?.isOpen) return this.#vectors;
     if (this.#status !== "open") throw new InternalError("the vectors connection was asked for on a closed handle");
     const existed = lstatOrNull(this.paths.vectors) !== null;
-    this.#vectors = openVectorsDb(this.paths.vectors, { check: this.#check });
+    this.#vectors = openVectorsDb(this.paths.vectors);
     if (!existed) fsyncDir(this.paths.derived);
     return this.#vectors;
   }

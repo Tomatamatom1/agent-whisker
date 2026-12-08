@@ -476,7 +476,7 @@ export function closeQuietly(db: DatabaseSync | undefined): void {
   }
 }
 
-/** Open options: check = false skips PRAGMA quick_check (openStore({ check: false })). */
+/** Open options of a truth database: check = false skips PRAGMA quick_check (openStore({ check: false })). */
 type OpenDbOptions = { readonly check: boolean };
 
 /** journal.db's user_version for every journal written before format v1 (journal version 2). */
@@ -649,7 +649,8 @@ export function requireCurrentVersion(db: DatabaseSync, schema: Schema): void {
 }
 
 /**
- * Open derived/state.db, create if missing, verify identity, and check integrity according to options.check.
+ * Open derived/state.db, create if missing, and verify identity. No derived database is quick-checked: damage shows
+ * when a read meets it, as Corrupt naming the file and the repair command.
  *
  * Missing includes absent files and empty databases (application_id and user_version both 0, no tables).
  * An empty database can remain if the process dies before schema creation commits: applySchema creates tables and writes identity
@@ -679,20 +680,19 @@ export function requireCurrentVersion(db: DatabaseSync, schema: Schema): void {
  * Optional host supplies per-open I/O observers through host.storeIO.stateOpen (observers.ts's StateOpenObserver); omitted means no observation.
  * Returns a configured connection. On failure, closes it and throws:
  * - StoreTooNew: matching application identity with newer version; advise restarting to load new code, not rebuilding.
- * - Corrupt: "not a database", damaged, other identity mismatch, or failed quick_check. details.file = "state.db";
+ * - Corrupt: "not a database", damaged, or other identity mismatch. details.file = "state.db";
  *   the message names agent-whisker index repair (withRepairHint), which rebuilds derived/ under the maintenance barrier.
  *   openStore does not delete a corrupt file because other processes may have it open.
  * - StorageFailed: the file cannot be created, opened or written (a read-only derived/, permissions, a full disk, I/O);
  *   details { file: "state.db", sqlite }, no repair command. Nothing is rebuilt or deleted for it.
  * - Busy: waiting for the creation write lock exceeds 5000 ms.
  */
-export function openStateDb(path: string, options: OpenDbOptions, host?: Pick<Host, "storeIO">): DatabaseSync {
-  return openDerivedDb(path, STATE_SCHEMA, options, host?.storeIO?.stateOpen ?? {});
+export function openStateDb(path: string, host?: Pick<Host, "storeIO">): DatabaseSync {
+  return openDerivedDb(path, STATE_SCHEMA, { check: false }, host?.storeIO?.stateOpen ?? {});
 }
 
 /**
- * Open derived/index.db, create if missing or empty, rebuild if of an older version, verify identity, and check
- * integrity according to options.check.
+ * Open derived/index.db, create if missing or empty, rebuild if of an older version, and verify identity.
  * Creation, rebuilding, concurrent-open safety, and empty-as-uninitialized semantics match openStateDb: both use
  * openDerivedDb, differing only in INDEX_SCHEMA and omission of Host.storeIO.stateOpen (those hooks belong only to
  * state.db tests). A rebuilt index has no sync row, so the next sync wipes and fills it.
@@ -702,15 +702,15 @@ export function openStateDb(path: string, options: OpenDbOptions, host?: Pick<Ho
  * Lock order is always journal.db, then state.db, then index.db; creation takes index.db's write lock.
  * Returns a configured connection (WAL, 5000 ms busy timeout). On failure, closes it and throws:
  * - StoreTooNew: matching application identity with newer version; advise restarting.
- * - Corrupt: "not a database", damaged, other identity mismatch, or failed quick_check.
+ * - Corrupt: "not a database", damaged, or other identity mismatch.
  *   details.file = "index.db"; the message names the repair command, as for state.db.
  * - StorageFailed: the file cannot be created, opened or written, as for state.db.
  * - Busy: waiting for the creation write lock exceeds 5000 ms.
  * Side effects: create a missing empty file with mode 0600; initialize tables/identity if empty.
  * The caller syncs derived/ itself, as for state.db.
  */
-export function openIndexDb(path: string, options: OpenDbOptions): DatabaseSync {
-  return openDerivedDb(path, INDEX_SCHEMA, options, {});
+export function openIndexDb(path: string): DatabaseSync {
+  return openDerivedDb(path, INDEX_SCHEMA, { check: false }, {});
 }
 
 /**
@@ -720,7 +720,7 @@ export function openIndexDb(path: string, options: OpenDbOptions): DatabaseSync 
  * - Otherwise open read-only (readOnly prevents recreation if the file disappears; opening fails instead).
  *   Read identity and emptiness in one short read transaction. If empty (both identity values 0, no objects, left by a crash before
  *   schema creation committed) or of an older version that the next read-write open rebuilds, close and return null. Matching application identity with newer version throws StoreTooNew;
- *   other identity mismatches throw Corrupt. Unless check is false, run quick_check and throw Corrupt on failure.
+ *   other identity mismatches throw Corrupt.
  *   On success return the read-only connection; the caller closes it.
  * Does not enable WAL, create tables, or write identity. SQLite may create -wal/-shm files when opening a WAL database read-only
  * (observed on Node 26.13.1); these do not initialize the database and SQLite removes them when the next read-write connection closes.
@@ -728,39 +728,42 @@ export function openIndexDb(path: string, options: OpenDbOptions): DatabaseSync 
  * The zero-byte shortcut avoids even creating auxiliary files: a file left between createPrivateFile and initialization is certainly empty.
  * Preconditions match openIndexDb. Throws StoreTooNew, Corrupt (details.file = "index.db"), StorageFailed, Busy.
  */
-export function peekIndexDb(path: string, options: OpenDbOptions): DatabaseSync | null {
-  return peekDerivedDb(path, INDEX_SCHEMA, options);
+export function peekIndexDb(path: string): DatabaseSync | null {
+  return peekDerivedDb(path, INDEX_SCHEMA, { check: false });
 }
 
 /**
- * Open derived/sessions.db, create if missing or empty, verify identity, and check integrity according to options.check.
+ * Open derived/sessions.db, create if missing or empty, and verify identity.
  * Uses openDerivedDb exactly as openIndexDb, with SESSIONS_SCHEMA. Same preconditions and side effects as openIndexDb;
  * throws StoreTooNew, Corrupt (details.file = "sessions.db"), StorageFailed, Busy.
  */
-export function openSessionsDb(path: string, options: OpenDbOptions): DatabaseSync {
-  return openDerivedDb(path, SESSIONS_SCHEMA, options, {});
-}
-
-/** Peek at derived/sessions.db read-only without creation; rules and results match peekIndexDb. Used by store.sessionStatus and the MCP map. */
-export function peekSessionsDb(path: string, options: OpenDbOptions): DatabaseSync | null {
-  return peekDerivedDb(path, SESSIONS_SCHEMA, options);
+export function openSessionsDb(path: string): DatabaseSync {
+  return openDerivedDb(path, SESSIONS_SCHEMA, { check: false }, {});
 }
 
 /**
- * Open derived/vectors.db, create if missing or empty, rebuild if of an older version, verify identity, and check
- * integrity according to options.check: openIndexDb's rules with VECTORS_SCHEMA, details.file "vectors.db". A rebuilt
+ * Peek at derived/sessions.db read-only without creation; rules and results match peekIndexDb. Used by
+ * store.sessionStatus and the MCP map. The ignored second parameter goes once sessions.ts stops passing it.
+ */
+export function peekSessionsDb(path: string, _ignored?: OpenDbOptions): DatabaseSync | null {
+  return peekDerivedDb(path, SESSIONS_SCHEMA, { check: false });
+}
+
+/**
+ * Open derived/vectors.db, create if missing or empty, rebuild if of an older version, and verify identity:
+ * openIndexDb's rules with VECTORS_SCHEMA, details.file "vectors.db". A rebuilt
  * file holds no vectors, which the next embedding run makes again.
  */
-export function openVectorsDb(path: string, options: OpenDbOptions): DatabaseSync {
-  return openDerivedDb(path, VECTORS_SCHEMA, options, {});
+export function openVectorsDb(path: string): DatabaseSync {
+  return openDerivedDb(path, VECTORS_SCHEMA, { check: false }, {});
 }
 
 /**
  * Peek at derived/vectors.db read-only without creating it, as peekIndexDb does: null for a missing, empty or older
  * file. Search and the vector status use it, so a store that never embedded never gets the file.
  */
-export function peekVectorsDb(path: string, options: OpenDbOptions): DatabaseSync | null {
-  return peekDerivedDb(path, VECTORS_SCHEMA, options);
+export function peekVectorsDb(path: string): DatabaseSync | null {
+  return peekDerivedDb(path, VECTORS_SCHEMA, { check: false });
 }
 
 /**
@@ -881,7 +884,7 @@ function peekDerivedDb(path: string, schema: Schema, options: OpenDbOptions): Da
 /**
  * Open a derived database: state.db and index.db share initialization, snapshot, and identity checks so concurrency rules cannot diverge.
  * schema specifies file identity and table definitions; path is the database's absolute path.
- * options.check controls integrity checking; new databases always create tables and write identity atomically first.
+ * options.check quick-checks truth/sessions.db; new databases always create tables and write identity atomically first.
  *
  * The caller must create derived/ beforehand and hold the data directory's shared lock.
  * Maintenance can replace derived databases only after all shared locks are released, so a confirmed nonempty database cannot move during this call.
