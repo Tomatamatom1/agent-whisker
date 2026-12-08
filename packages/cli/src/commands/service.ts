@@ -1,6 +1,3 @@
-// Runs, queries, installs, uninstalls or ensures the background service.
-// Signal handlers must be attached before the service starts; service errors keep their codes, and the command entry
-// point decides the exit code.
 import { oneLine } from "@agent-whisker/core";
 import {
   type EnsureOutcome,
@@ -33,10 +30,8 @@ import {
   writeResult,
 } from "../command.ts";
 
-/** Subcommand names, in usage order. */
 const SUBCOMMANDS = ["run", "status", "ensure", "install", "uninstall"] as const;
 
-/** The `service` entry in the command table. */
 export const serviceCommand: Command = {
   name: "service",
   summary: "Run, inspect, start, install or remove the background service that keeps the index fresh",
@@ -59,11 +54,8 @@ export const serviceCommand: Command = {
 };
 
 /**
- * `service run`: wires SIGTERM and SIGINT to an AbortController, calls runService (with the default 2 s and 60 s
- * intervals) and waits for it to finish. Listeners are attached before runService is called: its synchronous part
- * finishes before it returns, Node queues signals arriving meanwhile, and the loop sees them as soon as it starts.
- * When runService rejects (NotAStore, a programming error) the listeners are removed as well and the error goes to
- * runCli unchanged (NotAStore → 3, anything else → 1).
+ * Listeners are attached before runService is called: its synchronous part finishes before it returns, Node queues
+ * signals arriving meanwhile, and the loop sees them as soon as it starts.
  */
 async function run(ctx: CommandContext): Promise<number> {
   const controller = new AbortController();
@@ -85,11 +77,6 @@ async function run(ctx: CommandContext): Promise<number> {
   }
 }
 
-/**
- * `service status`: serviceStatus unchanged (--json, where the vector half's report is state.lastVectors), or one
- * sentence: whether it is running, its pid, when the last tick ran and how long it took, its result, the last error,
- * what the session half last did and what the vector half last did (describeState).
- */
 function status(ctx: CommandContext): number {
   const found = serviceStatus(ctx.host);
   let sentence: string;
@@ -102,7 +89,6 @@ function status(ctx: CommandContext): number {
   return EXIT.ok;
 }
 
-/** `service ensure`: the exit code is always 0. */
 function ensure(ctx: CommandContext): number {
   let value: EnsureOutcome | { status: "failed"; error: { code: string; message: string } };
   try {
@@ -114,7 +100,6 @@ function ensure(ctx: CommandContext): number {
   return EXIT.ok;
 }
 
-/** `service install`: one sentence on success; a ServiceError becomes a CliError (exit code 1). */
 function install(ctx: CommandContext): number {
   if (ctx.host.platform === "win32") {
     const status = asCliError(() => startService(ctx.host));
@@ -132,7 +117,6 @@ function install(ctx: CommandContext): number {
   return EXIT.ok;
 }
 
-/** `service uninstall`: one sentence on success; a ServiceError becomes a CliError (exit code 1). */
 function uninstall(ctx: CommandContext): number {
   if (ctx.host.platform === "win32") {
     const status = asCliError(() => stopService(ctx.host));
@@ -154,7 +138,6 @@ function uninstall(ctx: CommandContext): number {
   return EXIT.ok;
 }
 
-/** The sentence for one ensure result. */
 function ensureSentence(value: EnsureOutcome | { status: "failed"; error: { code: string; message: string } }): string {
   switch (value.status) {
     case "running":
@@ -174,13 +157,7 @@ function ensureSentence(value: EnsureOutcome | { status: "failed"; error: { code
   }
 }
 
-/**
- * The second half of the status sentence: pid and start time (when running), the last tick's time and how long that
- * round took, its result, the last error, what the session half last did and, when the semantic stage has run, what
- * the vector half last did. Without service.json it says the service has not run yet; a state file without lastRoundMs,
- * lastSessions or lastVectors (an earlier service's, or one of a service without the stage), or with one of another
- * form (stateFields skips it), prints without them. A last error of another form reads as none.
- */
+/** A state file of an earlier service, or of one without the stage, prints without the fields it lacks. */
 function describeState(state: ServiceState | null, running: boolean): string {
   if (state === null) return "it has not run yet";
   const fields = stateFields(state);
@@ -196,10 +173,6 @@ function describeState(state: ServiceState | null, running: boolean): string {
   return parts.join("; ");
 }
 
-/**
- * A recorded failure as words: `<code>: <message> at <time>`, or, for a run of identical failures (sinceMs),
- * `<code>: <message>, failing since <first>, last at <latest>`; without a message, the code alone.
- */
 function describeFailure({ code, message, atMs, sinceMs }: RecordedFailure): string {
   const words = message === "" ? code : `${code}: ${displayField(oneLine(message))}`;
   return sinceMs === undefined
@@ -207,10 +180,6 @@ function describeFailure({ code, message, atMs, sinceMs }: RecordedFailure): str
     : `${words}, failing since ${iso(sinceMs)}, last at ${iso(atMs)}`;
 }
 
-/**
- * The session half's report as words: its counts and the sources without a directory or left out, or its failure,
- * with the time it ended (`4 files, 3 parsed, 1 unchanged, 0 removed at <time>`, `failed: Busy: <message> at <time>`).
- */
 function describeSessions(report: RecordedSessions): string {
   if ("failure" in report) return `failed: ${describeFailure(report.failure)}`;
   const counts = `${report.files} files, ${report.parsed} parsed, ${report.unchanged} unchanged, ${report.removed} removed`;
@@ -219,11 +188,6 @@ function describeSessions(report: RecordedSessions): string {
   return `${counts}${missing}${off} at ${iso(report.atMs)}`;
 }
 
-/**
- * The vector half's report as words: `<state> with <model>, embedded <n> documents (<m> chunks)`, then `, <n> failed`
- * for documents the endpoint would not take, the failure's reason after a failed half, and what is pending
- * (`nothing pending`, or its documents and chunks), with the time it ended.
- */
 function describeVectors(report: RecordedVectors): string {
   const { embedded, failed, pending } = report;
   const done = `embedded ${counted(embedded.documents, "document")} (${counted(embedded.chunks, "chunk")})`;
@@ -236,7 +200,6 @@ function describeVectors(report: RecordedVectors): string {
   return `${report.state} with ${displayField(oneLine(report.model))}${why}, ${done}${refused}, ${left}, at ${iso(report.atMs)}`;
 }
 
-/** syncIndex's result as a few human-readable words. */
 function describeResult(result: ServiceState["lastResult"]): string {
   if (result === null) return "none";
   if ("upToDate" in result) return "up to date";
@@ -244,15 +207,11 @@ function describeResult(result: ServiceState["lastResult"]): string {
   return `added ${result.added}, replaced ${result.replaced}, removed ${result.removed}, failed ${result.failed}`;
 }
 
-/** Unix milliseconds as ISO 8601 (UTC). Anything else (service.json corrupted by someone else) is printed as is. */
+/** service.json corrupted by someone else prints as is. */
 function iso(ms: number | undefined): string {
   return typeof ms === "number" && Number.isFinite(ms) ? new Date(ms).toISOString() : String(ms);
 }
 
-/**
- * Runs fn; a ServiceError becomes a CliError with the same code and message (runCli prints `error: <code>: …` and
- * returns 1). Other errors propagate unchanged.
- */
 function asCliError<T>(fn: () => T): T {
   try {
     return fn();

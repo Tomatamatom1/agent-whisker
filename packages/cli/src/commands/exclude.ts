@@ -1,13 +1,5 @@
-// `agent-whisker exclude add|remove <dir> [--hide-ingested]`: writes or removes the ingest exclusion marker,
-// `<dir>/.agent-whisker-exclude`, which keeps the directory and everything below it out of later ingests (core's
-// exclude.ts holds the rule). add writes an empty marker (an existing one is left as it is); with --hide-ingested it
-// also hides the visible documents already ingested from under dir, as `document remove` does each (restore one with
-// `document restore`). remove deletes the marker only when it is an empty regular file: a directory, a symlink or a
-// file with content is refused, so no file of the user's is ever deleted; hidden documents stay hidden.
-//
-// Output: --json gives `{ dir, marker, created, hidden, documents }` for add (documents: the `{ scope, docId }` hidden
-// by this call) and `{ dir, marker, removed }` for remove; text gives one line each. Needs an initialised data
-// directory, opened right after the usage check, with quick_check, since --hide-ingested appends journal events.
+// remove deletes the marker only when it is an empty regular file, so no file of the user's is ever deleted; hidden
+// documents stay hidden. The store opens with quick_check, since --hide-ingested appends journal events.
 import { lstatSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isErrno, type Store } from "@agent-whisker/core";
@@ -24,13 +16,11 @@ import {
 import { documentPath, folderFor, isUnder } from "../exclusion.ts";
 import { currentView, withStore } from "../store-access.ts";
 
-/** The marker's name, as core's exclude.ts names it. */
+/** As core's exclude.ts names it. */
 const EXCLUDE_MARKER = ".agent-whisker-exclude";
 
-/** The most documents one `exclude add --hide-ingested` hides: 100 000. */
 const HIDE_MAX = 100_000;
 
-/** The `exclude` entry in the command table. */
 export const excludeCommand: Command = {
   name: "exclude",
   summary: "Keep a directory out of the library with an exclusion marker, or remove the marker",
@@ -79,7 +69,7 @@ export const excludeCommand: Command = {
   },
 };
 
-/** Throws NotFound when dir does not exist and NotADirectory when it is something else; follows symlinks as ingest does. */
+/** Follows symlinks as ingest does. */
 function requireDirectory(dir: string): void {
   let stat: ReturnType<typeof statSync> | undefined;
   try {
@@ -90,11 +80,7 @@ function requireDirectory(dir: string): void {
   if (!stat.isDirectory()) throw new CliError("NotADirectory", `${dir} is not a directory`);
 }
 
-/**
- * Deletes marker when it is an empty regular file and returns true; false when there is none. Refuses (CliError
- * NotAMarker) a directory, a symlink or anything else in its place, and (NotEmpty) a file with content, which
- * someone may have written on purpose: only the empty file `exclude add` writes is ever deleted.
- */
+/** A file with content may have been written on purpose: only the empty file `exclude add` writes is ever deleted. */
 function removeMarker(marker: string): boolean {
   let stat: ReturnType<typeof lstatSync> | undefined;
   try {
@@ -116,10 +102,6 @@ function removeMarker(marker: string): boolean {
   return true;
 }
 
-/**
- * Hides each visible document of the current view whose label lies under dir, as `document remove` does, and returns
- * the ones this call hid. The user scope's and the current project's documents are found by catalog's folder filter.
- */
 function hideUnder(store: Store, cwd: string, homeDir: string, dir: string): { scope: string; docId: string }[] {
   const view = currentView(store, cwd);
   const groups: { scopes: string[]; folder: string | null }[] = [

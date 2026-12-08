@@ -1,10 +1,6 @@
-// Expands command-line paths and ingests the files one by one, counting failures, files skipped by extension and
-// excluded directories passed over. Directory walks never follow symlinks and never enter a directory holding
-// .agent-whisker-exclude (core's holdsExcludeMarker); an argument at or below such a directory fails alone (core's
-// checkNotExcluded, which store.ingestFile repeats for every file). --title and --doc, which apply to a single file,
-// cannot be used with several paths or a directory. Where a file is recorded, and which document it belongs to, core
-// decides from its real path. --dry-run walks the same way and reports what would be ingested and what is skipped and
-// why, without opening the store.
+// Directory walks never follow symlinks and never enter a directory holding .agent-whisker-exclude; an argument at or
+// below such a directory fails alone. Where a file is recorded, and which document it belongs to, core decides from its
+// real path.
 
 import { type Dirent, lstatSync, readdirSync, realpathSync } from "node:fs";
 import { dirname, resolve, sep } from "node:path";
@@ -35,19 +31,15 @@ import {
 import { VIEW_MAX_TIER, withStore } from "../store-access.ts";
 import { docKindOption } from "./catalog.ts";
 
-/** The most files one call ingests: 10 000. */
 const INGEST_MAX_FILES = 10_000;
 
-/** The deepest a directory argument is walked: 32 levels. The given directory is level 0. */
+/** The given directory is level 0. */
 const INGEST_MAX_DEPTH = 32;
 
-/** The most directory entries (files, directories and anything else) examined while expanding: 500 000. */
 const INGEST_MAX_ENTRIES = 500_000;
 
-/** Tiers, lowest to highest. */
 const TIERS = ["open", "personal", "sensitive"] as const satisfies readonly Tier[];
 
-/** These error codes fail only the file at hand; any other StoreError stops the ingest. */
 const FILE_LEVEL_CODES: ReadonlySet<string> = new Set([
   "Excluded",
   "InvalidEvent",
@@ -102,7 +94,6 @@ export const ingestCommand: Command = {
   },
 };
 
-/** The options after validation. */
 type Settings = {
   scope: "project" | "user" | undefined;
   tier: Tier;
@@ -111,22 +102,14 @@ type Settings = {
   docId: string | undefined;
 };
 
-/** One expanded item: a file to ingest (absolute path), or a path already known to have failed. */
 type Target = { path: string; error?: unknown };
 
-/**
- * An entry a directory walk passed over, and why: `hidden` (its name starts with `.`), `nodeModules`, `symlink`,
- * `excluded` (a directory holding .agent-whisker-exclude, not entered), `extension` (a regular file of an extension
- * ingest does not read; extension is lowercase, empty for none) or `notAFile` (neither a regular file nor a directory).
- */
 type Skip =
   | { path: string; reason: "hidden" | "nodeModules" | "symlink" | "excluded" | "notAFile" }
   | { path: string; reason: "extension"; extension: string };
 
-/** The walk's running totals: files collected, directory entries examined. */
 type Budget = { files: number; entries: number };
 
-/** One item of --json output; source is the document's label. */
 type FileReport =
   | {
       path: string;
@@ -140,15 +123,8 @@ type FileReport =
   | { path: string; status: "skipped" };
 
 /**
- * Expands the arguments into files to ingest. Returns those files (in ingest order) and the entries the walks passed
- * over (in walk order). When an argument itself fails (missing:
- * NotFound; a symlink: Symlink; a directory holding .agent-whisker-exclude, or a file or directory below one: core's
- * StoreError Excluded, or the file-system error that kept the marker from being checked), it is added as an item
- * carrying the error and the other arguments proceed.
- * Throws CliError TooManyFiles (more than 10 000 files or more than 500 000 directory entries) or TooDeep (directories
- * deeper than 32 levels); nothing has been ingested at that point.
- * Reads the file system only (lstat, realpath, readdir) and follows no symlink, neither an argument nor one inside a
- * directory; the exclusion check resolves an argument's real path to look for the marker above it.
+ * An argument that itself fails is added as an item carrying the error, and the other arguments proceed. On
+ * TooManyFiles or TooDeep nothing has been ingested yet.
  */
 function expandPaths(cwd: string, args: readonly string[]): { targets: Target[]; skipped: Skip[] } {
   const targets: Target[] = [];
@@ -198,12 +174,8 @@ function expandPaths(cwd: string, args: readonly string[]): { targets: Target[];
 }
 
 /**
- * Recursively collects files to ingest under dir into found: regular files whose extension core's extractor table
- * claims (INGEST_EXTENSIONS); every other entry goes to skipped with its reason. A subdirectory holding
- * .agent-whisker-exclude is not entered (its entries are not even listed).
- * depth is dir's level below top (top is level 0; the caller has already checked that top is not excluded).
- * Stops early, throwing TooManyFiles, once found plus the files already collected exceed 10 000, so a large tree need
- * not be walked in full first.
+ * An excluded subdirectory is not entered (its entries are not even listed). Throws TooManyFiles as soon as the limit
+ * is passed, so a large tree need not be walked in full first.
  */
 function walk(top: string, dir: string, depth: number, found: string[], skipped: Skip[], budget: Budget): void {
   if (depth > INGEST_MAX_DEPTH) {
@@ -233,19 +205,15 @@ function walk(top: string, dir: string, depth: number, found: string[], skipped:
   }
 }
 
-/**
- * A file name's extension in lowercase (ASCII folding only, like core's extractorFor): from the last `.`, or an empty
- * string when that `.` is the first character or there is none. Names reaching here never start with `.` (those are
- * excluded), so an empty string means "no extension".
- */
+/** ASCII folding only, like core's extractorFor. Names reaching here never start with `.`. */
 function extensionOf(name: string): string {
   const dot = name.lastIndexOf(".");
   return dot > 0 ? name.slice(dot).replace(/[A-Z]/g, (c) => c.toLowerCase()) : "";
 }
 
 /**
- * The error for an argument that is itself a symlink. The link target is not read: a relative target in the message
- * would obscure which file is meant; the person can resolve it (e.g. with realpath) and pass that path to ingest.
+ * The link target is not read: a relative target in the message would obscure which file is meant; the person can
+ * resolve it (e.g. with realpath) and pass that path to ingest.
  */
 function symlinkRefused(): CliError {
   return new CliError(
@@ -258,10 +226,6 @@ function tooManyFiles(): CliError {
   return new CliError("TooManyFiles", `more than ${INGEST_MAX_FILES} files to ingest at once; ingest fewer at a time`);
 }
 
-/**
- * What skipped adds up to, as ingest reports it: files of each skipped extension, sorted by extension, and the
- * excluded directories not entered. Pure.
- */
 function skipCounts(skipped: readonly Skip[]): { byExtension: [string, number][]; excluded: number } {
   const counts = new Map<string, number>();
   let excluded = 0;
@@ -273,13 +237,7 @@ function skipCounts(skipped: readonly Skip[]): { byExtension: [string, number][]
   return { byExtension, excluded };
 }
 
-/**
- * `ingest --dry-run`: what the walk found, without opening the store or reading a file. --json gives `{ dryRun: true,
- * files, skipped, skippedByExtension, excludedDirectories }`: files are `{ path, status: "ready", bytes }`, or an
- * argument that fails alone as ingest reports it (`{ path, status: "failed", error }`); skipped is every entry the
- * walk passed over with its reason (Skip). Text lists one line per file, then the counts on stderr. Exit 1 when an
- * argument failed, else 0.
- */
+/** Opens no store and reads no file. */
 function dryRun(ctx: CommandContext, { targets, skipped }: { targets: Target[]; skipped: Skip[] }): number {
   const files = targets.map((target) =>
     target.error === undefined
@@ -310,7 +268,6 @@ function dryRun(ctx: CommandContext, { targets, skipped }: { targets: Target[]; 
   return failed > 0 ? EXIT.failure : EXIT.ok;
 }
 
-/** Ingests and prints each file, then writes the skipped counts and the totals; returns the exit code. */
 function ingestAll(
   ctx: CommandContext,
   store: Store,

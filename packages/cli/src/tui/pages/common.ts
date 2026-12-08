@@ -1,9 +1,7 @@
-// What the pages share: how long ago a time was, a tier's glyph, the header of a pane.
 import { posix, win32 } from "node:path";
 import type { Model } from "../model.ts";
 import type { Row, Style } from "../term/screen.ts";
 
-/** How long before nowMs the time at was, in the interface's language: `3m`, `2h`, `5d` (`3分钟`, `2小时`, `5天`). */
 export function ago(model: Model, at: string | number | null, nowMs: number): string {
   if (at === null) return "";
   const ms = typeof at === "number" ? at : Date.parse(at);
@@ -19,23 +17,20 @@ export function ago(model: Model, at: string | number | null, nowMs: number): st
   return zh ? `${d}天` : `${d}d`;
 }
 
-/** A tier's glyph: ◯ open, ◎ personal (sensitive never reaches the interface: its ceiling is personal). */
+/** sensitive never reaches the interface: its ceiling is personal. */
 export function tierGlyph(model: Model, tier: string): string {
   return tier === "open" ? model.glyphs.open : model.glyphs.personal;
 }
 
-/** A pane's title row: bold, inverse when the pane has the focus in the wide layout. */
 export function titleRow(text: string, focused: boolean): Row {
   const style: Style = focused ? { bold: true, inverse: true } : { bold: true };
   return [{ text: ` ${text} `, style }];
 }
 
-/** An empty-state or error row, dim. */
 export function noteRow(text: string): Row {
   return [{ text: ` ${text}`, style: { dim: true } }];
 }
 
-/** The user's home shown as `~`. */
 export function tilde(model: Model, path: string): string {
   const home = model.homeDir;
   // A Windows home (drive or share form) names the same folder in any case: c:\users\me is C:\Users\me.
@@ -48,11 +43,7 @@ export function tilde(model: Model, path: string): string {
   return path;
 }
 
-/**
- * The parent directory of a document's file from its catalog label: under homeDir for user scope, under projectRoot
- * for a project scope, or the label itself when absolute. Returns null when the root is unknown, at the filesystem
- * root, or at homeDir itself (excluding homeDir would keep every later user ingest out).
- */
+/** null at homeDir itself: excluding homeDir would keep every later user ingest out. */
 export function documentParentDir(
   doc: { scope: string; source: string },
   homeDir: string,
