@@ -1,6 +1,5 @@
-// Implement MCP transport, method dispatch and the tool-call queue while waiting for roots.
-// Bound queued input and the output backlog: replies have no size cap, so a large backlog alone is normal; above the
-// threshold no new work starts until the client drains, and only a client that stops draining is cut off.
+// Replies have no size cap, so a large output backlog alone is normal: above the threshold no new work starts until
+// the client drains, and only a client that stops draining is cut off.
 import type { Readable, Writable } from "node:stream";
 import {
   type AgentsSetting,
@@ -21,7 +20,7 @@ import { storeErrorResult } from "./tools/results.ts";
 import { callTool, crossStoreUpgrade, UnknownToolError } from "./tools.ts";
 import { PRAISE_ENV, whiskered, whiskersOf } from "./whisker.ts";
 
-/** Supported protocol versions. Echo a supported client version; otherwise use the first entry. */
+/** A supported client version is echoed; otherwise the first entry is used. */
 const SUPPORTED_PROTOCOL_VERSIONS: readonly string[] = Object.freeze([
   "2025-11-25",
   "2025-06-18",
@@ -29,44 +28,32 @@ const SUPPORTED_PROTOCOL_VERSIONS: readonly string[] = Object.freeze([
   "2024-11-05",
 ]);
 
-/** Fallback protocol version for missing or unknown client versions: 2025-11-25. */
 const LATEST_PROTOCOL_VERSION = "2025-11-25";
 
-/** Default roots/list reply timeout: 2000 milliseconds. */
 const DEFAULT_ROOTS_TIMEOUT_MS = 2_000;
 
-/**
- * Maximum queued tools/call requests: 64. Further calls get RPC_ERRORS.serverBusy immediately.
- * Roots waits and an occupied replacement worker queue calls. This fixed memory cap does not
- * limit calls already waiting for the gateway and cannot be lowered through options.
- */
+/** Does not limit calls already waiting for the reranker. */
 const MAX_WAITING_CALLS = 64;
 
 /**
- * Maximum queued tools/call bytes: 8 MiB (8388608), counted by framing.ts per line without `\n`.
- * The limit is inclusive; reject a new call with serverBusy if adding it would exceed the cap.
- * Wire bytes are client-computable and specified, unlike engine-dependent parsed-object memory;
+ * Wire bytes, inclusive: they are client-computable and specified, unlike engine-dependent parsed-object memory, and
  * the two differ only by a constant factor.
  */
 const MAX_WAITING_BYTES = 8 * 1024 * 1024;
 
 /**
- * Output backlog threshold: 16 MiB (16777216) of output.writableLength, the bytes written but not yet taken by the
- * client. Replies have no size cap and tool calls answer synchronously, so a client that reads can have more than this
- * in flight (one 17 MiB read, or several large replies to one input chunk); that alone never cuts it off. Above the
- * threshold the server starts no new work until the backlog drains back to it, and the stall check runs.
+ * Of output.writableLength. Tool calls answer synchronously, so a client that reads can have more than this in flight
+ * (one 17 MiB read, or several large replies to one input chunk); that alone never cuts it off.
  */
 const OUTPUT_BACKLOG_BYTES = 16 * 1024 * 1024;
 
 /**
- * Default stall timeout: 30000 milliseconds. A client whose backlog stays over OUTPUT_BACKLOG_BYTES with no write
- * completing for this long is cut off. Progress is seen only when a write completes, that is once the OS has taken all
- * of its bytes, and Node hands a pipe everything buffered behind one write as a single batch; so a reader must take up
- * to the threshold plus one reply between two signs of progress. 30 seconds leaves a slow local reader ample time.
+ * Progress is seen only when a write completes, once the OS has taken all of its bytes, and Node hands a pipe
+ * everything buffered behind one write as a single batch; so a reader must take up to the threshold plus one reply
+ * between two signs of progress. 30 seconds leaves a slow local reader ample time.
  */
 const DEFAULT_OUTPUT_STALL_MS = 30_000;
 
-/** JSON-RPC 2.0 and MCP error codes. */
 const RPC_ERRORS = Object.freeze({
   parseError: -32700,
   invalidRequest: -32600,
@@ -74,91 +61,50 @@ const RPC_ERRORS = Object.freeze({
   invalidParams: -32602,
   internalError: -32603,
   notInitialized: -32002,
-  /**
-   * Reject new calls when queuing would exceed MAX_WAITING_CALLS or MAX_WAITING_BYTES.
-   * -32000 is in JSON-RPC's server-defined error range.
-   */
+  /** In JSON-RPC's server-defined error range. */
   serverBusy: -32000,
 });
 
-/** serverBusy message for a full queue during a roots/list wait. */
 const SERVER_BUSY_MESSAGE = "Server busy: too many tool calls are waiting for roots/list";
 
 /**
- * Default deadline of one call forwarded to the hot-reload worker (workerTimeoutMs): longer than three serial
- * loopback chat-judge batches (3 * 35 seconds) plus query embedding, so the worker never cuts off a search the judge is
- * still answering, and than extraction's.
+ * Longer than three serial loopback chat-judge batches (3 * 35 seconds) plus query embedding, so that the worker never
+ * cuts off a search the judge is still answering, and longer than extraction's.
  */
 export const DEFAULT_WORKER_TIMEOUT_MS = 120_000;
 
-/** Options for createMcpServer. */
 type McpServerOptions = {
-  /**
-   * Sole external-environment interface: env, homeDir, cwd (read per call), platform, execPath,
-   * nodeVersion, err, and now as the output stall clock. Search reranking also uses env for gateway
-   * configuration, plus fetch and now.
-   */
   host: Host;
-  /** Input: one UTF-8 JSON message per line. Accept Buffer, Uint8Array or strings re-encoded as UTF-8 before framing. */
   input: Readable;
-  /** Output: only newline-delimited JSON. Never end this caller-owned stream, which may be process.stdout. */
+  /** Never end this caller-owned stream, which may be process.stdout. */
   output: Writable;
-  /** Positive safe-integer roots/list timeout in milliseconds, default 2000. Tests use short deadlines. */
   rootsTimeoutMs?: number;
-  /**
-   * The agent programs the session tools and the instructions' map work with: the list in force, which the caller
-   * decides (the CLI's from AGENT_WHISKER_AGENTS or the launcher's line). The server never reads the variable itself.
-   */
+  /** The server never reads AGENT_WHISKER_AGENTS itself: the caller decides the list in force. */
   agents: AgentsSetting;
-  /**
-   * Positive safe-integer stall timeout in milliseconds, default DEFAULT_OUTPUT_STALL_MS: a client whose backlog stays
-   * over OUTPUT_BACKLOG_BYTES with no write completing for this long, as host.now() measures it, is cut off. Tests
-   * inject a short timeout and a controlled host.now().
-   */
   outputStallMs?: number;
-  /**
-   * Positive safe-integer deadline in milliseconds for one tool call forwarded to the hot-reload worker (after the
-   * store was upgraded under this server), default DEFAULT_WORKER_TIMEOUT_MS (120 seconds); a call still unanswered
-   * then closes the worker and answers as the store error would. Tests inject a short one.
-   */
+  /** A call still unanswered then closes the worker and answers as the store error would. */
   workerTimeoutMs?: number;
 };
 
-/** Result of createMcpServer. */
 type McpServer = {
   /**
-   * Resolves after EOF once every line read has been handled and all queued/in-flight replies written (not
-   * necessarily taken by the client), or immediately on client cutoff, discarding held lines and queued calls
-   * without replies. Never rejects. Both clear all server timers; cutoff does not wait for gateway calls, whose
-   * requests/timers may remain for the longest rerank or extraction deadline, with results discarded. Both cases make
-   * `agent-whisker mcp` return 0.
+   * Never rejects. On client cutoff it resolves at once and does not wait for reranker calls, whose requests and timers
+   * may remain for the longest rerank or extraction deadline, their results discarded.
    */
   done: Promise<void>;
 };
 
-/** Queued tools/call: ID, arguments and wire-line bytes, counted toward MAX_WAITING_BYTES. */
 type WaitingCall = { id: RequestId; params: unknown; bytes: number; root: string | null | undefined };
 
-/** Request ID: string or number under JSON-RPC; MCP forbids null. */
+/** MCP forbids null. */
 type RequestId = string | number;
 
-/** Reply ID: the request ID, or null for an unrecognizable request. */
 type ResponseId = RequestId | null;
 
 /**
- * Start an MCP server and return immediately; subsequent work is driven by input.
- * Resolve home from host.env/homeDir. If AGENT_WHISKER_HOME is relative, still start and return
- * that error as isError on each tool call so the client can see the cause. Log Node executable,
- * version and home to host.err so client logs reveal values doctor cannot infer. Read cwd per call only.
- * initialize builds the instructions once, with the owner's library description from host.env (buildInstructions).
- * The first library_search or session_search answer of the connection that found something gets the whisker line as
- * its last field, chosen from PRAISE_ENV in host.env as read at start (whisker.ts); no later answer gets it.
- * Throws TypeError for missing host/input/output or a rootsTimeoutMs, outputStallMs or workerTimeoutMs that is not a
- * positive safe integer. Adds input data/end/error/close listeners (starting flow) and an output error listener that logs
- * once and stops writes, preventing unhandled errors. Writes replies and roots requests as Buffers.
- * Pauses input while the output backlog is over OUTPUT_BACKLOG_BYTES and resumes it once drained. On client
- * cutoff, pause input and log; never destroy caller-owned streams such as process.stdin.
- * Tool side effects are documented by callTool.
+ * A relative AGENT_WHISKER_HOME still starts the server, and each tool call returns that error, so that the client can
+ * see the cause. Node's executable, version and home go to host.err, so that client logs reveal values doctor cannot
+ * infer. Caller-owned streams such as process.stdin are never destroyed.
  */
 export function createMcpServer(options: McpServerOptions): McpServer {
   const { host, input, output, agents } = options;
@@ -181,12 +127,12 @@ export function createMcpServer(options: McpServerOptions): McpServer {
   if (!Number.isSafeInteger(workerTimeoutMs) || workerTimeoutMs <= 0)
     throw new TypeError("workerTimeoutMs must be a positive integer of milliseconds");
 
-  /** Log one line to host.err; logging failure must not interrupt the server. */
+  /** A logging failure must not interrupt the server. */
   const log = (line: string): void => {
     try {
       host.err(`agent-whisker mcp: ${line.replace(/[\r\n]+/g, " ")}\n`);
     } catch {
-      // Logging has no fallback; ignore failures here.
+      // Logging has no fallback.
     }
   };
 
@@ -205,12 +151,8 @@ export function createMcpServer(options: McpServerOptions): McpServer {
 
   // ---- Shutdown state ----
 
-  /** Input has ended (finish) or been cut off (cutOffClient); ignore subsequent chunks. */
   let finished = false;
-  /**
-   * Client cutoff: stop writes and ignore even remaining lines in the current chunk or EOF tail.
-   * Separate from finished, since normal EOF must flush its tail and answer queued calls.
-   */
+  /** Separate from finished, since normal EOF must flush its tail and answer queued calls. */
   let cutOff = false;
   let resolveDone: () => void = () => {};
   const done = new Promise<void>((resolve) => {
@@ -220,32 +162,26 @@ export function createMcpServer(options: McpServerOptions): McpServer {
   // ---- Output ----
 
   let outputBroken = false;
-  /** Log the first output failure and drop every later message. */
   const breakOutput = (reason: string): void => {
     if (!outputBroken) log(`the output stream failed (${reason}); answers are dropped from now on`);
     outputBroken = true;
   };
   output.on("error", (error: Error) => breakOutput(error.message));
 
-  /** More than OUTPUT_BACKLOG_BYTES were waiting at the last write: input is paused and no new work starts. */
   let backlogged = false;
-  /** host.now() at the start of the backlog or at the last completed write, whichever is later. */
   let lastDrainAt = 0;
-  /** Pending stall check, armed only while a backlog lasts. */
   let stallTimer: ReturnType<typeof setTimeout> | undefined;
-  /** Lines read during a backlog, handled in arrival order once it ends; at most the rest of one input chunk. */
+  /** At most the rest of one input chunk. */
   const held: FramedLine[] = [];
 
   /**
-   * Send one JSON line plus `\n`, unless output failed or the client was cut off. Log serialization failures
-   * without partial writes. Never drop or delay a message because of the backlog: the work behind it has already
-   * run, and a client that reads must get every answer. Instead start a backlog once more than OUTPUT_BACKLOG_BYTES
-   * wait, which stops new work; callers that start work in a loop (drainQueue, endBacklog) check it after each step.
+   * Never drops or delays a message because of the backlog: the work behind it has already run, and a client that reads
+   * must get every answer. Callers that start work in a loop check backlogged after each step.
    */
   const send = (message: Record<string, unknown>): void => {
     if (outputBroken || cutOff) return;
-    // Write Buffers: streams with decodeStrings: false (net.Socket, including piped stdout) count strings in code units,
-    // not bytes. Buffers keep writableLength in bytes on every stream, matching the threshold.
+    // Buffers: streams with decodeStrings: false (net.Socket, including piped stdout) count strings in code units, not
+    // bytes.
     let line: Buffer;
     try {
       const json = JSON.stringify(message).replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
@@ -260,14 +196,13 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       breakOutput(describe(error));
       return;
     }
-    // Check the byte count, not write() returning false: crossing a stream's small highWaterMark is normal.
+    // The byte count, not write() returning false: crossing a stream's small highWaterMark is normal.
     if (!backlogged && output.writableLength > OUTPUT_BACKLOG_BYTES) startBacklog();
   };
 
   /**
-   * Write callback. A completed write is drain progress even while more is waiting, so it restarts the stall clock.
-   * End the backlog once no more than OUTPUT_BACKLOG_BYTES wait, or when the write failed: nothing drains after a
-   * failure, so held work runs into dropped answers and done can still settle.
+   * A completed write is drain progress even while more is waiting. A failed write also ends the backlog: nothing drains
+   * after a failure, so held work runs into dropped answers and done can still settle.
    */
   const afterWrite = (error?: Error | null): void => {
     if (cutOff) return;
@@ -277,15 +212,10 @@ export function createMcpServer(options: McpServerOptions): McpServer {
   };
 
   /**
-   * Start a backlog: pause input, so that the rest of the current chunk is held and further lines stay in the
-   * caller's stream (for stdin, in the OS pipe), keep queued calls queued, and arm the stall check.
-   * This is what bounds memory while a client does not read: no line is handled and no call starts, so output grows
-   * only by the reply that crossed the threshold and by replies of searches already waiting for the gateway (their
-   * results stay capped by library_search.limit); the server itself holds at most one input chunk of lines, one partial
-   * line of at most MAX_LINE_BYTES in the framer, and the roots queue (MAX_WAITING_BYTES).
-   * Pausing input also delays reading a roots/list answer; if a backlog outlasts the roots timeout, waiting calls
-   * fall back to the working directory as on any timeout. That needs an unusual mix: roots requests are triggered by
-   * notifications, which a backlog holds too, and calls queued for roots write nothing until roots settle.
+   * This is what bounds memory while a client does not read: no line is handled and no call starts, so output grows only
+   * by the reply that crossed the threshold and by replies of searches already waiting for the reranker. Pausing input
+   * also delays a roots/list answer; a backlog that outlasts the roots timeout falls back to the working directory, which
+   * needs an unusual mix, since roots requests are triggered by notifications, which a backlog holds too.
    */
   const startBacklog = (): void => {
     backlogged = true;
@@ -294,11 +224,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     armStallCheck(outputStallMs);
   };
 
-  /**
-   * End a backlog: clear the stall check, then resume work in arrival order, calls queued for roots before held
-   * lines, until a backlog starts again. Resume input only once no line is held, so new lines cannot overtake held
-   * ones, and not after EOF. Settles done when EOF has come and nothing is left.
-   */
+  /** Input resumes only once no line is held, so that new lines cannot overtake held ones. */
   const endBacklog = (): void => {
     backlogged = false;
     clearStallCheck();
@@ -319,9 +245,8 @@ export function createMcpServer(options: McpServerOptions): McpServer {
   };
 
   /**
-   * Stall check: cut the client off once host.now() shows outputStallMs since the backlog started or a write last
-   * completed; otherwise check again when that time would come. A clock that reads earlier than lastDrainAt (it went
-   * backwards) or is not a number restarts the wait, rather than postponing the cutoff until it catches up.
+   * A clock that reads earlier than lastDrainAt (it went backwards) or is not a number restarts the wait, rather than
+   * postponing the cutoff until it catches up.
    */
   const checkStall = (): void => {
     stallTimer = undefined;
@@ -345,30 +270,20 @@ export function createMcpServer(options: McpServerOptions): McpServer {
 
   // ---- Session state ----
 
-  /** An initialize reply has been sent. */
   let initialized = false;
-  /** The client advertised roots support in initialize. */
   let clientHasRoots = false;
-  /** notifications/initialized received; MCP forbids requests other than ping before this, including roots/list. */
+  /** MCP forbids requests other than ping before this, roots/list included. */
   let initializedNotified = false;
-  /** Tool calls in arrival order, at most MAX_WAITING_CALLS. */
   const queue: WaitingCall[] = [];
-  /** Total queued wire bytes, at most MAX_WAITING_BYTES; add on enqueue, subtract on dequeue, reset on clear. */
   let queuedBytes = 0;
-  /** Calls awaiting async work after releasing the database; these do not block other calls. */
   let inFlight = 0;
   let worker: ReturnType<typeof createReloadPeer> | undefined;
   let upgradeError: ReturnType<typeof storeErrorResult> | undefined;
   const workerBusy = () => worker !== undefined && !worker.closed && inFlight > 0;
-  /**
-   * The whisker line this connection still owes (whiskersOf), null once an answer carried it or when PRAISE_ENV turns
-   * it off. Kept here, not in callTool, so the tool functions stay stateless.
-   */
+  /** Kept here, not in callTool, so that the tool functions stay stateless. */
   let whiskers = whiskersOf(host.env[PRAISE_ENV]);
-  /** A tools/call has started on this connection; the built-in lines say when a search was the first. */
   let called = false;
 
-  /** result with the whisker line added (whiskered) when it is still due and this answer found something. */
   const withWhisker = (tool: string, value: unknown, first: boolean): unknown => {
     if (whiskers === null) return value;
     const answer = whiskered(whiskers, tool, value, { first, now: host.now() });
@@ -388,10 +303,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     },
   });
 
-  /**
-   * Start queued calls in arrival order until empty, roots is pending again or a reply starts a backlog; async
-   * replies may reorder. Called on roots settlement, at EOF and when a backlog ends. Tools do not request roots.
-   */
+  /** Async replies may reorder. */
   const drainQueue = (): void => {
     while (queue.length > 0 && !roots.pending() && !workerBusy() && !backlogged && !cutOff) {
       const next = queue.shift() as WaitingCall;
@@ -400,7 +312,6 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     }
   };
 
-  /** Reply to a failed tools/call: -32602 for unknown tools; otherwise -32603 plus a log line. */
   const answerFailure = (id: RequestId, error: unknown): void => {
     if (error instanceof WorkerRpcError) {
       send({ jsonrpc: "2.0", id, error: error.rpc });
@@ -448,12 +359,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     }
   };
 
-  /**
-   * Execute and reply to tools/call, resolving cwd at execution from roots or host.cwd.
-   * Most tools reply synchronously. For library_search Promises, the database is already closed: count
-   * in-flight work without blocking other calls, then reply and decrement. Settle done when EOF is idle.
-   * The answer passes through withWhisker; a call is the first when no other started before it, in arrival order.
-   */
+  /** A Promise from a tool comes after the database is closed, so in-flight work blocks no other call. */
   const runToolCall = (id: RequestId, params: unknown, root?: string | null): void => {
     const first = !called;
     called = true;
@@ -524,8 +430,8 @@ export function createMcpServer(options: McpServerOptions): McpServer {
   };
 
   /**
-   * Resolve done only after EOF with no held lines, queued calls or gateway work remaining. Output may still be
-   * backlogged, but no new work can start, so the stall check has nothing left to protect and is cleared.
+   * Output may still be backlogged, but no new work can start, so the stall check has nothing left to protect and is
+   * cleared.
    */
   const settleIfIdle = (): void => {
     if (finished && inFlight === 0 && queue.length === 0 && held.length === 0) {
@@ -536,15 +442,11 @@ export function createMcpServer(options: McpServerOptions): McpServer {
   };
 
   /**
-   * Cut off a client that has stopped draining its output, once, from the stall check; waiting is its unread byte
-   * count and idle the milliseconds without progress, both for the log. Stop all writes and input processing. Clear
-   * held lines and queued calls before roots.stop(), since onSettled would otherwise execute them. Do not wait for
-   * gateway calls; their eventual replies are discarded. Stop the roots timer and keep input paused: removing data
-   * listeners alone would still drain and drop bytes. Keep error listeners to prevent later stream errors from
-   * crashing the process. Resolve done with exit code 0, but never end or destroy caller-owned streams; their pipes
-   * determine actual exit. A subprocess check on macOS/Node 26.13.1 showed unread stdout keeps the process alive
-   * until the client closes the pipe; EPIPE is handled and exit is 0. Paused stdin still observes closure and does
-   * not retain the process once full.
+   * Held lines and queued calls are cleared before roots.stop(), since onSettled would otherwise execute them. Input
+   * stays paused: removing data listeners alone would still drain and drop bytes. Error listeners stay, so that later
+   * stream errors cannot crash the process. A subprocess check on macOS/Node 26.13.1 showed unread stdout keeps the
+   * process alive until the client closes the pipe; EPIPE is handled and exit is 0. Paused stdin still observes closure
+   * and does not retain the process once full.
    */
   const cutOffClient = (waiting: number, idle: number): void => {
     if (cutOff) return;
@@ -565,7 +467,6 @@ export function createMcpServer(options: McpServerOptions): McpServer {
 
   // ---- Method dispatch ----
 
-  /** Handle a request (id and method). bytes excludes `\n` and is used only when queuing tools/call. */
   const handleRequest = (id: RequestId, method: string, params: unknown, bytes: number): void => {
     if (!initialized && method !== "initialize" && method !== "ping") {
       sendError(id, RPC_ERRORS.notInitialized, "Server not initialized: send initialize first");
@@ -573,18 +474,16 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     }
     switch (method) {
       case "initialize": {
-        // Reject a second initialize with -32600, preserving negotiated capabilities (especially roots),
-        // so project selection cannot change halfway through a session.
+        // So that project selection cannot change halfway through a session.
         if (initialized) {
           sendError(id, RPC_ERRORS.invalidRequest, "Invalid Request: initialize was already received");
           return;
         }
         const asked = isPlainObject(params) ? params.protocolVersion : undefined;
         const capabilities = isPlainObject(params) ? params.capabilities : undefined;
-        // MCP ClientCapabilities.roots is an object ({ listChanged? }); count roots support only for objects.
+        // MCP ClientCapabilities.roots is an object ({ listChanged? }).
         clientHasRoots = isPlainObject(capabilities) && isPlainObject(capabilities.roots);
         initialized = true;
-        // Compute instructions once per process: briefly open without lock waits, falling back to guidance on failure.
         sendResult(id, {
           protocolVersion:
             typeof asked === "string" && SUPPORTED_PROTOCOL_VERSIONS.includes(asked) ? asked : LATEST_PROTOCOL_VERSION,
@@ -603,13 +502,12 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         });
         return;
       case "tools/call":
-        // While waiting for the worker, keep the root resolved for this request, not one from a later notification.
+        // Keep the root resolved for this request, not one from a later notification.
         if (!roots.pending() && !workerBusy()) {
           runToolCall(id, params);
           return;
         }
-        // If adding this call would exceed either queue cap, reply -32000 immediately without disturbing queued work.
-        // Do not validate here: busy clients can resend unchanged later, and validation would duplicate the rules of tools/arguments.ts.
+        // Not validated here: a busy client can resend unchanged later, and validation would duplicate tools/arguments.ts.
         if (queue.length + 1 > MAX_WAITING_CALLS || queuedBytes + bytes > MAX_WAITING_BYTES) {
           sendError(
             id,
@@ -626,25 +524,21 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     }
   };
 
-  /** Handle a notification (method without id). Never reply. */
   const handleNotification = (method: string): void => {
     switch (method) {
       case "notifications/initialized":
-        // Trigger only once after initialize. Never request roots from clients that did not advertise support.
         if (!initialized || initializedNotified) return;
         initializedNotified = true;
         if (clientHasRoots) roots.request();
         return;
       case "notifications/roots/list_changed":
-        // Ignore changes before initialized; the initial request will fetch the latest roots then.
+        // Before initialized, the initial request fetches the latest roots anyway.
         if (initializedNotified && clientHasRoots) roots.request();
         return;
       default:
-      // Ignore other notifications, such as notifications/cancelled.
     }
   };
 
-  /** Handle a client reply (id without method). Only roots/list is expected; log and discard all others without replying. */
   const handleResponse = (message: Record<string, unknown>): void => {
     const verdict = roots.onResponse(message);
     if (verdict === "stale") log(`dropped a late answer to ${clip(String(message.id))}`);
@@ -652,7 +546,6 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       log(`dropped an answer to an unknown request id ${clip(JSON.stringify(message.id))}`);
   };
 
-  /** Parse, classify and dispatch one line. Catch unexpected errors, reply -32603 to requests and log once. */
   const handleLine = (line: FramedLine): void => {
     if (!line.ok) {
       if (line.reason === "too-long")
@@ -660,7 +553,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       else sendError(null, RPC_ERRORS.parseError, "Parse error: the line is not valid UTF-8");
       return;
     }
-    // Ignore whitespace-only lines, including residual `\r` from CRLF; replying -32700 would only add noise.
+    // Including residual `\r` from CRLF; replying -32700 would only add noise.
     if (line.text.trim() === "") return;
     let message: unknown;
     try {
@@ -681,7 +574,6 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     const hasId = Object.hasOwn(message, "id");
     const id: RequestId | null = isRequestId(rawId) ? rawId : null;
     try {
-      // Require jsonrpc: "2.0"; otherwise reply -32600 with a valid request ID or null.
       if (message.jsonrpc !== "2.0") {
         if (hasId && !Object.hasOwn(message, "method")) {
           log('dropped an answer whose jsonrpc is not "2.0"');
@@ -720,20 +612,18 @@ export function createMcpServer(options: McpServerOptions): McpServer {
 
   // ---- Input ----
 
-  /** Handle one line, just read or held through a backlog. */
   const dispatchLine = (line: FramedLine): void => {
     try {
       handleLine(line);
     } catch (error) {
-      // handleLine catches dispatch errors; only failures replying to malformed lines reach here. Log and continue reading.
+      // handleLine catches dispatch errors; only failures replying to malformed lines reach here.
       log(`internal error: ${describe(error)}`);
     }
   };
 
   const splitter = createLineSplitter((line) => {
-    // After cutoff, ignore remaining lines in the current chunk even though the framer still splits it.
     if (cutOff) return;
-    // During a backlog hold the rest of the chunk; behind held lines hold new ones too, keeping arrival order.
+    // Behind held lines new ones are held too, keeping arrival order.
     if (backlogged || held.length > 0) {
       held.push(line);
       return;
@@ -741,12 +631,6 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     dispatchLine(line);
   });
 
-  /**
-   * Finish once on end/close/error: flush the final partial line, stop waiting for roots and drain
-   * queued calls with cwd fallback. done waits for gateway replies, an empty queue and no held lines;
-   * during a backlog the flushed line and queued calls wait for endBacklog, which settles done.
-   * Do nothing after cutoff.
-   */
   const finish = (): void => {
     if (finished) return;
     finished = true;
@@ -756,8 +640,8 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       log(`internal error: ${describe(error)}`);
     }
     roots.stop();
-    // roots.stop() settles pending roots and onSettled drains queued work. Drain again defensively
-    // to avoid leaving queued work with neither pending roots nor running calls.
+    // roots.stop() already drains through onSettled; again defensively, so that no queued work is left with neither
+    // pending roots nor running calls.
     drainQueue();
     settleIfIdle();
   };
@@ -776,17 +660,15 @@ export function createMcpServer(options: McpServerOptions): McpServer {
   return { done };
 }
 
-/** JSON-RPC request ID: string or finite number. */
 function isRequestId(value: unknown): value is RequestId {
   return typeof value === "string" || (typeof value === "number" && Number.isFinite(value));
 }
 
-/** One-line error description for logging. */
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Cut client text beyond 100 UTF-16 units in messages/logs (clipUnits); never echo arbitrarily long method names. */
+/** Never echo arbitrarily long method names. */
 function clip(text: string): string {
   return clipUnits(text, 100);
 }
