@@ -207,6 +207,19 @@ test("the macOS launcher carries custom program homes when the service has no sh
   }
 });
 
+// An empty value given to install replaces the kept one with an empty line, not with none: what the guides say.
+test("an empty carried value is written empty and replaces the kept one", { skip: MADE_UP_MACOS }, (t) => {
+  const homeDir = tempRoot(t);
+  const kept = { AGENT_WHISKER_RERANK_URL: "https://judge.test/v1/judge" };
+  const wrapper = wrapperContent(
+    fakeHost({ homeDir, env: { AGENT_WHISKER_RERANK_URL: "" } }),
+    join(homeDir, ".agent-whisker"),
+    { kept },
+  );
+  assert.ok(wrapper.includes("AGENT_WHISKER_RERANK_URL=''; fi; export AGENT_WHISKER_RERANK_URL"), wrapper);
+  assert.equal(wrapper.includes("judge.test"), false);
+});
+
 // Without SHELL, or with a shell the probes do not know (fish), a system that is not macOS gets /bin/sh, which every
 // POSIX system has, where macOS keeps /bin/zsh.
 test("the shell fallback is /bin/sh on a system that is not macOS", () => {
