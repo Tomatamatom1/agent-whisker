@@ -555,20 +555,50 @@ test("search reads the key store only when it is about to send a request", async
   assert.deepEqual(sentKeys(host), [`Bearer ${KEY}`]);
 });
 
-// A key store that cannot be read (the Keychain locked in an SSH session, security failing) gives the search its
-// lexical order with a reason, never an error; doctor's probe says the same, and neither shows security's output.
+// A key store that cannot be read (the Keychain refused to a session started by ssh or a terminal server, security
+// failing, a stored text of another form) gives the search its lexical order with a reason, never an error. doctor's
+// row says the same and adds the key store's own message: for the Keychain's 36, what macOS refused and, ending the
+// row, the command that keeps the key in a file key store; for any other exit code of security, that code alone. An
+// error the key store did not word adds nothing, and nothing shows security's output or the stored text.
 test("a key store that cannot be read gives the lexical order and a reason", async (t) => {
   const { dir, home } = library(t);
   const reason = "the gateway key could not be read from the key store";
   const locked = keystore.keychainKeyStore(
     fakeHost({ homeDir: dir, commands: securityTable(() => ({ code: 36, stdout: "LEAKED-STDOUT" })) }),
   );
+  const failed = keystore.keychainKeyStore(
+    fakeHost({ homeDir: dir, commands: securityTable(() => ({ code: 1, stdout: "LEAKED-STDOUT" })) }),
+  );
   const broken = memoryKeyStore({
     onGet: () => {
       throw new Error("made-up key store failure");
     },
   });
-  for (const store of [locked, broken]) {
+  const foreign = memoryKeyStore();
+  foreign.entries.set(ACCOUNT, "LEAKED-STORED-TEXT!");
+  const rows: [keystore.KeyStore, (detail: string) => void][] = [
+    [
+      locked,
+      (detail) => {
+        assert.ok(detail.startsWith(`${reason}; `), detail);
+        assert.match(detail, /security find-generic-password exited with 36: macOS cannot ask the user/);
+        assert.match(detail, /every session uses it from its next start/);
+        assert.ok(
+          detail.endsWith(
+            'AGENT_WHISKER_KEYSTORE="file:<absolute folder>" agent-whisker install --apply wrapper; unset key',
+          ),
+          detail,
+        );
+      },
+    ],
+    [failed, (detail) => assert.equal(detail, `${reason}; /usr/bin/security find-generic-password exited with 1`)],
+    [broken, (detail) => assert.equal(detail, reason)],
+    [
+      foreign,
+      (detail) => assert.equal(detail, `${reason}; the kept rerank key is not in the form agent-whisker writes`),
+    ],
+  ];
+  for (const [store, rowIs] of rows) {
     const host = fakeHost({
       homeDir: dir,
       env: { AGENT_WHISKER_HOME: home, ...TEST_RERANK_ENV },
@@ -585,8 +615,9 @@ test("a key store that cannot be read gives the lexical order and a reason", asy
     const row = (JSON.parse(doctor.stdout).checks as { id: string; status: string; detail: string }[]).find(
       (check) => check.id === "rerank",
     );
-    assert.deepEqual([row?.status, row?.detail], ["warn", reason]);
-    for (const output of [json.stdout, json.stderr, text.stdout, text.stderr]) {
+    assert.equal(row?.status, "warn");
+    rowIs(row?.detail ?? "");
+    for (const output of [json.stdout, json.stderr, text.stdout, text.stderr, doctor.stdout, doctor.stderr]) {
       assert.equal(output.includes("LEAKED") || output.includes("made-up key store failure"), false);
     }
   }
