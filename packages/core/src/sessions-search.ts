@@ -9,6 +9,7 @@
 import { posix, win32 } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
+import { shownCall } from "./call-text.ts";
 import type { CallContext } from "./context.ts";
 import { peekKeptSessionsDb, peekSessionsDb } from "./db.ts";
 import { asArgumentCheck, InternalError, invalidArgument, StoreError } from "./errors.ts";
@@ -866,9 +867,17 @@ type RankedEntry = {
 /**
  * A fused candidate: its ranks in every list that retrieved it, whether it holds every word of a subquery (complete:
  * an every-word list retrieved it, or the index says so), which subqueries retrieved it, and, in a dialogue search,
- * whether its shown origin is not NULL (injected: a delivery, weighed by INJECTED_WEIGHT).
+ * whether its shown origin is not NULL (injected: a delivery, weighed by INJECTED_WEIGHT), and whether it is a program's
+ * summary.
  */
-type Fused = { candidate: RankedEntry; ranks: number[]; complete: boolean; queries: Set<number>; injected: boolean };
+type Fused = {
+  candidate: RankedEntry;
+  ranks: number[];
+  complete: boolean;
+  queries: Set<number>;
+  injected: boolean;
+  summary: boolean;
+};
 
 /**
  * Rank, cap, shape and count what was left out:
@@ -881,7 +890,8 @@ type Fused = { candidate: RankedEntry; ranks: number[]; complete: boolean; queri
  *    notification, an agent's message, an interrupt marker, a summary) weighed by INJECTED_WEIGHT, in its lists' BM25
  *    order and in the fused score, so the turns a person typed and the assistant wrote come before deliveries echoing
  *    their words;
- * 3. at most three hits per session and limit hits (groups with group: session), counting what a larger limit adds
+ * 3. one summary per session, its latest, in the place of its first (latestSummaries); then at most three hits per
+ *    session and limit hits (groups with group: session), counting what a larger limit adds
  *    (more) and the entries the lists read of an answered session beyond its hits shown (capped);
  * 4. excerpts, words held by a partial hit and the CJK coverage from the retained text of the kept hits only;
  * 5. when the hits leave places within limit, the sessions in scope whose title, given by the user or the agent
@@ -898,9 +908,8 @@ function findEntries(db: DatabaseSync, q: CheckedSearch): { hits: SessionHit[]; 
   // BM25 is negative, better first: a weight below 1 moves a delivery behind a turn of the same score.
   const weight = dialogue ? `(CASE WHEN (${originSql}) IS NULL THEN 1.0 ELSE ${INJECTED_WEIGHT} END) * ` : "";
   const statement = db.prepare(
-    `SELECT e.entry_id, e.ordinal, s.id, ${weight}bm25(entry_fts, 1.0, 1.0, 0.0, 0.0) AS score${
-      dialogue ? `, (${originSql}) IS NOT NULL AS injected` : ""
-    }
+    `SELECT e.entry_id, e.ordinal, s.id, ${weight}bm25(entry_fts, 1.0, 1.0, 0.0, 0.0) AS score,
+            (${originSql}) IS 'summary' AS summary${dialogue ? `, (${originSql}) IS NOT NULL AS injected` : ""}
        FROM entry_fts
        JOIN kept.entries e ON e.entry_id = entry_fts.rowid
        JOIN kept.sessions s ON s.session_key = e.session_key
@@ -953,6 +962,7 @@ function findEntries(db: DatabaseSync, q: CheckedSearch): { hits: SessionHit[]; 
           complete: false,
           queries: new Set<number>(),
           injected: Number(row.injected ?? 0) === 1,
+          summary: Number(row.summary) === 1,
         };
         // An entry set aside ranks where it would have been placed, behind the entries placed so far.
         known.ranks.push(into === aside ? taken.size + 1 : taken.size);
@@ -1018,7 +1028,8 @@ function findEntries(db: DatabaseSync, q: CheckedSearch): { hits: SessionHit[]; 
   const answered = new Map<string, number>();
   let more = 0;
   const kept: Fused[] = [];
-  for (const entry of ranked) {
+  const { entries: oneSummaryEach, earlier } = latestSummaries(ranked);
+  for (const entry of oneSummaryEach) {
     const session = entry.candidate.session;
     const count = counted.get(session) ?? 0;
     if (!one && count >= SESSION_HITS_PER_SESSION) continue;
@@ -1053,7 +1064,7 @@ function findEntries(db: DatabaseSync, q: CheckedSearch): { hits: SessionHit[]; 
   const words = [...new Map(q.words.flat().map((word) => [word.word, word])).values()];
   const texts: string[] = [];
   const parent = parentLookup(db, "kept");
-  const hits = kept.map(({ candidate: { entryId, session, ordinal }, complete }): SessionHit => {
+  const hits = kept.map(({ candidate: { entryId, session, ordinal }, complete, summary }): SessionHit => {
     const row = payload.get(entryId);
     if (row === undefined) throw new InternalError("ranked session entry missing from the read snapshot");
     const harness = String(row.harness);
@@ -1064,6 +1075,7 @@ function findEntries(db: DatabaseSync, q: CheckedSearch): { hits: SessionHit[]; 
     const notification = taskNotificationOf(harness, role, text);
     const excerpt = entryExcerpt(harness, role, row.origin, text, q.queries);
     const held = complete ? null : words.filter((word) => holds.get(word.match, BigInt(entryId)) !== undefined);
+    const left = summary ? earlier.get(session) : undefined;
     return {
       session,
       harness,
@@ -1087,6 +1099,7 @@ function findEntries(db: DatabaseSync, q: CheckedSearch): { hits: SessionHit[]; 
       excerpt: excerpt.text,
       ...(held === null ? {} : { matched: held.map((word) => word.word) }),
       ...(excerpt.cut ? { chars: Number(row.chars) } : {}),
+      ...(left === undefined ? {} : { earlierSummaries: left }),
       ...(row.gone_ms !== null ? { sourceGone: true } : {}),
     };
   });
@@ -1122,6 +1135,32 @@ function findEntries(db: DatabaseSync, q: CheckedSearch): { hits: SessionHit[]; 
     ...(outside === null ? {} : { outside }),
     ...(weakCjk.length === 0 ? {} : { weakCjk }),
   };
+}
+
+/**
+ * ranked with one summary of each session: its latest, the one of the highest ordinal, in the place of the first of
+ * them; and earlier, by session, how many of its summaries that left out. A program's summaries of one session repeat
+ * each other, so more than one is the same words again. Pure.
+ */
+function latestSummaries(ranked: readonly Fused[]): { entries: Fused[]; earlier: Map<string, number> } {
+  const latest = new Map<string, Fused>();
+  const earlier = new Map<string, number>();
+  for (const entry of ranked) {
+    if (!entry.summary) continue;
+    const session = entry.candidate.session;
+    const known = latest.get(session);
+    if (known !== undefined) earlier.set(session, (earlier.get(session) ?? 0) + 1);
+    if (known === undefined || entry.candidate.ordinal > known.candidate.ordinal) latest.set(session, entry);
+  }
+  const placed = new Set<string>();
+  const entries = ranked.flatMap((entry) => {
+    if (!entry.summary) return [entry];
+    const session = entry.candidate.session;
+    if (placed.has(session)) return [];
+    placed.add(session);
+    return [latest.get(session) as Fused];
+  });
+  return { entries, earlier };
 }
 
 /** The FTS5 table titleMatches builds in the connection's temp schema, with the session index's columns and tokenizer. */
@@ -1234,7 +1273,19 @@ function countOutside(
 
 function groupHits(hits: readonly SessionHit[]): SessionHitGroup[] {
   const groups = new Map<string, SessionHitGroup>();
-  for (const { at, role, origin, child, error, timeMs, excerpt, matched, chars, ...session } of hits) {
+  for (const {
+    at,
+    role,
+    origin,
+    child,
+    error,
+    timeMs,
+    excerpt,
+    matched,
+    chars,
+    earlierSummaries,
+    ...session
+  } of hits) {
     const hit = {
       at,
       role,
@@ -1245,6 +1296,7 @@ function groupHits(hits: readonly SessionHit[]): SessionHitGroup[] {
       excerpt,
       ...(matched === undefined ? {} : { matched }),
       ...(chars === undefined ? {} : { chars }),
+      ...(earlierSummaries === undefined ? {} : { earlierSummaries }),
     };
     const group = groups.get(session.session);
     if (group === undefined) groups.set(session.session, { ...session, hits: [hit] });
@@ -1276,9 +1328,9 @@ function excerptOf(text: string, queries: readonly string[]): { text: string; cu
 
 /**
  * The excerpt of an entry of harness, stored role and shown origin as a hit shows it: a Claude Code task notification
- * by what it reports (notificationExcerpt); any other entry by excerptOf of its text as a preview shows it
- * (shownUserText: a Codex notice's status and text, an agent message's report, no leading system reminder, pasted
- * blocks without their tags). Only a person's request (no origin) whose query words are all left out with the
+ * by what it reports (notificationExcerpt); a tool call with its arguments as their own characters (shownCall); any
+ * other entry by excerptOf of its text as a preview shows it (shownUserText: a Codex notice's status and text, an agent
+ * message's report, no leading system reminder, pasted blocks without their tags). Only a person's request (no origin) whose query words are all left out with the
  * system-reminder blocks it starts with shows them: excerptOf of the text with those blocks, its pastes still shown
  * without their tags (pastesShown). A word only an envelope or a tag's attribute holds (an agent message's sender, a
  * paste's id, a Codex notification's JSON key) never brings the envelope or the tag back. Pure.
@@ -1293,6 +1345,7 @@ export function entryExcerpt(
   const notification = taskNotificationOf(harness, role, text);
   if (notification !== null) return notificationExcerpt(notification, queries);
   const shownOrigin = typeof origin === "string" ? origin : null;
+  if (role === "tool" && shownOrigin === null) return excerptOf(shownCall(text), queries);
   const shown = shownUserText(harness, role, shownOrigin, text);
   if (
     role === "user" &&

@@ -48,8 +48,9 @@ const NO_SESSION_INDEX_HINT =
  * unless parent is given; core and the CLI keep their own defaults (every kind, subagents included). file and
  * except_session, in no schema (UNLISTED), are core's file and exceptSession: a listing or a search keeps to the
  * sessions naming that file at a path boundary, and leaves out that session. Search with queries returns `{ synced,
- * note?, sessions, hits: [{ session, time, who, origin?, child?, error?, at, text, matched?, chars? }], more?,
- * library_search? }` with excerpts, sessions stating each hit's session once with its span and the
+ * note?, sessions, hits: [{ session, time, who, origin?, child?, error?, at, text, matched?, chars?,
+ * earlier_summaries? }], more?, library_search? }` with excerpts, sessions stating each hit's session once with its
+ * span and the
  * entries of it the search read beyond its hits (sessionsOf), then the sessions core found by their title alone
  * (titled, with titleMatch), and the hits in core's order; group: "session" gives groups in place of both, a titled
  * session as a group without hits. origin and child are core's (on a user entry no person typed: task-notification, a
@@ -239,7 +240,7 @@ export function runSessionTool(
       synced,
       ...note,
       ...(found.next === undefined ? {} : { next: found.next }),
-      sessions: found.sessions.map(listedOf),
+      sessions: shortTitles(found.sessions).map(listedOf),
     };
   }
   const more = found.more === undefined ? {} : { more: found.more };
@@ -249,7 +250,7 @@ export function runSessionTool(
     return {
       synced,
       ...note,
-      groups: [
+      groups: shortTitles([
         ...found.groups.map(({ hits, subagent, firstMs, lastMs, entries, ...session }) => ({
           ...session,
           ...spanOf({ firstMs, lastMs, entries }),
@@ -258,7 +259,7 @@ export function runSessionTool(
           hits: hits.map(shapeHit),
         })),
         ...titled.map((session) => ({ ...session, hits: [] })),
-      ],
+      ]),
       ...more,
       ...line,
     };
@@ -266,7 +267,7 @@ export function runSessionTool(
   return {
     synced,
     ...note,
-    sessions: [...sessionsOf(found.hits, found.capped), ...titled],
+    sessions: shortTitles([...sessionsOf(found.hits, found.capped), ...titled]),
     hits: found.hits.map((hit) => ({ session: hit.session, ...shapeHit(hit) })),
     ...more,
     ...line,
@@ -294,10 +295,10 @@ const NO_SESSIONS_HINT =
  * Execute session_grep after schema checks: core's grepSessions with this tool's arguments, which keep core's defaults
  * (every role, subagent sessions included; role "all" is no role), project: true as the server's directory, and
  * subagents: false beside parent ignored, as session_search ignores it. Returns `{ searched, searched_sessions,
- * matched, entries, returned, note?, sessions }`, core's counts and the sessions listed, each as `{ session, harness,
- * cwd, title, time, entries, subagent?, matches }` (time of its last entry, entries its count of matching entries,
- * subagent only when true, as session_search marks one) with its matches as `{ at, who, origin?, time, text }`, at being what
- * session_read takes. Core gets deadlineMs GREP_DEADLINE_MS. The names of coding agents' own search tool are read
+ * matched, entries, returned?, note?, sessions }`, core's counts and the sessions listed, each as `{ session, harness,
+ * cwd, title, time, entries, subagent?, matches? }` (time of its last entry, entries its count of matching entries,
+ * subagent only when true, as session_search marks one, title as shortTitles shows it) with its matches as `{ at, who,
+ * origin?, time, text }`, at being what session_read takes; a listing of sessions has neither returned nor matches. Core gets deadlineMs GREP_DEADLINE_MS. The names of coding agents' own search tool are read
  * as nativeGrep and takenLimit say; -C, -A and -B are ignored. note names what was ignored or moved (per_session is
  * ignored in a listing of sessions), a search that stopped at its deadline (stoppedNote), a cut listing (grepCutNote), a
  * project: true no registered project matched, a harness that is off, and NO_SESSIONS_HINT when no session was
@@ -370,9 +371,9 @@ export function runSessionGrep(store: Store, args: Record<string, unknown>, cwd:
     searched_sessions: found.searchedSessions,
     matched: found.matched,
     entries: found.entries,
-    returned: found.returned,
+    ...(listSessions ? {} : { returned: found.returned }),
     ...noteField(note),
-    sessions: found.sessions.map((s) => ({
+    sessions: shortTitles(found.sessions).map((s) => ({
       session: s.session,
       harness: s.harness,
       cwd: s.cwd,
@@ -380,15 +381,70 @@ export function runSessionGrep(store: Store, args: Record<string, unknown>, cwd:
       time: isoTime(s.lastMs),
       entries: s.entries,
       ...(s.subagent ? { subagent: true } : {}),
-      matches: s.matches.map((match) => ({
-        at: match.at,
-        who: match.role,
-        ...(match.origin === undefined ? {} : { origin: match.origin }),
-        time: isoTime(match.timeMs),
-        text: match.text,
-      })),
+      ...(listSessions
+        ? {}
+        : {
+            matches: s.matches.map((match) => ({
+              at: match.at,
+              who: match.role,
+              ...(match.origin === undefined ? {} : { origin: match.origin }),
+              time: isoTime(match.timeMs),
+              text: match.text,
+            })),
+          }),
     })),
   };
+}
+
+/** A session as a listing shows it: its title and the other fields of its kind of listing. */
+type Listed = { title: string } & Record<string, unknown>;
+
+/** The characters a listed title keeps at most, its ellipses included. */
+const LISTED_TITLE_CHARS = 100;
+
+/** The fewest characters two listed titles begin with alike for shortTitles to leave that start out. */
+const SHARED_TITLE_START = 60;
+
+/**
+ * The sessions of a listing with their titles as it shows them. A title that begins with the same SHARED_TITLE_START
+ * characters or more as another listed title shows `…` in place of that start, up to the last space within it, so
+ * that what tells the titles apart comes first; a title that is no more than that start keeps it. Each title is then
+ * cut to LISTED_TITLE_CHARS characters, ending in `…`. Pure.
+ */
+function shortTitles<T extends { title: string }>(sessions: readonly T[]): T[] {
+  const order = sessions.map((_, index) => index).sort((a, b) => compareText(sessions, a, b));
+  const shared = new Array<number>(sessions.length).fill(0);
+  for (let place = 1; place < order.length; place++) {
+    const a = order[place - 1] as number;
+    const b = order[place] as number;
+    const length = sharedStart(sessions[a]?.title ?? "", sessions[b]?.title ?? "");
+    shared[a] = Math.max(shared[a] ?? 0, length);
+    shared[b] = Math.max(shared[b] ?? 0, length);
+  }
+  return sessions.map((session, index) => {
+    const start = shared[index] ?? 0;
+    const space = session.title.lastIndexOf(" ", start);
+    const rest = start < SHARED_TITLE_START ? "" : session.title.slice(space > 0 ? space + 1 : start).trim();
+    const points = Array.from(rest === "" ? session.title : `…${rest}`);
+    const title =
+      points.length <= LISTED_TITLE_CHARS ? points.join("") : `${points.slice(0, LISTED_TITLE_CHARS - 1).join("")}…`;
+    return title === session.title ? session : { ...session, title };
+  });
+}
+
+/** The listed titles of a and b in UTF-16 order. Pure. */
+function compareText(sessions: readonly { title: string }[], a: number, b: number): number {
+  const x = sessions[a]?.title ?? "";
+  const y = sessions[b]?.title ?? "";
+  return x < y ? -1 : x > y ? 1 : 0;
+}
+
+/** How many UTF-16 units a and b begin with alike, never half a surrogate pair. Pure. */
+function sharedStart(a: string, b: string): number {
+  let at = 0;
+  while (at < a.length && a[at] === b[at]) at++;
+  const last = a.charCodeAt(at - 1);
+  return last >= 0xd800 && last <= 0xdbff ? at - 1 : at;
 }
 
 /**
@@ -396,7 +452,7 @@ export function runSessionGrep(store: Store, args: Record<string, unknown>, cwd:
  * parent?, sourceGone?, recent? }`, titleMatch on a session a search found by its title alone, recent core's (a
  * listing's only). Pure.
  */
-function listedOf(s: SessionSummary): Record<string, unknown> {
+function listedOf(s: SessionSummary): Listed {
   return {
     session: s.session,
     harness: s.harness,
@@ -428,11 +484,8 @@ function cappedOf(capped: Record<string, number> | undefined, session: string): 
  * the search read than it shows (core's capped). A hit names its session by that id, the one session_read takes, so a
  * caller opens a hit without looking it up here. Pure.
  */
-function sessionsOf(
-  hits: readonly SessionHit[],
-  capped: Record<string, number> | undefined,
-): Record<string, unknown>[] {
-  const seen = new Map<string, Record<string, unknown>>();
+function sessionsOf(hits: readonly SessionHit[], capped: Record<string, number> | undefined): Listed[] {
+  const seen = new Map<string, Listed>();
   for (const hit of hits) {
     if (seen.has(hit.session)) continue;
     seen.set(hit.session, {
@@ -451,13 +504,17 @@ function sessionsOf(
 }
 
 /**
- * Shape one hit's entry fields as { time, who, origin?, child?, error?, at, text, matched?, chars? }: who is core's
- * role (result for a kept tool result), origin and child are core's (a task notification, or a program's summary),
- * error marks a kept failed result, matched (the query words a partial hit holds) and chars (the entry's length when
- * text is an excerpt of it) present only when core gave them.
+ * Shape one hit's entry fields as { time, who, origin?, child?, error?, at, text, matched?, chars?,
+ * earlier_summaries? }: who is core's role (result for a kept tool result), origin and child are core's (a task
+ * notification, or a program's summary), error marks a kept failed result, matched (the query words a partial hit
+ * holds), chars (the entry's length when text is an excerpt of it) and earlier_summaries (on a session's one summary,
+ * how many earlier ones matched and were left out) present only when core gave them.
  */
 function shapeHit(
-  hit: Pick<SessionHit, "timeMs" | "role" | "origin" | "child" | "error" | "at" | "excerpt" | "matched" | "chars">,
+  hit: Pick<
+    SessionHit,
+    "timeMs" | "role" | "origin" | "child" | "error" | "at" | "excerpt" | "matched" | "chars" | "earlierSummaries"
+  >,
 ) {
   return {
     time: isoTime(hit.timeMs),
@@ -468,6 +525,7 @@ function shapeHit(
     text: hit.excerpt,
     ...(hit.matched === undefined ? {} : { matched: hit.matched }),
     ...(hit.chars === undefined ? {} : { chars: hit.chars }),
+    ...(hit.earlierSummaries === undefined ? {} : { earlier_summaries: hit.earlierSummaries }),
   };
 }
 

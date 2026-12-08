@@ -171,21 +171,21 @@ test("antigravity steps become entries as mapped, and the rest is counted as unk
   assert.deepEqual(items(env.store, sessionOf(MAIN)), [
     { who: "user", at: 0, text: "Where is the ferret config kept?" },
     { who: "assistant", at: 1, text: "Let me look for the ferret config." },
-    call(2, 'view_file {"path": "/synthetic/ferret.toml"}'),
-    call(3, 'run_command {"cmd": "ls"}'),
-    call(4, 'run_command {"cmd": "false"}'),
+    call(2, "view_file path: /synthetic/ferret.toml"),
+    call(3, "run_command cmd: ls"),
+    call(4, "run_command cmd: false"),
     { who: "result", at: 5, text: "exit status 1\nthe command failed\nwith a second line", error: true },
     { who: "user", at: 6, text: "And the badger config?" },
-    call(7, 'grep_search {"q": "badger"}'),
-    call(8, 'list_dir {"dir": "/synthetic"}'),
-    call(9, 'run_command {"cmd": "cat badger.toml"}'),
-    call(10, 'write_to_file {"path": "/synthetic/out"}'),
-    call(11, 'view_file {"path": "/synthetic/x"}'),
-    call(12, 'command_status {"id": "c6"}'),
-    call(13, 'search_web {"query": "badger"}'),
+    call(7, "grep_search q: badger"),
+    call(8, "list_dir dir: /synthetic"),
+    call(9, "run_command cmd: cat badger.toml"),
+    call(10, "write_to_file path: /synthetic/out"),
+    call(11, "view_file path: /synthetic/x"),
+    call(12, "command_status id: c6"),
+    call(13, "search_web query: badger"),
     { who: "result", at: 14, text: "Badger facts: three sources" },
-    call(15, 'invoke_subagent {"task": "badgers"}'),
-    call(16, 'search_web {"query": "badger care"}'),
+    call(15, "invoke_subagent task: badgers"),
+    call(16, "search_web query: badger care"),
     { who: "result", at: 17, text: "Badgers: two sources" },
     { who: "assistant", at: 18, text: "The badger config is badger.toml." },
   ]);
@@ -277,11 +277,11 @@ test("a call is kept when its type's output path holds no text, other paths keep
     items(env.store, sessionOf(MAIN), true).map((item) => item.text),
     [
       "What is in the otter den?",
-      'list_dir {"dir": "/synthetic/den"}',
+      "list_dir dir: /synthetic/den",
       "burrow.txt\nnest.txt\ntunnels/",
-      'view_file {"path": "/synthetic/den/nest.txt"}',
-      'run_command {"cmd": "ls tunnels"}',
-      'grep_search {"q": "otter"}',
+      "view_file path: /synthetic/den/nest.txt",
+      "run_command cmd: ls tunnels",
+      "grep_search q: otter",
       "2 matches in the den",
       "Two files and a tunnel.",
     ],
@@ -306,9 +306,9 @@ test("a failed step without error_details keeps its error mark and shows the out
   env.store.syncSessions(env.roots);
   assert.deepEqual(items(env.store, sessionOf(MAIN)), [
     { who: "user", at: 0, text: "Feed the otter." },
-    { who: "tool", at: 1, text: 'run_command {"cmd": "otter"}' },
+    { who: "tool", at: 1, text: "run_command cmd: otter" },
     { who: "result", at: 2, text: "otter: not found", error: true },
-    { who: "tool", at: 3, text: 'run_command {"cmd": "otter --feed"}' },
+    { who: "tool", at: 3, text: "run_command cmd: otter --feed" },
     { who: "result", at: 4, text: "no fish", error: true },
     { who: "assistant", at: 5, text: "The otter command failed." },
   ]);
@@ -491,7 +491,7 @@ test("an unfinished last step is held back while the database keeps changing, th
   env.store.syncSessions(env.roots);
   assert.deepEqual(
     items(env.store, sessionOf(MAIN)).map((item) => item.text),
-    ["Run the long badger job.", 'run_command {"cmd": "badger-job"}'],
+    ["Run the long badger job.", "run_command cmd: badger-job"],
   );
 });
 
@@ -588,10 +588,10 @@ test("a step the client reduced never replaces what is retained at its position"
   assert.deepEqual(items(env.store, sessionOf(MAIN), true), [
     { who: "user", at: 0, text: "Check the ferret." },
     { who: "assistant", at: 1, text: "Checking it." },
-    { who: "tool", at: 2, text: 'search_web {"query": "ferret check"}', reduced: true },
+    { who: "tool", at: 2, text: "search_web query: ferret check", reduced: true },
     { who: "result", at: 3, text: "ferret ok, said two sources", reduced: true },
     { who: "user", at: 4, text: "Now view its config." },
-    { who: "tool", at: 5, text: 'view_file {"path": "/synthetic/ferret.toml"}', reduced: true },
+    { who: "tool", at: 5, text: "view_file path: /synthetic/ferret.toml", reduced: true },
     { who: "assistant", at: 6, text: "Its config sets ferret to 1." },
     { who: "user", at: 7, text: "Is the badger fine too?" },
     { who: "assistant", at: 8, text: "The badger is fine." },
@@ -653,7 +653,7 @@ test("a reduced step that is another record than the one retained at its positio
     [
       "Check the ferret.",
       "Checking it.",
-      'search_web {"query": "ferret check"}',
+      "search_web query: ferret check",
       "ferret ok, said two sources",
       "Now check the badger.",
       "find_by_name",

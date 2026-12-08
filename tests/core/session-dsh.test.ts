@@ -145,17 +145,17 @@ test("dsh events become entries as mapped; injected, replaced and log-only event
   assert.deepEqual(items(env.store, idOf(MAIN)), [
     { who: "user", text: "How do I prune the apple rows?" },
     { who: "assistant", text: "Check the rows first." },
-    { who: "tool", text: 'bash {"command": "ls rows"}' },
-    { who: "tool", text: 'web_search {"query": "apple pruning"}' },
+    { who: "tool", text: "bash command: ls rows" },
+    { who: "tool", text: "web_search query: apple pruning" },
     { who: "result", text: "ls: rows: No such file", error: true },
     { who: "result", text: "Pruning guide: cut in late winter." },
-    { who: "tool", text: 'read {"path":"rows.txt"}' },
+    { who: "tool", text: "read path: rows.txt" },
     { who: "result", text: "rows.txt: not found", error: true },
     { who: "assistant", text: "Summary: the rows were checked." },
     { who: "user", text: "Agent lead sent a message: check row 7" },
     { who: "user", text: "Background subagent helper finished. Row 7 is fine." },
     { who: "assistant", text: "Row 7 is fine; prune in late winter." },
-    { who: "tool", text: 'read {"path": "rows.txt"}' },
+    { who: "tool", text: "read path: rows.txt" },
   ]);
   assert.deepEqual(skipped(env), { unknown: 1, bad: 1, huge: 0 });
 });
@@ -361,7 +361,7 @@ test("a dsh session that grew is resumed and equals a full parse", (t) => {
   assert.deepEqual(resumed, items(fresh.store, idOf(MAIN)));
   assert.deepEqual(resumed.slice(-2), [
     { who: "assistant", text: "Row 7 is fine; prune in late winter." },
-    { who: "tool", text: 'read {"path": "rows.txt"}' },
+    { who: "tool", text: "read path: rows.txt" },
   ]);
 });
 
@@ -370,8 +370,9 @@ test("a read with results shows each dsh result under its call, taken from the s
   writeSession(env.sessions, MAIN, mainBatches());
   env.store.syncSessions(env.roots);
   const read = items(env.store, idOf(MAIN), true);
-  const after = (text: string) => read[read.findIndex((item) => item.text === text) + 1];
-  assert.deepEqual(after('read {"path": "rows.txt"}'), { who: "result", text: "12 apple rows" });
+  // The second of the two reads of rows.txt, the one that found it.
+  const after = (text: string) => read[read.findLastIndex((item) => item.text === text) + 1];
+  assert.deepEqual(after("read path: rows.txt"), { who: "result", text: "12 apple rows" });
   // A failed result is kept as an entry of its own and shown once, there, with its whole text.
   assert.equal(read.filter((item) => item.text === "ls: rows: No such file").length, 1);
 });

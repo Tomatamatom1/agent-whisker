@@ -398,11 +398,11 @@ test("sessions read --results puts each result under its call and marks an error
   const lines = text.stdout.split("\n");
   const at = (line: string) => lines.indexOf(line);
   assert.ok(
-    at('read {"path":"a.csv"}') < at("  result: 96 rows") &&
-      at("  result: 96 rows") < at('read {"path":"b.csv"}') &&
-      at('read {"path":"b.csv"}') < at("[3] result (error) 2026-04-08T00:00:04.000Z") &&
+    at("read path: a.csv") < at("  result: 96 rows") &&
+      at("  result: 96 rows") < at("read path: b.csv") &&
+      at("read path: b.csv") < at("[3] result (error) 2026-04-08T00:00:04.000Z") &&
       at("[3] result (error) 2026-04-08T00:00:04.000Z") + 1 === at("File does not exist.") &&
-      at('read {"path":"a.csv"}') > 0,
+      at("read path: a.csv") > 0,
     text.stdout,
   );
   const json = jsonOf(await run(["sessions", "read", "gauges", "--results", "--json"])) as {

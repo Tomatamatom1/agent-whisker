@@ -134,7 +134,7 @@ test("read with results, the items of a step its program has since reduced show 
     (read.items as Record<string, unknown>[]).map(({ at, who, text, reduced }) => ({ at, who, text, reduced })),
     [
       { at: 0, who: "user", text: "How humid should the hive be?", reduced: undefined },
-      { at: 1, who: "tool", text: 'search_web {"query": "hive humidity"}', reduced: true },
+      { at: 1, who: "tool", text: "search_web query: hive humidity", reduced: true },
       { at: 2, who: "result", text: "Hive humidity: two sources", reduced: true },
       { at: 3, who: "assistant", text: "About sixty percent.", reduced: undefined },
     ],

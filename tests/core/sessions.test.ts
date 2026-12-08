@@ -833,7 +833,7 @@ test("readSession returns the entries around a hit in order, with tool results w
       [2, "tool"],
     ],
   );
-  assert.match(around.items[2]?.text ?? "", /^Bash \{"command":"grep -r derailleur/);
+  assert.match(around.items[2]?.text ?? "", /^Bash command: grep -r derailleur/);
   assert.equal(around.items[0]?.timeMs, Date.parse("2026-03-01T12:00:05.000Z"));
   assert.equal(around.truncated, false);
   assert.ok(!JSON.stringify(around).includes("zebrafish"), "no tool result without results");
@@ -948,25 +948,25 @@ test("readSession per-entry clipping follows maxBytes", (t: TestContext) => {
       .items.map((item) => [item.role, Buffer.byteLength(item.text), item.cut]);
   assert.deepEqual(sizes(), [
     ["assistant", 8 * 1024, true],
-    ["tool", Buffer.byteLength('read {"path":"wide.md"}'), false],
+    ["tool", Buffer.byteLength("read path: wide.md"), false],
     ["result", 2 * 1024, true],
   ]);
   assert.deepEqual(sizes(24 * 1024), sizes());
   assert.deepEqual(sizes(48 * 1024), [
     ["assistant", 16 * 1024, true],
-    ["tool", Buffer.byteLength('read {"path":"wide.md"}'), false],
+    ["tool", Buffer.byteLength("read path: wide.md"), false],
     ["result", 4 * 1024, true],
   ]);
   assert.deepEqual(sizes(1024 * 1024), [
     ["assistant", Buffer.byteLength(text), false],
-    ["tool", Buffer.byteLength('read {"path":"wide.md"}'), false],
+    ["tool", Buffer.byteLength("read path: wide.md"), false],
     ["result", Buffer.byteLength(text), false],
   ]);
   rmSync(join(env.roots.pi, "--Users-me-wide--", "2026-04-05T00-00-00-000Z_wide.jsonl"));
   env.store.syncSessions(env.roots);
   assert.deepEqual(sizes(1024 * 1024), [
     ["assistant", 32 * 1024, "retained"],
-    ["tool", Buffer.byteLength('read {"path":"wide.md"}'), false],
+    ["tool", Buffer.byteLength("read path: wide.md"), false],
   ]);
 });
 
@@ -1446,14 +1446,15 @@ test("readSession around at holds the target and the nearest neighbours that fit
 });
 
 // size: true adds bytes, the UTF-8 size of all of the session's retained entry text, to any read; without it the
-// answer is as before.
+// answer is as before. A call is retained with its arguments as JSON (`read {"k":1}`) and read without (`read k: 1`).
 test("readSession size states how many bytes of text the session retains", (t: TestContext) => {
   const env = setup(t);
   writeRounds(env.roots, 4, "ü".repeat(1000));
   env.store.syncSessions(env.roots);
   const read = (query: object) => env.store.readSession({ session: "rounds", ...query });
   const whole = read({ whole: true });
-  const bytes = whole.items.reduce((sum, item) => sum + Buffer.byteLength(item.text), 0);
+  const retained = (text: string) => text.replace(/^read k: (\d)$/u, 'read {"k":$1}');
+  const bytes = whole.items.reduce((sum, item) => sum + Buffer.byteLength(retained(item.text)), 0);
   assert.deepEqual(read({ whole: true, size: true }), { ...whole, bytes });
   assert.equal(read({ at: 12, role: "tool", size: true }).bytes, bytes);
   assert.equal("bytes" in read({}), false);

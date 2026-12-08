@@ -7,6 +7,7 @@
 // Entries are read and matched one at a time; only the listed ones, at most limit, are kept and shown, and a caller's
 // deadline can stop the search between two entries, which the answer then says.
 
+import { shownCall } from "./call-text.ts";
 import type { CallContext } from "./context.ts";
 import { asArgumentCheck, invalidArgument } from "./errors.ts";
 import { GREP_DEFAULT_LIMIT } from "./grep.ts";
@@ -92,7 +93,8 @@ export type SessionGrepMatch = {
   timeMs: number;
   /**
    * The line of the entry's text its first match is placed on (that of its first character other than whitespace),
-   * through the line it ends on: each run of whitespace as one space, trimmed, and cut to 240 bytes around the match.
+   * through the line it ends on: each run of whitespace as one space, trimmed, and cut to 240 bytes around the match;
+   * a tool call's arguments as their own characters, on one line, when the pattern matches them so (shownCall).
    */
   text: string;
 };
@@ -228,7 +230,7 @@ export function storeGrepSessions(ctx: CallContext, query: SessionGrepQuery): Se
           role: entry.role,
           ...(entry.origin === undefined ? {} : { origin: entry.origin }),
           timeMs: entry.timeMs,
-          text: showMatch(entry.text, found).text,
+          text: shownMatch(checked.regex, entry, found),
         });
     }
     if (read > 0) {
@@ -269,6 +271,20 @@ function checkGrepSessionsQuery(query: unknown): CheckedGrepSessionsQuery {
     perSession: checkIntegerFrom(fields.perSession, "perSession", 1, Number.POSITIVE_INFINITY),
     deadlineMs: checkIntegerFrom(fields.deadlineMs, "deadlineMs", 0, Number.POSITIVE_INFINITY),
   };
+}
+
+/**
+ * The line of an entry's text found matches as listed (showMatch). A tool call shows its arguments as their own
+ * characters (shownCall), on one line, when regex matches that text too. Pure apart from regex.lastIndex.
+ */
+function shownMatch(regex: RegExp, entry: { role: string; text: string }, found: PlacedMatch): string {
+  if (entry.role === "tool") {
+    const call = shownCall(entry.text);
+    const line = call.replace(/\s+/gu, " ");
+    const there = call === entry.text ? null : firstMatch(regex, line);
+    if (there !== null) return showMatch(line, there).text;
+  }
+  return showMatch(entry.text, found).text;
 }
 
 /**

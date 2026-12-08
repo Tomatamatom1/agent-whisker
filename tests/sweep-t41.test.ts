@@ -699,16 +699,16 @@ test("T41 item 3: --file finds a Windows path that only JSON tool arguments name
   const w = await cliWorld(t, { kumquat: "# Kumquat\n\nA note.\n" });
   windowsSessions(w.roots, w.work);
   assertExit(await w.run(["sessions", "sync"]), 0, "sessions sync");
-  const store = openStore({ home: join(w.homeDir, ".agent-whisker"), check: false, yieldCheck: false });
+  // A read shows the call's arguments as their characters; what is kept, and what --file searches, is their JSON.
+  const kept = new DatabaseSync(join(w.homeDir, ".agent-whisker", "truth", "sessions.db"), { readOnly: true });
   try {
-    const call = store.readSession({ session: "win-target", at: 1, before: 0, after: 0 }).items[0];
-    assert.equal(call?.role, "tool");
+    const calls = kept.prepare("SELECT text FROM entries WHERE role = 'tool'").all();
     assert.ok(
-      call?.text.includes(JSON.stringify(WINDOWS_VECTORS)),
-      `the kept tool call holds the path with doubled backslashes: ${call?.text}`,
+      calls.some((call) => String(call.text).includes(JSON.stringify(WINDOWS_VECTORS))),
+      `the kept tool call holds the path with doubled backslashes: ${JSON.stringify(calls)}`,
     );
   } finally {
-    store.close();
+    kept.close();
   }
   const titles = async (file: string) => {
     const listed = await w.run(["sessions", "search", "--file", file, "--json"]);

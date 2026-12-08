@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { shownCall } from "../../packages/core/src/call-text.ts";
 import type { Harness, SessionItem, SessionRoots } from "../../packages/core/src/index.ts";
 import { openStore, type Store } from "../../packages/core/src/store.ts";
 import { newStore, tempDir } from "./store-helpers.ts";
@@ -284,7 +285,8 @@ test("a read with results shows a tool call whole from the source; one without k
   const { store, ids } = setUp(t);
   for (const harness of HARNESS_IDS) {
     const session = ids[harness];
-    const whole = SESSIONS[harness].longCall;
+    // A read shows the call with its argument as its own characters (shownCall).
+    const whole = shownCall(SESSIONS[harness].longCall);
     // The call's text as [bytes, cut], read from it (so not located by at); it is always the start of the whole call.
     const call = (query: object, locator: object = { from: 8, after: 0 }) => {
       const items = store.readSession({ session, ...locator, ...query }).items;
@@ -294,9 +296,11 @@ test("a read with results shows a tool call whole from the source; one without k
     };
     const bytes = Buffer.byteLength(whole);
     assert.ok(bytes > 3000, harness);
-    // Without results the call is its retained 2 KB, which was cut when it was retained.
-    assert.deepEqual(call({}), [2 * 1024, "retained"], `${harness} without results`);
-    assert.deepEqual(call({ whole: true }), [2 * 1024, "retained"], `${harness} whole without results`);
+    // Without results the call is its retained 2 KB, which was cut when it was retained, less the JSON it is shown
+    // without: `{"command":"` is `command: `.
+    const kept = 2 * 1024 - 3;
+    assert.deepEqual(call({}), [kept, "retained"], `${harness} without results`);
+    assert.deepEqual(call({ whole: true }), [kept, "retained"], `${harness} whole without results`);
     assert.deepEqual(call({ results: true }), [bytes, false], `${harness} with results`);
     assert.deepEqual(call({ whole: true, results: true }), [bytes, false], `${harness} whole with results`);
     // The budget rules for an entry then apply to it: a third of the budget, never less than the 2 KB kept; the call

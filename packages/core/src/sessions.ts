@@ -81,7 +81,8 @@ export type SyncSessionsResult = {
  * parent's). firstMs, lastMs and entries are the session's, as a listing gives them. matched is present only on an entry that
  * holds no subquery's every word: the words of the queries it does hold (queryWords), possibly none when it holds only
  * part of a CJK word. chars is present only when excerpt shows part of the entry: the retained entry's length in
- * characters.
+ * characters. A search answers with one summary of a session, its latest that matched: earlierSummaries, present only
+ * on that hit, counts the session's earlier summaries that matched and were left out.
  */
 export type SessionHit = {
   session: string;
@@ -103,6 +104,7 @@ export type SessionHit = {
   excerpt: string;
   matched?: string[];
   chars?: number;
+  earlierSummaries?: number;
   sourceGone?: true;
 };
 
@@ -167,13 +169,21 @@ export type LeftOut = {
   weakCjk?: number[];
 };
 
+/** The fields of a hit that are its entry's, not its session's. */
+type HitEntryField =
+  | "at"
+  | "role"
+  | "origin"
+  | "child"
+  | "error"
+  | "timeMs"
+  | "excerpt"
+  | "matched"
+  | "chars"
+  | "earlierSummaries";
+
 /** Hits grouped by session, with shared metadata and original entry numbers. */
-export type SessionHitGroup = Omit<
-  SessionHit,
-  "at" | "role" | "origin" | "child" | "error" | "timeMs" | "excerpt" | "matched" | "chars"
-> & {
-  hits: Pick<SessionHit, "at" | "role" | "origin" | "child" | "error" | "timeMs" | "excerpt" | "matched" | "chars">[];
-};
+export type SessionHitGroup = Omit<SessionHit, HitEntryField> & { hits: Pick<SessionHit, HitEntryField>[] };
 
 /**
  * Search or list sessions. queries contains up to eight distinct, well-formed

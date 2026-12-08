@@ -527,12 +527,12 @@ test("session_grep: list, limit and per_session bound the listing and not the co
   assert.equal(perSession.returned, 5);
   const sessions = await grepSessions(client, { list: "sessions", limit: 2 });
   assert.equal(sessions.sessions.length, 2);
-  assert.ok(sessions.sessions.every((s) => s.matches.length === 0));
+  assert.ok(sessions.sessions.every((s) => s.matches === undefined));
   assert.deepEqual(
     sessions.sessions.map((s) => s.session),
     whole.sessions.slice(0, 2).map((s) => s.session),
   );
-  assert.equal(sessions.returned, 0);
+  assert.equal("returned" in sessions, false);
   assert.equal(sessions.matched, 5);
   assert.equal(sessions.entries, 8);
   assert.ok(/limit/.test(sessions.note ?? ""));

@@ -6,6 +6,7 @@
 // from the retained copy as it is; a forget overwrites the pages it deletes and erases the session's index rows.
 
 import type { DatabaseSync } from "node:sqlite";
+import { shownCall } from "./call-text.ts";
 import type { CallContext } from "./context.ts";
 import { openKeptSessionsDb, peekKeptSessionsDb, SQLITE_BUSY, sqliteErrcode, statementCache } from "./db.ts";
 import { asArgumentCheck, invalidArgument, StoreError } from "./errors.ts";
@@ -246,11 +247,13 @@ export function storeReadSession(ctx: CallContext, query: SessionReadQuery): Ses
        * The item of an entry row showing text: the row's own, or its whole text from the source (sourced), which
        * says nothing of the retention cut. A kept result keeps its stored role's share: it is one entry, and holds at
        * most its excerpt. An outline item is the text's preview, its bytes the size of that text: the source's whole
-       * text when sourced; otherwise, for an entry cut when it was kept, cut "retained" and the retained size.
+       * text when sourced; otherwise, for an entry cut when it was kept, cut "retained" and the retained size. A tool
+       * call shows its arguments as their own characters (shownCall).
        */
-      const itemOf = (row: Record<string, unknown>, text: string, sourced: boolean): SessionItem => {
+      const itemOf = (row: Record<string, unknown>, kept: string, sourced: boolean): SessionItem => {
         const ordinal = Number(row.ordinal);
         const role = roleOf(row.role);
+        const text = role === "tool" && row.origin === null ? shownCall(kept) : kept;
         const origin = noticeFields(db, "main", found, taskNotificationOf(found.harness, role, text));
         const keptCutRow = !sourced && Number(row.cut) === 1;
         if (q.outline) {
@@ -771,7 +774,7 @@ function itemsWithResults(
           if (item.id !== undefined) callAt.set(item.id, ordinal);
           if (item.id !== undefined && item.name !== undefined) callName.set(item.id, item.name);
           if (entry !== undefined) {
-            if (!reduced) calls.set(ordinal, redactTokens(item.text));
+            if (!reduced) calls.set(ordinal, shownCall(redactTokens(item.text)));
             if (item.id !== undefined) waiting.add(item.id);
           }
         }

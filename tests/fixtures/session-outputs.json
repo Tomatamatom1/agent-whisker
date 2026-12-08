@@ -1346,7 +1346,7 @@
               "at": 2,
               "role": "tool",
               "timeMs": 1775131209000,
-              "excerpt": "read {\"path\":\"notes/compost-log.md\"}"
+              "excerpt": "read path: notes/compost-log.md"
             },
             {
               "session": "pi-5ae1018ad76a6581",
@@ -1960,7 +1960,7 @@
               "at": 6,
               "role": "tool",
               "timeMs": 1775034300000,
-              "excerpt": "Read {\"path\":\"edge.md\"}"
+              "excerpt": "Read path: edge.md"
             },
             {
               "session": "pi-5ae1018ad76a6581",
@@ -1990,7 +1990,7 @@
               "at": 2,
               "role": "tool",
               "timeMs": 1775116920000,
-              "excerpt": "view_file {\"path\": \"/synthetic/edge/otter.md\"}"
+              "excerpt": "view_file path: /synthetic/edge/otter.md"
             },
             {
               "session": "codex-32a5db78ce86a563",
@@ -2005,7 +2005,7 @@
               "at": 1,
               "role": "tool",
               "timeMs": 1773489630000,
-              "excerpt": "shell {\"command\":[\"cat\",\"garden/watering-log.txt\"]}"
+              "excerpt": "shell command: [cat, garden/watering-log.txt]"
             },
             {
               "session": "codex-32a5db78ce86a563",
@@ -2155,7 +2155,7 @@
               "at": 2,
               "role": "tool",
               "timeMs": 1775203203000,
-              "text": "bash {\"command\": \"heron --check\"}",
+              "text": "bash command: heron --check",
               "cut": false
             },
             {
@@ -2221,7 +2221,7 @@
               "at": 2,
               "role": "tool",
               "timeMs": 1775131209000,
-              "text": "read {\"path\":\"notes/compost-log.md\"}",
+              "text": "read path: notes/compost-log.md",
               "cut": false
             },
             {
@@ -2343,7 +2343,7 @@
               "at": 2,
               "role": "tool",
               "timeMs": 1775116920000,
-              "text": "view_file {\"path\": \"/synthetic/edge/otter.md\"}",
+              "text": "view_file path: /synthetic/edge/otter.md",
               "cut": false
             },
             {
@@ -2357,7 +2357,7 @@
               "at": 3,
               "role": "tool",
               "timeMs": 1775116980000,
-              "text": "run_command {\"cmd\": \"otter --check\"}",
+              "text": "run_command cmd: otter --check",
               "cut": false
             },
             {
@@ -2540,7 +2540,7 @@
               "at": 6,
               "role": "tool",
               "timeMs": 1775034300000,
-              "text": "Read {\"path\":\"edge.md\"}",
+              "text": "Read path: edge.md",
               "cut": false
             },
             {
@@ -2576,7 +2576,7 @@
               "at": 1,
               "role": "tool",
               "timeMs": 1773489630000,
-              "text": "shell {\"command\":[\"cat\",\"garden/watering-log.txt\"]}",
+              "text": "shell command: [cat, garden/watering-log.txt]",
               "cut": false
             },
             {
@@ -2663,7 +2663,7 @@
               "at": 2,
               "role": "tool",
               "timeMs": 1772366411000,
-              "text": "Bash {\"command\":\"grep -r derailleur notes/maintenance.md\",\"description\":\"Look for earlier notes\"}",
+              "text": "Bash command: grep -r derailleur notes/maintenance.md · description: Look for earlier notes",
               "cut": false
             },
             {
@@ -2744,7 +2744,7 @@
             "at": 2,
             "role": "tool",
             "timeMs": 1772366411000,
-            "text": "Bash {\"command\":\"grep -r derailleur notes/maintenance.md\",\"description\":\"Look for earlier notes\"}",
+            "text": "Bash command: grep -r derailleur notes/maintenance.md · description: Look for earlier notes",
             "cut": false
           },
           {
@@ -2773,7 +2773,7 @@
             "at": 1,
             "role": "tool",
             "timeMs": 1773489630000,
-            "text": "shell {\"command\":[\"cat\",\"garden/watering-log.txt\"]}",
+            "text": "shell command: [cat, garden/watering-log.txt]",
             "cut": false
           },
           {
@@ -4386,7 +4386,7 @@
             "at": 3,
             "role": "tool",
             "timeMs": 1791892804000,
-            "excerpt": "Bash {\"command\":\"cd /synthetic/agent-whisker && node --test tests/core/AGENT_WHISKER_HOME-data-path.test.ts\"}"
+            "excerpt": "Bash command: cd /synthetic/agent-whisker && node --test tests/core/AGENT_WHISKER_HOME-data-path.test.ts"
           },
           {
             "session": "claude-1abeab7f2fc8a708",
@@ -4401,7 +4401,7 @@
             "at": 3,
             "role": "tool",
             "timeMs": 1790856004000,
-            "excerpt": "Bash {\"command\":\"cd /synthetic/agent-whisker && node --test tests/core/AGENT_WHISKER_HOME-data-path.test.ts\"}"
+            "excerpt": "Bash command: cd /synthetic/agent-whisker && node --test tests/core/AGENT_WHISKER_HOME-data-path.test.ts"
           },
           {
             "session": "claude-1abeab7f2fc8a708",
@@ -4431,7 +4431,7 @@
             "at": 1,
             "role": "tool",
             "timeMs": 1792929602000,
-            "excerpt": "Bash {\"command\":\"cd /synthetic/trading && rg -n 'AGENT_WHISKER_HOME|data' docs packages\"}",
+            "excerpt": "Bash command: cd /synthetic/trading && rg -n 'AGENT_WHISKER_HOME|data' docs packages",
             "matched": ["AGENT_WHISKER_HOME","data"]
           },
           {
@@ -4447,7 +4447,7 @@
             "at": 1,
             "role": "tool",
             "timeMs": 1791892802000,
-            "excerpt": "Bash {\"command\":\"cd /synthetic/agent-whisker && rg -n 'AGENT_WHISKER_HOME|data' docs packages\"}",
+            "excerpt": "Bash command: cd /synthetic/agent-whisker && rg -n 'AGENT_WHISKER_HOME|data' docs packages",
             "matched": ["AGENT_WHISKER_HOME","data"]
           },
           {
@@ -4463,7 +4463,7 @@
             "at": 1,
             "role": "tool",
             "timeMs": 1790856002000,
-            "excerpt": "Bash {\"command\":\"cd /synthetic/agent-whisker && rg -n 'AGENT_WHISKER_HOME|data' docs packages\"}",
+            "excerpt": "Bash command: cd /synthetic/agent-whisker && rg -n 'AGENT_WHISKER_HOME|data' docs packages",
             "matched": ["AGENT_WHISKER_HOME","data"]
           }
         ]
@@ -4549,7 +4549,7 @@
             "at": 3,
             "role": "tool",
             "timeMs": 1792929604000,
-            "excerpt": "Bash {\"command\":\"cd /synthetic/trading && node --test tests/core/catalog-cache-limits.test.ts\"}"
+            "excerpt": "Bash command: cd /synthetic/trading && node --test tests/core/catalog-cache-limits.test.ts"
           }
         ]
       },
@@ -4570,7 +4570,7 @@
             "at": 1,
             "role": "tool",
             "timeMs": 1790942402000,
-            "excerpt": "Bash {\"command\":\"cd /synthetic/agent-whisker && rg -n 'catalog|cache' docs packages\"}"
+            "excerpt": "Bash command: cd /synthetic/agent-whisker && rg -n 'catalog|cache' docs packages"
           },
           {
             "session": "codex-e8322ad2488d4f7f",
@@ -4585,7 +4585,7 @@
             "at": 1,
             "role": "tool",
             "timeMs": 1791979202000,
-            "excerpt": "Bash {\"command\":\"cd /synthetic/agent-whisker && rg -n 'catalog|cache' docs packages\"}"
+            "excerpt": "Bash command: cd /synthetic/agent-whisker && rg -n 'catalog|cache' docs packages"
           },
           {
             "session": "codex-2ff34c4cc2628b4b",
@@ -4600,7 +4600,7 @@
             "at": 3,
             "role": "tool",
             "timeMs": 1790942404000,
-            "excerpt": "Bash {\"command\":\"cd /synthetic/agent-whisker && node --test tests/core/catalog-cache-limits.test.ts\"}"
+            "excerpt": "Bash command: cd /synthetic/agent-whisker && node --test tests/core/catalog-cache-limits.test.ts"
           },
           {
             "session": "codex-e8322ad2488d4f7f",
@@ -4615,7 +4615,7 @@
             "at": 3,
             "role": "tool",
             "timeMs": 1791979204000,
-            "excerpt": "Bash {\"command\":\"cd /synthetic/agent-whisker && node --test tests/core/catalog-cache-limits.test.ts\"}"
+            "excerpt": "Bash command: cd /synthetic/agent-whisker && node --test tests/core/catalog-cache-limits.test.ts"
           },
           {
             "session": "codex-2ff34c4cc2628b4b",
@@ -4683,7 +4683,7 @@
             "at": 4,
             "role": "tool",
             "timeMs": 1792929605000,
-            "excerpt": "Bash {\"command\":\"cd /synthetic/trading && rg -n 'off|macOS' docs packages\"}"
+            "excerpt": "Bash command: cd /synthetic/trading && rg -n 'off|macOS' docs packages"
           },
           {
             "session": "codex-13f32dbae2d63e42",
@@ -4698,7 +4698,7 @@
             "at": 1,
             "role": "tool",
             "timeMs": 1793275202000,
-            "excerpt": "Bash {\"command\":\"cd /synthetic/trading && rg -n 'converted|document' docs packages\"}"
+            "excerpt": "Bash command: cd /synthetic/trading && rg -n 'converted|document' docs packages"
           },
           {
             "session": "codex-13f32dbae2d63e42",
@@ -4713,7 +4713,7 @@
             "at": 4,
             "role": "tool",
             "timeMs": 1793275205000,
-            "excerpt": "Bash {\"command\":\"cd /synthetic/trading && rg -n 'depth|cap' docs packages\"}"
+            "excerpt": "Bash command: cd /synthetic/trading && rg -n 'depth|cap' docs packages"
           },
           {
             "session": "pi-6a13875e36b6ccc3",
@@ -4728,7 +4728,7 @@
             "at": 1,
             "role": "tool",
             "timeMs": 1793102402000,
-            "excerpt": "Bash {\"command\":\"cd /synthetic/trading && rg -n 'plain|object' docs packages\"}"
+            "excerpt": "Bash command: cd /synthetic/trading && rg -n 'plain|object' docs packages"
           },
           {
             "session": "pi-6a13875e36b6ccc3",
@@ -4743,7 +4743,7 @@
             "at": 4,
             "role": "tool",
             "timeMs": 1793102405000,
-            "excerpt": "Bash {\"command\":\"cd /synthetic/trading && rg -n 'mergeMemory|removal' docs packages\"}"
+            "excerpt": "Bash command: cd /synthetic/trading && rg -n 'mergeMemory|removal' docs packages"
           },
           {
             "session": "claude-0077483fd7dffdfe",
@@ -4758,7 +4758,7 @@
             "at": 1,
             "role": "tool",
             "timeMs": 1791374402000,
-            "excerpt": "Bash {\"command\":\"cd /synthetic/agent-whisker && rg -n 'replay|test' docs packages\"}"
+            "excerpt": "Bash command: cd /synthetic/agent-whisker && rg -n 'replay|test' docs packages"
           },
           {
             "session": "claude-0077483fd7dffdfe",
@@ -4773,7 +4773,7 @@
             "at": 4,
             "role": "tool",
             "timeMs": 1791374405000,
-            "excerpt": "Bash {\"command\":\"cd /synthetic/agent-whisker && rg -n 'converter|timeout' docs packages\"}"
+            "excerpt": "Bash command: cd /synthetic/agent-whisker && rg -n 'converter|timeout' docs packages"
           },
           {
             "session": "claude-05d7b5f99621d7d0",
@@ -4788,7 +4788,7 @@
             "at": 4,
             "role": "tool",
             "timeMs": 1791892805000,
-            "excerpt": "Bash {\"command\":\"cd /synthetic/agent-whisker && rg -n 'package|dependencies' docs packages\"}"
+            "excerpt": "Bash command: cd /synthetic/agent-whisker && rg -n 'package|dependencies' docs packages"
           },
           {
             "session": "claude-1abeab7f2fc8a708",
@@ -4803,7 +4803,7 @@
             "at": 4,
             "role": "tool",
             "timeMs": 1790856005000,
-            "excerpt": "Bash {\"command\":\"cd /synthetic/agent-whisker && rg -n 'package|dependencies' docs packages\"}"
+            "excerpt": "Bash command: cd /synthetic/agent-whisker && rg -n 'package|dependencies' docs packages"
           },
           {
             "session": "claude-2eabe2ce415ee549",
@@ -4818,7 +4818,7 @@
             "at": 1,
             "role": "tool",
             "timeMs": 1792584002000,
-            "excerpt": "Bash {\"command\":\"cd /synthetic/agent-whisker && rg -n 'converted|document' docs packages\"}"
+            "excerpt": "Bash command: cd /synthetic/agent-whisker && rg -n 'converted|document' docs packages"
           },
           {
             "session": "claude-2eabe2ce415ee549",
@@ -4833,7 +4833,7 @@
             "at": 4,
             "role": "tool",
             "timeMs": 1792584005000,
-            "excerpt": "Bash {\"command\":\"cd /synthetic/agent-whisker && rg -n 'pandoc|extractor' docs packages\"}"
+            "excerpt": "Bash command: cd /synthetic/agent-whisker && rg -n 'pandoc|extractor' docs packages"
           },
           {
             "session": "claude-36d708422e1ed97f",
@@ -4848,7 +4848,7 @@
             "at": 1,
             "role": "tool",
             "timeMs": 1792065602000,
-            "excerpt": "Bash {\"command\":\"cd /synthetic/agent-whisker && rg -n 'installer|shell' docs packages\"}"
+            "excerpt": "Bash command: cd /synthetic/agent-whisker && rg -n 'installer|shell' docs packages"
           },
           {
             "session": "claude-36d708422e1ed97f",
@@ -4863,7 +4863,7 @@
             "at": 4,
             "role": "tool",
             "timeMs": 1792065605000,
-            "excerpt": "Bash {\"command\":\"cd /synthetic/agent-whisker && rg -n 'statementCache|keying' docs packages\"}"
+            "excerpt": "Bash command: cd /synthetic/agent-whisker && rg -n 'statementCache|keying' docs packages"
           },
           {
             "session": "claude-38e3d92bb23d65d7",
@@ -4878,7 +4878,7 @@
             "at": 4,
             "role": "tool",
             "timeMs": 1792756805000,
-            "excerpt": "Bash {\"command\":\"cd /synthetic/agent-whisker && rg -n 'kind|evidence' docs packages\"}"
+            "excerpt": "Bash command: cd /synthetic/agent-whisker && rg -n 'kind|evidence' docs packages"
           },
           {
             "session": "claude-42394384030a94e5",
@@ -4893,7 +4893,7 @@
             "at": 1,
             "role": "tool",
             "timeMs": 1791633602000,
-            "excerpt": "Bash {\"command\":\"cd /synthetic/agent-whisker && rg -n 'skipped|extensions' docs packages\"}"
+            "excerpt": "Bash command: cd /synthetic/agent-whisker && rg -n 'skipped|extensions' docs packages"
           },
           {
             "session": "claude-42394384030a94e5",
@@ -4908,7 +4908,7 @@
             "at": 4,
             "role": "tool",
             "timeMs": 1791633605000,
-            "excerpt": "Bash {\"command\":\"cd /synthetic/agent-whisker && rg -n 'depth|cap' docs packages\"}"
+            "excerpt": "Bash command: cd /synthetic/agent-whisker && rg -n 'depth|cap' docs packages"
           },
           {
             "session": "claude-b66ac1e6cc7f259d",
@@ -4923,7 +4923,7 @@
             "at": 1,
             "role": "tool",
             "timeMs": 1792411202000,
-            "excerpt": "Bash {\"command\":\"cd /synthetic/agent-whisker && rg -n 'replay|test' docs packages\"}"
+            "excerpt": "Bash command: cd /synthetic/agent-whisker && rg -n 'replay|test' docs packages"
           },
           {
             "session": "claude-b66ac1e6cc7f259d",
@@ -4938,7 +4938,7 @@
             "at": 4,
             "role": "tool",
             "timeMs": 1792411205000,
-            "excerpt": "Bash {\"command\":\"cd /synthetic/agent-whisker && rg -n 'converter|timeout' docs packages\"}"
+            "excerpt": "Bash command: cd /synthetic/agent-whisker && rg -n 'converter|timeout' docs packages"
           },
           {
             "session": "claude-bda86e0fc84c3592",
@@ -4953,7 +4953,7 @@
             "at": 1,
             "role": "tool",
             "timeMs": 1793188802000,
-            "excerpt": "Bash {\"command\":\"cd /synthetic/classifier-study && rg -n 'replay|test' docs packages\"}"
+            "excerpt": "Bash command: cd /synthetic/classifier-study && rg -n 'replay|test' docs packages"
           },
           {
             "session": "claude-bda86e0fc84c3592",
@@ -4968,7 +4968,7 @@
             "at": 4,
             "role": "tool",
             "timeMs": 1793188805000,
-            "excerpt": "Bash {\"command\":\"cd /synthetic/classifier-study && rg -n 'layout|flag' docs packages\"}"
+            "excerpt": "Bash command: cd /synthetic/classifier-study && rg -n 'layout|flag' docs packages"
           }
         ],
         "more": 30
@@ -4996,7 +4996,7 @@
             "at": 1,
             "role": "tool",
             "timeMs": 1793361602000,
-            "text": "Bash {\"command\":\"cd /synthetic/classifier-study && rg -n 'SKILL.md|kind' docs packages\"}",
+            "text": "Bash command: cd /synthetic/classifier-study && rg -n 'SKILL.md|kind' docs packages",
             "cut": false
           },
           {
@@ -5010,21 +5010,21 @@
             "at": 2,
             "role": "tool",
             "timeMs": 1793361603000,
-            "text": "Bash {\"command\":\"cd /synthetic/classifier-study && sed -n '1,160p' docs/plans/real-files.md\"}",
+            "text": "Bash command: cd /synthetic/classifier-study && sed -n '1,160p' docs/plans/real-files.md",
             "cut": false
           },
           {
             "at": 3,
             "role": "tool",
             "timeMs": 1793361604000,
-            "text": "Bash {\"command\":\"cd /synthetic/classifier-study && node --test tests/core/reclassify-kinds-barrier-wait.test.ts\"}",
+            "text": "Bash command: cd /synthetic/classifier-study && node --test tests/core/reclassify-kinds-barrier-wait.test.ts",
             "cut": false
           },
           {
             "at": 4,
             "role": "tool",
             "timeMs": 1793361605000,
-            "text": "Bash {\"command\":\"cd /synthetic/classifier-study && rg -n 'hash|lines' docs packages\"}",
+            "text": "Bash command: cd /synthetic/classifier-study && rg -n 'hash|lines' docs packages",
             "cut": false
           },
           {
@@ -5038,28 +5038,28 @@
             "at": 6,
             "role": "tool",
             "timeMs": 1793361607000,
-            "text": "Bash {\"command\":\"cd /synthetic/classifier-study && git diff -- packages/core/src/store.ts\"}",
+            "text": "Bash command: cd /synthetic/classifier-study && git diff -- packages/core/src/store.ts",
             "cut": false
           },
           {
             "at": 7,
             "role": "tool",
             "timeMs": 1793361608000,
-            "text": "Bash {\"command\":\"cd /synthetic/classifier-study && node --test tests/core/paper-kind-evidence.test.ts\"}",
+            "text": "Bash command: cd /synthetic/classifier-study && node --test tests/core/paper-kind-evidence.test.ts",
             "cut": false
           },
           {
             "at": 8,
             "role": "tool",
             "timeMs": 1793361609000,
-            "text": "Bash {\"command\":\"cd /synthetic/classifier-study && git diff -- docs/plans/real-files.md\"}",
+            "text": "Bash command: cd /synthetic/classifier-study && git diff -- docs/plans/real-files.md",
             "cut": false
           },
           {
             "at": 9,
             "role": "tool",
             "timeMs": 1793361610000,
-            "text": "Bash {\"command\":\"cd /synthetic/classifier-study && git status --short\"}",
+            "text": "Bash command: cd /synthetic/classifier-study && git status --short",
             "cut": false
           }
         ],
@@ -5088,7 +5088,7 @@
             "at": 1,
             "role": "tool",
             "timeMs": 1793275202000,
-            "text": "Bash {\"command\":\"cd /synthetic/trading && rg -n 'converted|document' docs packages\"}",
+            "text": "Bash command: cd /synthetic/trading && rg -n 'converted|document' docs packages",
             "cut": false
           },
           {
@@ -5102,21 +5102,21 @@
             "at": 2,
             "role": "tool",
             "timeMs": 1793275203000,
-            "text": "Bash {\"command\":\"cd /synthetic/trading && sed -n '1,160p' docs/plans/real-files.md\"}",
+            "text": "Bash command: cd /synthetic/trading && sed -n '1,160p' docs/plans/real-files.md",
             "cut": false
           },
           {
             "at": 3,
             "role": "tool",
             "timeMs": 1793275204000,
-            "text": "Bash {\"command\":\"cd /synthetic/trading && node --test tests/core/skipped-extensions-in-directory-ingest.test.ts\"}",
+            "text": "Bash command: cd /synthetic/trading && node --test tests/core/skipped-extensions-in-directory-ingest.test.ts",
             "cut": false
           },
           {
             "at": 4,
             "role": "tool",
             "timeMs": 1793275205000,
-            "text": "Bash {\"command\":\"cd /synthetic/trading && rg -n 'depth|cap' docs packages\"}",
+            "text": "Bash command: cd /synthetic/trading && rg -n 'depth|cap' docs packages",
             "cut": false
           },
           {
@@ -5130,28 +5130,28 @@
             "at": 6,
             "role": "tool",
             "timeMs": 1793275207000,
-            "text": "Bash {\"command\":\"cd /synthetic/trading && git diff -- packages/core/src/store.ts\"}",
+            "text": "Bash command: cd /synthetic/trading && git diff -- packages/core/src/store.ts",
             "cut": false
           },
           {
             "at": 7,
             "role": "tool",
             "timeMs": 1793275208000,
-            "text": "Bash {\"command\":\"cd /synthetic/trading && node --test tests/core/docx-pandoc-extractor.test.ts\"}",
+            "text": "Bash command: cd /synthetic/trading && node --test tests/core/docx-pandoc-extractor.test.ts",
             "cut": false
           },
           {
             "at": 8,
             "role": "tool",
             "timeMs": 1793275209000,
-            "text": "Bash {\"command\":\"cd /synthetic/trading && git diff -- docs/plans/real-files.md\"}",
+            "text": "Bash command: cd /synthetic/trading && git diff -- docs/plans/real-files.md",
             "cut": false
           },
           {
             "at": 9,
             "role": "tool",
             "timeMs": 1793275210000,
-            "text": "Bash {\"command\":\"cd /synthetic/trading && git status --short\"}",
+            "text": "Bash command: cd /synthetic/trading && git status --short",
             "cut": false
           }
         ],
@@ -5180,7 +5180,7 @@
             "at": 1,
             "role": "tool",
             "timeMs": 1793188802000,
-            "text": "Bash {\"command\":\"cd /synthetic/classifier-study && rg -n 'replay|test' docs packages\"}",
+            "text": "Bash command: cd /synthetic/classifier-study && rg -n 'replay|test' docs packages",
             "cut": false
           },
           {
@@ -5194,21 +5194,21 @@
             "at": 2,
             "role": "tool",
             "timeMs": 1793188803000,
-            "text": "Bash {\"command\":\"cd /synthetic/classifier-study && sed -n '1,160p' docs/plans/real-files.md\"}",
+            "text": "Bash command: cd /synthetic/classifier-study && sed -n '1,160p' docs/plans/real-files.md",
             "cut": false
           },
           {
             "at": 3,
             "role": "tool",
             "timeMs": 1793188804000,
-            "text": "Bash {\"command\":\"cd /synthetic/classifier-study && node --test tests/core/PDF-without-text-layer.test.ts\"}",
+            "text": "Bash command: cd /synthetic/classifier-study && node --test tests/core/PDF-without-text-layer.test.ts",
             "cut": false
           },
           {
             "at": 4,
             "role": "tool",
             "timeMs": 1793188805000,
-            "text": "Bash {\"command\":\"cd /synthetic/classifier-study && rg -n 'layout|flag' docs packages\"}",
+            "text": "Bash command: cd /synthetic/classifier-study && rg -n 'layout|flag' docs packages",
             "cut": false
           },
           {
@@ -5222,28 +5222,28 @@
             "at": 6,
             "role": "tool",
             "timeMs": 1793188807000,
-            "text": "Bash {\"command\":\"cd /synthetic/classifier-study && git diff -- packages/core/src/store.ts\"}",
+            "text": "Bash command: cd /synthetic/classifier-study && git diff -- packages/core/src/store.ts",
             "cut": false
           },
           {
             "at": 7,
             "role": "tool",
             "timeMs": 1793188808000,
-            "text": "Bash {\"command\":\"cd /synthetic/classifier-study && node --test tests/core/converter-timeout.test.ts\"}",
+            "text": "Bash command: cd /synthetic/classifier-study && node --test tests/core/converter-timeout.test.ts",
             "cut": false
           },
           {
             "at": 8,
             "role": "tool",
             "timeMs": 1793188809000,
-            "text": "Bash {\"command\":\"cd /synthetic/classifier-study && git diff -- docs/plans/real-files.md\"}",
+            "text": "Bash command: cd /synthetic/classifier-study && git diff -- docs/plans/real-files.md",
             "cut": false
           },
           {
             "at": 9,
             "role": "tool",
             "timeMs": 1793188810000,
-            "text": "Bash {\"command\":\"cd /synthetic/classifier-study && git status --short\"}",
+            "text": "Bash command: cd /synthetic/classifier-study && git status --short",
             "cut": false
           }
         ],
@@ -5272,7 +5272,7 @@
             "at": 1,
             "role": "tool",
             "timeMs": 1792843202000,
-            "text": "Bash {\"command\":\"cd /synthetic/agent-whisker && rg -n 'reclassify-kinds|barrier' docs packages\"}",
+            "text": "Bash command: cd /synthetic/agent-whisker && rg -n 'reclassify-kinds|barrier' docs packages",
             "cut": false
           },
           {
@@ -5286,21 +5286,21 @@
             "at": 2,
             "role": "tool",
             "timeMs": 1792843203000,
-            "text": "Bash {\"command\":\"cd /synthetic/agent-whisker && sed -n '1,160p' docs/plans/real-files.md\"}",
+            "text": "Bash command: cd /synthetic/agent-whisker && sed -n '1,160p' docs/plans/real-files.md",
             "cut": false
           },
           {
             "at": 3,
             "role": "tool",
             "timeMs": 1792843204000,
-            "text": "Bash {\"command\":\"cd /synthetic/agent-whisker && node --test tests/core/reclassify-kinds-barrier-wait.test.ts\"}",
+            "text": "Bash command: cd /synthetic/agent-whisker && node --test tests/core/reclassify-kinds-barrier-wait.test.ts",
             "cut": false
           },
           {
             "at": 4,
             "role": "tool",
             "timeMs": 1792843205000,
-            "text": "Bash {\"command\":\"cd /synthetic/agent-whisker && rg -n 'hash|lines' docs packages\"}",
+            "text": "Bash command: cd /synthetic/agent-whisker && rg -n 'hash|lines' docs packages",
             "cut": false
           },
           {
@@ -5314,28 +5314,28 @@
             "at": 6,
             "role": "tool",
             "timeMs": 1792843207000,
-            "text": "Bash {\"command\":\"cd /synthetic/agent-whisker && git diff -- packages/core/src/store.ts\"}",
+            "text": "Bash command: cd /synthetic/agent-whisker && git diff -- packages/core/src/store.ts",
             "cut": false
           },
           {
             "at": 7,
             "role": "tool",
             "timeMs": 1792843208000,
-            "text": "Bash {\"command\":\"cd /synthetic/agent-whisker && node --test tests/core/bookmark-headings-as-hash-lines.test.ts\"}",
+            "text": "Bash command: cd /synthetic/agent-whisker && node --test tests/core/bookmark-headings-as-hash-lines.test.ts",
             "cut": false
           },
           {
             "at": 8,
             "role": "tool",
             "timeMs": 1792843209000,
-            "text": "Bash {\"command\":\"cd /synthetic/agent-whisker && git diff -- docs/plans/real-files.md\"}",
+            "text": "Bash command: cd /synthetic/agent-whisker && git diff -- docs/plans/real-files.md",
             "cut": false
           },
           {
             "at": 9,
             "role": "tool",
             "timeMs": 1792843210000,
-            "text": "Bash {\"command\":\"cd /synthetic/agent-whisker && git status --short\"}",
+            "text": "Bash command: cd /synthetic/agent-whisker && git status --short",
             "cut": false
           }
         ],
@@ -5364,7 +5364,7 @@
             "at": 1,
             "role": "tool",
             "timeMs": 1792756802000,
-            "text": "Bash {\"command\":\"cd /synthetic/agent-whisker && rg -n 'SKILL.md|kind' docs packages\"}",
+            "text": "Bash command: cd /synthetic/agent-whisker && rg -n 'SKILL.md|kind' docs packages",
             "cut": false
           },
           {
@@ -5378,21 +5378,21 @@
             "at": 2,
             "role": "tool",
             "timeMs": 1792756803000,
-            "text": "Bash {\"command\":\"cd /synthetic/agent-whisker && sed -n '1,160p' docs/plans/real-files.md\"}",
+            "text": "Bash command: cd /synthetic/agent-whisker && sed -n '1,160p' docs/plans/real-files.md",
             "cut": false
           },
           {
             "at": 3,
             "role": "tool",
             "timeMs": 1792756804000,
-            "text": "Bash {\"command\":\"cd /synthetic/agent-whisker && node --test tests/core/SKILL.md-kind.test.ts\"}",
+            "text": "Bash command: cd /synthetic/agent-whisker && node --test tests/core/SKILL.md-kind.test.ts",
             "cut": false
           },
           {
             "at": 4,
             "role": "tool",
             "timeMs": 1792756805000,
-            "text": "Bash {\"command\":\"cd /synthetic/agent-whisker && rg -n 'kind|evidence' docs packages\"}",
+            "text": "Bash command: cd /synthetic/agent-whisker && rg -n 'kind|evidence' docs packages",
             "cut": false
           },
           {
@@ -5406,28 +5406,28 @@
             "at": 6,
             "role": "tool",
             "timeMs": 1792756807000,
-            "text": "Bash {\"command\":\"cd /synthetic/agent-whisker && git diff -- packages/core/src/store.ts\"}",
+            "text": "Bash command: cd /synthetic/agent-whisker && git diff -- packages/core/src/store.ts",
             "cut": false
           },
           {
             "at": 7,
             "role": "tool",
             "timeMs": 1792756808000,
-            "text": "Bash {\"command\":\"cd /synthetic/agent-whisker && node --test tests/core/paper-kind-evidence.test.ts\"}",
+            "text": "Bash command: cd /synthetic/agent-whisker && node --test tests/core/paper-kind-evidence.test.ts",
             "cut": false
           },
           {
             "at": 8,
             "role": "tool",
             "timeMs": 1792756809000,
-            "text": "Bash {\"command\":\"cd /synthetic/agent-whisker && git diff -- docs/plans/real-files.md\"}",
+            "text": "Bash command: cd /synthetic/agent-whisker && git diff -- docs/plans/real-files.md",
             "cut": false
           },
           {
             "at": 9,
             "role": "tool",
             "timeMs": 1792756810000,
-            "text": "Bash {\"command\":\"cd /synthetic/agent-whisker && git status --short\"}",
+            "text": "Bash command: cd /synthetic/agent-whisker && git status --short",
             "cut": false
           },
           {

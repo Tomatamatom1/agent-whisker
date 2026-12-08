@@ -283,13 +283,13 @@ test("output_mode content is the default listing; files_with_matches and count l
 
   for (const mode of ["files_with_matches", "count"]) {
     const listed = answerOf(await client.call("session_grep", { pattern: "valve", output_mode: mode }));
-    const sessions = listed.sessions as { matches: unknown[] }[];
+    const sessions = listed.sessions as Record<string, unknown>[];
     assert.equal(sessions.length, 2, mode);
     assert.ok(
-      sessions.every((s) => s.matches.length === 0),
+      sessions.every((s) => !("matches" in s)),
       `${mode}: no entries are listed`,
     );
-    assert.equal(listed.returned, 0, mode);
+    assert.equal("returned" in listed, false, mode);
     assert.equal(listed.matched, 2, mode);
     assert.equal(listed.entries, 3, mode);
     assert.equal(
