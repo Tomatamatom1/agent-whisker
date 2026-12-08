@@ -1,25 +1,3 @@
-// Regression suite for the T41 sweep, one group of tests per item:
-// 1. A vectors.db written under e1 (whose meta could hold the padded width as dims) counts as made
-//    by other revisions, and the next plan drops it and makes the vectors again with their exact length.
-// 2. index repair keeps a healthy derived/vectors.db (no request when its vectors are current, kept whole without the
-//    stage or with the endpoint down), drops and remakes a damaged one, and index repair --vectors starts from nothing.
-// 3. sessions search --file <path> keeps the sessions with a shown entry of any role naming that file at a path
-//    boundary, in a listing and in a search; the prompt pointer reads an absolute path as a path and not as a slash
-//    command, keeps a type's generic arguments as words, and points to an earlier session that touched a named file,
-//    counting only the sessions that name it at a path boundary (vectors.ts.bak and my-vectors.ts do not name vectors.ts);
-//    the call the pointer prints, run as MCP session_search, keeps to those sessions and leaves out the asking session.
-//    A Windows path that only JSON tool arguments hold, its backslashes doubled (twice inside a JSON string), is named
-//    for --file and for the pointer, by its drive path and by its relative path, and a prompt's backslash path is a path.
-// 4. A dialogue search ranks a person's and the assistant's own turns ahead of a machine-delivered echo of the same
-//    words, which a search still finds.
-// 5. On an interactive terminal, search, sessions search and sessions read print terminal escapes, OSC 52, CSI and BiDi
-//    overrides as `?`, keeping newlines and tabs, whenever stdout is the terminal, stdin redirected included (off
-//    Windows also through a real pseudo-terminal, with stdin from /dev/null); piped output and --json stay raw.
-// 6. MCP session_read around at keeps the whole serialized answer within its budget, the 8,192-byte default or an
-//    explicit max_bytes, an entry and its tool output full of JSON escapes included, marking what it cut; whole: true
-//    without max_bytes cuts nothing.
-// 7. An Antigravity user step without field 19, or an assistant step without field 20, is counted as unknown, while an
-//    assistant step holding only reasoning in field 20 is not.
 // Every store, session file and Antigravity database lives in a temporary directory; the embedding endpoint is a fake.
 // The pseudo-terminal runs start node packages/cli/src/main.ts under python3 (standard library pty) with HOME and
 // AGENT_WHISKER_HOME in that directory.

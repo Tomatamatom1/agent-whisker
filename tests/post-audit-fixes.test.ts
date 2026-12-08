@@ -1,25 +1,3 @@
-// Regression suite for the post-audit fixes across feat/nextgen + Unit E and main:
-// - small-caps index view preserves compound/hyphenated phrases (an FTS5 adjacent phrase right after a small-caps run
-//   included), and rejects compound/Roman-numeral false guards
-// - vector sync isolates single-chunk HTTP 500 poison pills via probe, protects existing vectors when a new model fails,
-//   rejects shorter vector dimensions instead of zero-padding, and a filtered semantic scan never reads the vectors of
-//   a row outside the search's documents
-// - vectors.db keeps the exact length of its vectors: a 31-number batch or query against stored 32-number vectors is
-//   refused, not zero-padded to the same 32 bytes, and a store of 31-number vectors pads its rows without changing
-//   their length
-// - session_read --results retains tool output across arrived notifications, shownUserText keeps multi-line queued
-//   agent messages without envelopes, syncSessions skips unchanged rejected .jsonl.zst siblings and survives a 0-byte
-//   .jsonl.zst, and an isMeta queued_command attachment is not indexed as a human prompt
-// - MCP hot-reload peer survives U+2028/U+2029 in responses and the server escapes them on the wire, worker timeout
-//   covers multi-batch rerank, queries and questions core refuses never reach the embedding endpoint while a blank
-//   query beside one with text still embeds that one, and namedPaths runs in linear time on long punctuation runs
-// - grep space rewriting avoids nested-quantifier blowup in every group a quantifier repeats more than once (( )+,
-//   ( )*, ( |\t)+, ( )+?, ( ){2,}, (( ))+), chat rerank checks none and winner score against threshold, and PDF
-//   bookmark matching bounds work
-// - launcherUrlRefusal checks AGENT_WHISKER_EXTRACT_URL, displayField strips BiDi overrides, taskstate refuses
-//   directory --target arguments, and the TUI's own search overlay passes a dash-prefixed query after -- and shows
-//   the document it finds.
-
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
