@@ -1,9 +1,7 @@
-// Document ingestion: extracts a file, computes the location it is recorded at, stores its blobs, then decides which
-// document the file belongs to and appends the events that say so. Reading a document back is library-read.ts's.
-// A document id is fixed at creation and the file's place lives in doc.locate / doc.unlocate. Deciding runs in phases:
-// one state read of the candidates, checks of their locations on disk outside any transaction (a slow volume must not
-// hold the write lock), then the write transaction, repeated when the journal moved in between. Encoding and hash
-// rules must not change.
+// Document ingestion. A document id is fixed at creation and the file's place lives in doc.locate / doc.unlocate.
+// Candidates' locations are checked on disk outside any transaction, because a slow volume must not hold the write
+// lock; the write transaction repeats from the state read when the journal moved in between. Encoding and hash rules
+// must not change.
 
 import { closeSync, fstatSync, openSync, readSync, realpathSync, type Stats, statSync } from "node:fs";
 import { dirname, parse, relative, resolve, sep } from "node:path";
@@ -57,123 +55,43 @@ import { type Here, locationHere, type PathStat, projectRoots, statPath } from "
 import { readState, readStateInWriteTx } from "./state.ts";
 import { checkKnownFields, isPlainObject } from "./validation.ts";
 
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
-
-/** Input to store.ingestFile. Only these eight fields are allowed; extra ones raise InvalidEvent. */
 export type IngestFileInput = {
-  /** The document's scope: `user`, `agent:<agent name>` or `project:<project id>`. Fixed with the document. */
   scope: string;
-  /** The document's tier: open, personal or sensitive. Part of the document id (its tier letter) and of every event. */
   tier: Tier;
-  /**
-   * Path of the local file to ingest (absolute, or relative to the process's current directory). Must refer to a
-   * regular file (symlinks are followed to the end). Its bytes are read from here and its extension chooses the
-   * extractor (extractors.ts's table, case-insensitive); its real path gives the location the document is recorded
-   * at (locateFile).
-   */
+  /** Its real path gives the location the document is recorded at. */
   path: string;
-  /** note, paper, web or skill. When omitted, inferred from the location's label and extracted text; an explicit value wins. Written into doc.put. */
   docKind?: DocKind;
-  /**
-   * Title. When omitted, the extractor row's default-title rule: `first-heading` (Markdown and plain text) takes the
-   * text of the outline's first level-1 heading, or without one the part of the location's label after its last `/`;
-   * `file-stem` (PDF and docx) takes that name without extension. An empty string counts as given.
-   */
+  /** An empty string counts as given. */
   title?: string;
-  /**
-   * The document the file belongs to, `d<tier letter>_…`, when the person says so (`ingest --doc`): it must exist in
-   * this scope and tier and have no file here other than this one. Without it the identity rules choose.
-   */
+  /** `ingest --doc`: it must exist in this scope and tier and have no file here other than this one. */
   docId?: string;
-  /** actor: `human`, `agent:<agent name>` or `system:<task name>`. Default human. Written into every appended event; plays no part in deciding what to append. */
+  /** Written into every event; plays no part in deciding what to append. */
   actor?: string;
-  /** entry: `[a-z][a-z0-9-]{0,30}`. Default cli. Written into every appended event; plays no part in deciding what to append. */
   entry?: string;
 };
 
 /**
- * What an ingest did to the file's document: added, a new document; moved, it received doc.locate of the file's
- * location and doc.unlocate of at least one of its own locations; updated, it received any other event; unchanged,
- * nothing was appended for it (another document may still have given up the file's location).
+ * moved: the document received doc.locate of the file's location and doc.unlocate of one of its own. unchanged:
+ * nothing was appended for it, though another document may still have given up the file's location.
  */
 export type IngestStatus = "added" | "moved" | "updated" | "unchanged";
 
-/** Result of store.ingestFile. */
 export type IngestFileResult = {
-  /**
-   * Document id, `d<tier letter>_…`: the existing document the identity rules chose, or the new document's first id
-   * (the hash of scope, tier and path for a project file when unused, otherwise random).
-   */
   docId: string;
-  /** The document version: 64 lowercase hex characters computed from the source, text and outline hashes and the extractor name. */
   version: string;
-  /** See IngestStatus. */
   status: IngestStatus;
-  /** Whether the document is removed (document remove). Ingest never restores it. */
+  /** Ingest never restores a removed document. */
   removed: boolean;
-  /** The document's label after this ingest, as catalog and search show it (the source field). */
   label: string;
 };
 
-/** What ingestFile uses of the caller's Host: run for converters, homeDir for locations outside a project. */
 export type IngestHost = Partial<Pick<Host, "run" | "homeDir">>;
 
-// ---------------------------------------------------------------------------
-// ingestFile
-// ---------------------------------------------------------------------------
-
 /**
- * store.ingestFile(input, host) on a handle: records the file at input.path, at its location L, in the document the
- * identity rules choose, in four phases:
- * 1. Prepare: check, locate and hash the file; reuse or extract its text and outline; title, kind and version.
- * 2. Read the journal position P and the candidates in one state read (readCandidates).
- * 3. Check the candidates' locations here, outside any transaction (checkLocation).
- * 4. In the write transaction, repeat from phase 2 if the journal moved; else choose (decide) and append (appendFor).
- * input.path is made absolute once (path.resolve against the process's current directory, which takes `..` lexically),
- * and that one path is checked, located, read and handed to the converters.
- * Every check is done before anything is written (input, extension, exclusion marker, location, file size and read,
- * UTF-8 or conversion, outline section count, whether the doc.put payload encodes), so when any of these errors is
- * reported the journal and blob store are unchanged.
- * All events have this scope and tier, stream library, and actor and entry from the input.
- *
- * Parameters: ctx comes from StoreHandle.run, and its journal connection must not be in a transaction; input see
- * IngestFileInput; host is the caller's Host: run is needed by rows with programs (converters can wait the row's
- * deadline, 120 seconds, for each program, before any transaction opens), homeDir by every scope other than a project.
- * Returns an IngestFileResult.
- * Throws:
- * - InvalidEvent: input breaks the rules (not an object, extra fields, invalid scope, tier, docKind, title, docId,
- *   actor, entry or path); path is not a regular file; the file is not inside a registered project of a project
- *   scope, or its path there breaks checkSource's rules; its location is longer than 1024 UTF-8 bytes (details
- *   { bytes, limit }) or breaks the general string rules; the file exceeds 256 MiB for PDF or 64 MiB otherwise;
- *   the doc.put payload exceeds 1 MiB; the docId document has a live or unknown location here other than L that
- *   does not resolve to the file (details { docId, device, path }).
- * - Excluded: the file's directory, or one of its ancestors, holds an entry named .agent-whisker-exclude, on the path
- *   as given or on its real path (checkNotExcluded). Checked after the extension and before the file is opened.
- * - NoSuchDocument: docId names no document of this scope and tier (details { docId, scope, tier }).
- * - NotAvailable: a scope other than a project without host.homeDir; an external program needed for conversion is
- *   missing, or the caller gave no host.run for it.
- * - UnsupportedFormat: an extension no extractor row claims (today .md, .markdown, .txt, .pdf and .docx);
- *   Markdown (including docx output) with more than 100 000 headings.
- * - NotUtf8: a Markdown or plain-text file's bytes are not valid UTF-8.
- * - ConvertFailed: an external program timed out, exited non-zero or exceeded the output cap. NoTextLayer: no text
- *   could be extracted from a PDF. See convert.ts's extract functions.
- * - Corrupt: journal.db has no meta.device_id.
- * - File-system errors propagate as is (ENOENT, EACCES, ...) when resolving or reading the file or the home
- *   directory: those files are the user's, not the store's.
- * - StorageFailed: the store's blob directory could not be written (putBlob; earlier blobs may already be stored by
- *   then), details { file, sqlite } naming the path under truth/blobs and the errno code.
- * - Busy: waited over 5000 milliseconds for a lock, or the journal moved between phases 2 and 4 three times
- *   (retryable, and a retry is a fresh ingest that reuses already-stored blobs).
- * - InternalError: a projector precondition was broken (a core bug).
- * When the transaction rolls back nothing remains in the journal; stored blobs stay as unreferenced garbage; the
- * projection catch-up was committed to state.db separately and is not affected by the rollback (state.ts's
- * readStateInWriteTx).
- * Side effects: looks up the exclusion marker in the file-system root and each directory down to the file's, then at
- * the path itself, before it resolves the path; reads the file at path and stats and resolves the candidates'
- * locations; resolves the project of a project-scope file (a state read); for uncached PDF and docx starts converters
- * via host.run (all exited on return); writes at most two blobs; commits events.
+ * Every check is done before anything is written, so a refused file leaves the journal and blob store unchanged.
+ * Converters can wait their row's deadline (120 s) per program, before any transaction opens. Busy after the journal
+ * moved three times is retryable, and a retry reuses the blobs already stored. On rollback stored blobs stay as
+ * unreferenced garbage, and the projection catch-up stays committed to state.db.
  */
 export function storeIngestFile(ctx: CallContext, input: IngestFileInput, host?: IngestHost): IngestFileResult {
   const {
@@ -190,9 +108,8 @@ export function storeIngestFile(ctx: CallContext, input: IngestFileInput, host?:
   // the operating system physically, so checking one string and opening another could read a file the check never
   // cleared.
   const path = resolve(givenPath);
-  // The extension, the exclusion marker and the location are checked before the file is read, so a file that cannot
-  // be ingested is rejected without reading or converting it. The extension needs no file system, so an unsupported
-  // name is UnsupportedFormat even when the file is absent; the marker is checked before anything opens the file.
+  // The extension needs no file system, so an unsupported name is UnsupportedFormat even when the file is absent; the
+  // exclusion marker is checked before anything opens the file.
   const spec = extractorFor(path);
   checkNotExcluded(path);
   const device = readDeviceId(ctx.journal);
@@ -301,13 +218,10 @@ function cachedConversion(ctx: CallContext, scope: string, sourceHash: string, e
   };
 }
 
-/** How many times phases 2 to 4 run before ingest gives up with Busy. */
 const INGEST_ATTEMPTS = 3;
 
-/** Thrown inside the write transaction when the journal position is no longer the one phase 2 read: roll back, repeat. */
 class PositionMoved extends Error {}
 
-/** Result of checkIngestInput: defaults filled in; title and docId are undefined when not given. */
 type CheckedIngestInput = {
   scope: string;
   tier: Tier;
@@ -331,13 +245,8 @@ const INGEST_FIELDS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Checks ingestFile's input and returns a copy with defaults filled in (each field is read once; only the copy is
- * used afterwards). Does not touch the file system.
- * "Not given" means the field is absent or undefined; null counts as given and fails as the wrong type.
- * Throws InvalidEvent when it is not a plain object; has fields beyond the eight (source among them: a location is
- * computed, never given); scope, tier, actor, entry or a given docId are invalid; docKind is not one of the four kinds;
- * title is given but not a string or contains a lone surrogate; or path is not a non-empty string or contains U+0000
- * (Node's file functions throw their own error for U+0000, so it is turned into InvalidEvent first).
+ * Each field is read once; only the copy is used afterwards. null counts as given and fails as the wrong type. U+0000
+ * in path is refused here because Node's file functions would throw their own error for it.
  */
 function checkIngestInput(input: unknown): CheckedIngestInput {
   if (!isPlainObject(input)) {
@@ -371,11 +280,7 @@ function checkIngestInput(input: unknown): CheckedIngestInput {
   };
 }
 
-/**
- * Where the file is: its location as doc.locate stores it (volume absent for a project path) and its label, plus
- * what checking other locations against it needs: its real path f and the real path of the home directory (other
- * scopes) or of the project root it was found under (project scopes); the other one is null.
- */
+/** home is set outside a project, root inside one; the other is null. */
 type FileLocation = {
   device: string;
   path: string;
@@ -387,22 +292,12 @@ type FileLocation = {
 };
 
 /**
- * The location the file at path is recorded at, computed here rather than by the caller so that every caller
- * stores the form the library reducer accepts. f is the file's real path from realpathSync.native, which on macOS
- * gives the on-disk case and spelling.
- * - Project scope: the project that resolveProject finds for f's folder (in the sensitive view, so any registration
- *   counts) must be the scope's project; the path is f relative to that root's realpathSync.native, with /
- *   separators, in Unicode NFC (git checks out NFC names while a macOS app may create NFD ones, and one spelling per
- *   file keeps every checkout on the same location), under checkSource's rules. Device "", no volume.
- * - Other scopes: device, this store's device id; the path is `~/` and f relative to the home directory's
- *   realpathSync.native when f is under it (the account name stays out of stored events), otherwise f itself;
- *   the volume root (volumeRoot) written the same way, `~` for the home directory itself. No normalisation, which
- *   would merge distinct files on case-sensitive volumes.
- * The label is the path without a leading `~/`. Throws InvalidEvent for a file outside the scope's project, a path
- * longer than 1024 UTF-8 bytes (message `the file's location is <n> bytes in UTF-8; the limit is 1024`, details
- * { bytes, limit }), or one that breaks checkSource's rules or the general string rules; NotAvailable when homeDir is
- * needed and absent. File-system errors (ENOENT, EACCES, ...) propagate. Reads the file system and, for a project
- * scope, state (resolveProject's projection catch-up); writes no journal event.
+ * Computed here rather than by the caller so every caller stores the form the library reducer accepts.
+ * realpathSync.native gives the on-disk case and spelling on macOS.
+ * - Project scope: relative to the project root, in NFC: git checks out NFC names while a macOS app may create NFD
+ *   ones, and one spelling per file keeps every checkout on the same location.
+ * - Other scopes: `~/…` under the home directory, so the account name stays out of stored events. No normalisation,
+ *   which would merge distinct files on case-sensitive volumes.
  */
 function locateFile(
   ctx: CallContext,
@@ -442,7 +337,6 @@ function locateFile(
   };
 }
 
-/** A location's path as it will be stored, if it fits the 1024-byte limit of a stored string; InvalidEvent otherwise. */
 function checkLength(path: string): string {
   const bytes = Buffer.byteLength(path, "utf8");
   if (bytes <= MAX_STRING_BYTES) return path;
@@ -455,7 +349,6 @@ function checkLength(path: string): string {
   );
 }
 
-/** path written relative to the real home directory home: `~` for home itself, `~/…` with / separators under it, otherwise unchanged. */
 function fromHome(home: string, path: string): string {
   if (path === home) return "~";
   if (!path.startsWith(`${home}${sep}`)) return path;
@@ -466,16 +359,13 @@ function fromHome(home: string, path: string): string {
 }
 
 /**
- * The volume root of the file at the real path real. On POSIX, the directory reached from the file's folder by
- * moving to the parent for as long as st_dev stays the same (at most /): an unplugged disk or unmounted share later
- * leaves that directory absent or on another device, which tells a gone file from an unreachable one. On Windows, the
- * drive or share root (`X:\` or `\\server\share\`). File-system errors propagate.
+ * On POSIX, the highest directory on the file's st_dev: an unplugged disk or unmounted share later leaves it absent
+ * or on another device, which tells a gone file from an unreachable one.
  */
 function volumeRoot(real: string): string {
   if (process.platform === "win32") return parse(real).root;
   let dir = dirname(real);
   const dev = statSync(dir, { bigint: true }).dev;
-  // Each step shortens dir, so the loop ends at / at the latest.
   for (
     let parent = dirname(dir);
     parent !== dir && statSync(parent, { bigint: true }).dev === dev;
@@ -487,18 +377,8 @@ function volumeRoot(real: string): string {
 }
 
 /**
- * Step 1's "read the file's bytes": a synchronous read with a cap.
- *
- * 1. stat (following symlinks): not a regular file raises InvalidEvent; exceeding a source limit raises InvalidEvent
- *    without reading the contents (this check comes before the UTF-8 check).
- *    stat comes before open so a FIFO is never opened: opening a FIFO waits until someone writes to it.
- * 2. Open, then fstat and repeat both checks, guarding against the file being replaced between stat and open.
- * 3. Read as many bytes as fstat reported. Each pass must read at least one byte or the loop stops (the file
- *    shrank after fstat; only what was read is returned), so the loop runs at most size passes; bytes appended
- *    after fstat are not read. What is read is a snapshot of that moment; a file being rewritten may be read half
- *    new and half old, which is the caller's concern.
- * Returns a newly allocated Uint8Array. Throws InvalidEvent; file-system errors propagate as is (ENOENT, EACCES,
- * EISDIR, ...). Always closes the file it opened.
+ * stat comes before open so a FIFO is never opened: opening one waits until someone writes to it. fstat repeats the
+ * checks in case the file was replaced in between. A file being rewritten may be read half new and half old.
  */
 function readSourceFile(path: string, limits: readonly number[]): Uint8Array {
   checkSourceStats(statSync(path), limits);
@@ -518,7 +398,6 @@ function readSourceFile(path: string, limits: readonly number[]): Uint8Array {
   }
 }
 
-/** readSourceFile's two checks: a regular file within its source limits. Returns its length in bytes. Throws InvalidEvent. */
 function checkSourceStats(stats: Stats, limits: readonly number[]): number {
   if (!stats.isFile()) throw invalidEvent("path must name a regular file");
   for (const limit of limits) {
@@ -527,13 +406,12 @@ function checkSourceStats(stats: Stats, limits: readonly number[]): number {
   return stats.size;
 }
 
-/** What phase 1 prepared for phases 2 to 4: the input, the file's location, and the payloads to append. */
 type Plan = {
   scope: string;
   tier: Tier;
   given: string | undefined;
   file: FileLocation;
-  /** Whether the extracted text is empty or only Unicode White_Space, which says little about which file it was. */
+  /** Empty or only White_Space text says little about which file it was. */
   blank: boolean;
   put: { docKind: DocKind; title: string };
   version: string;
@@ -543,7 +421,6 @@ type Plan = {
   entry: string;
 };
 
-/** A document the rules may choose: its documents row in the sensitive view and its current locations. */
 type Candidate = {
   docId: string;
   docKind: string;
@@ -554,30 +431,19 @@ type Candidate = {
   locations: CurrentLocation[];
 };
 
-/** What phase 2 reads in one state read. */
 type StateRead = {
-  /** The journal position (the highest seq) the projection was caught up to (positionOf). */
   position: string;
-  /**
-   * Every candidate by id: the docId document, the holders of the location, the documents with a current location of
-   * the same fold (another spelling of it), and the documents in sameBytes.
-   */
   docs: Map<string, Candidate>;
-  /** The documents holding the location (locationHoldersQuery): rule 2's target first, the others in id order. */
+  /** The holder the location goes to first, the others in id order. */
   holders: LocationHolder[];
-  /** C: the documents whose current version's source hash is the file's, in id order. */
+  /** Documents whose current version's source hash is the file's, in id order. */
   sameBytes: string[];
-  /** This device's path aliases of the scope's project (none for other scopes): the roots a project path has here. */
+  /** The roots a project path has on this device. */
   aliases: string[];
-  /** A new document's id. */
   firstId: string;
 };
 
-/**
- * Phase 2, in the state read of the projector: the journal position and the candidates of the three rules, read in
- * the sensitive view, of plan's scope and tier, removed ones included; another spelling of the location is found
- * through the locations_fold index. device is this store's device id. Read-only.
- */
+/** Read in the sensitive view, removed documents included. */
 function readCandidates(db: DatabaseSync, plan: Plan, sourceHash: string, device: string): StateRead {
   const { scope, tier, file } = plan;
   const row = (id: string) =>
@@ -644,33 +510,21 @@ function readCandidates(db: DatabaseSync, plan: Plan, sourceHash: string, device
   };
 }
 
-/**
- * The journal position state.db's cursor was caught up to: its seq, as text ("undefined" when there is no cursor,
- * which cannot happen after a projection). db is state.db in the projector's transaction.
- */
+/** A cursor always exists after a projection. */
 function positionOf(db: DatabaseSync): string {
   return String(readCursor(db)?.seq);
 }
 
-/**
- * What checking a location here found (see checkLocation): its status, as "Checking a location here" defines it; its
- * status under the root of the file being ingested alone (local; the same as status outside a project); and whether
- * its stored path, under that root for a project path, resolves to the file itself.
- */
 type Check = { status: Status; local: Status; resolves: boolean };
 
-/** live: a regular file is there. gone: nothing is there and the volume or every root is present. unknown: neither. */
+/** gone: nothing is there and the volume or every root is present. unknown counts as live. */
 type Status = "live" | "gone" | "unknown";
 
 /**
- * Phase 3 for one location: null when it cannot be checked here (another device's, or a project path without a root
- * here; locationHere). Otherwise stat (following symlinks) its full paths: live when one is a regular file; gone when
- * every one fails with ENOENT or ENOTDIR and the location's volume root or every root is present; unknown otherwise,
- * which counts as live, so an unplugged disk or an unreadable folder never moves or closes anything. local is the same
- * judgement under the file's own root only (here.roots[0]), so a file moved in one checkout of a project is not held
- * back by another checkout here. resolves when the first full path's realpathSync.native is the file's real path:
- * another spelling of the file's own name on a case- or normalisation-insensitive file system, or a symlink to it.
- * Reads the file system only.
+ * unknown counts as live, so an unplugged disk or an unreadable folder never moves or closes anything. local judges
+ * under the file's own root only, so a file moved in one checkout of a project is not held back by another checkout
+ * here. resolves catches another spelling of the file's own name on a case- or normalisation-insensitive file
+ * system, or a symlink to it.
  */
 function checkLocation(location: CurrentLocation, here: Here, file: FileLocation): Check | null {
   const found = locationHere(location, here);
@@ -686,7 +540,6 @@ function checkLocation(location: CurrentLocation, here: Here, file: FileLocation
   return { status, local, resolves: paths[0] !== undefined && realPath(paths[0]) === file.real };
 }
 
-/** realpathSync.native of path, or null when it fails. */
 function realPath(path: string): string | null {
   try {
     return realpathSync.native(path);
@@ -695,13 +548,14 @@ function realPath(path: string): string | null {
   }
 }
 
-/** Which document the file goes to (null: a new one), and whether its locations that resolve to the file are respelled. */
+/** target null: a new document. respell: its locations that resolve to the file are closed. */
 type Decision = { target: Candidate | null; respell: boolean };
 
 /**
- * Phase 4's choice, by the first rule that applies (see storeIngestFile), from phase 2's read and phase 3's checks.
- * Throws NoSuchDocument when plan.given names no candidate, and InvalidEvent when that document has a live or unknown
- * location here other than the file's that does not resolve to the file. Pure.
+ * The first rule that applies: the given docId; the location's holder; a document holding another spelling that
+ * resolves to the file; the one same-bytes document whose locations are all gone here. With blank text or several
+ * same-bytes documents, a gone location must also share a parent or file name, and a tie goes to the longest shared
+ * path tail.
  */
 function decide(plan: Plan, read: StateRead, checks: ReadonlyMap<CurrentLocation, Check>): Decision {
   const { file } = plan;
@@ -754,33 +608,22 @@ function decide(plan: Plan, read: StateRead, checks: ReadonlyMap<CurrentLocation
   return { target: moved.length === 1 ? (moved[0] ?? null) : null, respell: false };
 }
 
-/** Whether location is the file's location (same device and path, byte for byte). */
 function isAt(location: { device: string; path: string }, file: FileLocation): boolean {
   return location.device === file.device && location.path === file.path;
 }
 
-/**
- * A path's segments: its parts between /, and also between \ in the Windows forms (`X:\…`, `\\server\share\…`); the
- * `~` of `~/…` and empty parts are not segments.
- */
 function segments(path: string): string[] {
   const rest = path.startsWith("~/") ? path.slice(2) : path;
   return rest.split(/^(?:[A-Za-z]:[\\/]|\\\\)/.test(rest) ? /[\\/]/ : "/").filter((s) => s !== "");
 }
 
-/** How many trailing segments a and b share. */
 function trailingRun(a: string[], b: string[]): number {
   let n = 0;
   while (n < a.length && n < b.length && a[a.length - 1 - n] === b[b.length - 1 - n]) n++;
   return n;
 }
 
-/**
- * Phase 4's appends in the write transaction tx, in the order storeIngestFile gives, and the result. Every
- * doc.unlocate closes the open doc.locate events of its location that phase 2 read. The label returned is the one
- * the reducer computes from the events: the file's when it was located now, otherwise that of the target's remaining
- * current location here whose doc.locate came last. Throws what appendInTx throws (InvalidEvent).
- */
+/** The label returned must be the one the reducer computes from these events. */
 function appendFor(
   tx: WriteTx,
   plan: Plan,

@@ -1,11 +1,7 @@
-// The Antigravity session source's record reader: one SQLite database
-// per conversation, <install>/conversations/<uuid>.db, whose steps table holds a protobuf payload per step, beside the
-// install's conversation_summaries.db, which gives the title, working directory and parent. Only fields whose meaning
-// was verified are mapped (the specification says how). Two constraints shape it: it never creates or changes a file
-// beside the client's databases (a plain read-only open of a WAL database leaves a -wal and a -shm behind), and it
-// never throws (what cannot be read this round is null; an unexpected layout is one unknown record; a step that cannot
-// be read is bad, and one over MAX_STEP_BYTES huge, never read).
-// Imports from session-files.ts are types only, since session-files.ts holds this reader in its table.
+// The Antigravity session reader: one SQLite database per conversation, <install>/conversations/<uuid>.db, whose steps
+// table holds a protobuf payload per step, beside the install's conversation_summaries.db (title, working directory,
+// parent). Only fields whose meaning was verified are mapped. It never creates or changes a file beside the client's
+// databases (a plain read-only open of a WAL database leaves a -wal and a -shm behind), and it never throws.
 
 import { createHash, type Hash } from "node:crypto";
 import { basename, dirname, join } from "node:path";
@@ -23,39 +19,36 @@ import type {
   SourceVersion,
 } from "./session-reader.ts";
 
-/** The install directories below the root: the client, its editor and its command line, each with its own index. */
+/** The client, its editor and its command line, each with its own index. */
 const INSTALLS = ["antigravity", "antigravity-ide", "antigravity-cli"] as const;
 
-/** The install's own index of its conversations, beside the conversations directory. */
 const SUMMARIES = "conversation_summaries.db";
 
 /** How long a database must be unchanged before an unfinished last step is taken as it is. */
 const QUIET_MS = 5 * 60 * 1000;
 
-/** Step statuses: finished, finished and reduced in place by the client, failed (with error_details). */
+/** Step statuses. REDUCED: finished, then reduced in place by the client. */
 const FINISHED = 3;
 const REDUCED = 5;
 const FAILED = 7;
 
-/** Step types: what the user typed, the assistant's turn, and a repeat of an earlier user input (not kept). */
+/** Step types. REPEAT repeats an earlier user input and is not kept. */
 const USER = 14;
 const ASSISTANT = 15;
 const REPEAT = 23;
 
 /**
- * Step types with a name of their own: a message the client injected into the conversation (101) and two markers that
- * hold no content (98, 99). A tool step type that comes without a call (5.4) is the client's own notice (17, an error it
- * met) or its own file view (8), which no tool call made; any other type without one is a layout nobody has seen.
+ * INJECTED: a message the client injected into the conversation. MARKERS hold no content. A tool step type without a
+ * call (5.4) is the client's own error notice (17) or file view (8); any other type without one is a layout nobody has
+ * seen.
  */
 const INJECTED = 101;
 const MARKERS: ReadonlySet<number> = new Set([98, 99]);
 const CALLLESS: ReadonlySet<number> = new Set([8, 17]);
 
 /**
- * The kinds of injected message (114.3) that are kept, as the origin of the user entry each becomes: a background
- * command's notice that it finished or is still running, and another agent's message, which is the only task prompt of
- * a subagent. The kinds that are known and not kept: hooks' output, the client's reminder to work efficiently, and an
- * idle notice. A step without a kind (a reduced one, or a system notice) holds none either; any other kind is unknown.
+ * Injected message kinds (114.3). An agent_message is the only task prompt of a subagent. A step without a kind (a
+ * reduced one, or a system notice) holds nothing; a kind in neither set is unknown.
  */
 const INJECTED_KEPT: ReadonlyMap<string, "task-notification" | "agent-message"> = new Map([
   ["task_notification", "task-notification"],
@@ -71,15 +64,13 @@ const INJECTED_IGNORED: ReadonlySet<string> = new Set([
 /** The revision of this reader that began keeping injected messages. */
 const INJECTED_SINCE = 5;
 
-/** Tool step types: a step's call is in its header, 5.4 (5.4.1 id, 5.4.2 name, 5.4.3 arguments as JSON), if any. */
+/** A tool step's call is in its header at 5.4: 5.4.1 id, 5.4.2 name, 5.4.3 arguments as JSON. */
 const TOOL_STEPS: ReadonlySet<number> = new Set([5, 7, 8, 9, 17, 21, 28, 33, 127, 132]);
 
-/** Every step type the reader maps or knows to hold nothing; any other is unknown. */
 const KNOWN_STEPS: ReadonlySet<number> = new Set([USER, ASSISTANT, REPEAT, INJECTED, ...MARKERS, ...TOOL_STEPS]);
 
 /**
- * Where a tool step type keeps its output, each path's texts joined by newlines. Type 9 lists a directory, one message
- * per entry at 15.3, whose name is at
+ * Where a tool step type keeps its output. Type 9 lists a directory, one message per entry at 15.3 with the name at
  * 15.3.1; type 33 is a web search. The types not listed have none verified.
  */
 const OUTPUT_PATHS: ReadonlyMap<number, readonly (readonly number[])[]> = new Map([
@@ -98,16 +89,13 @@ const OUTPUT_PATHS: ReadonlyMap<number, readonly (readonly number[])[]> = new Ma
   [33, [[42, 5]]],
 ]);
 
-/** The most bytes of a step (payload and error_details) that are read, as the line readers' MAX_LINE_BYTES. */
+/** As the line readers' MAX_LINE_BYTES. */
 const MAX_STEP_BYTES = 32 * 1024 * 1024;
 
-/** A step's size in bytes, which SQLite takes from the record header without loading the values. */
+/** SQLite takes octet_length from the record header without loading the values. */
 const STEP_BYTES = "coalesce(octet_length(step_payload), 0) + coalesce(octet_length(error_details), 0)";
 
-/**
- * The columns of a step this reader uses, in key order, with its size (bytes), and without the payload and
- * error_details of a step over MAX_STEP_BYTES, whose bytes are then never loaded.
- */
+/** A step over MAX_STEP_BYTES comes without payload and error_details, so its bytes are never loaded. */
 const STEPS_SQL = `SELECT idx, step_type, status, step_format, ${STEP_BYTES} AS bytes,
     CASE WHEN ${STEP_BYTES} > ${MAX_STEP_BYTES} THEN NULL ELSE step_payload END AS step_payload,
     CASE WHEN ${STEP_BYTES} > ${MAX_STEP_BYTES} THEN NULL ELSE error_details END AS error_details
@@ -117,7 +105,6 @@ const UNKNOWN: RecordVerdict = { status: "unknown" };
 const BAD: RecordVerdict = { status: "bad" };
 const HUGE: RecordVerdict = { status: "huge" };
 
-/** The reader of the Antigravity row of SESSION_SOURCES. */
 export const ANTIGRAVITY_READER: RecordReader = {
   kind: "records",
   files: { dirs: INSTALLS.map((install) => `${install}/conversations`), suffix: ".db" },
@@ -125,10 +112,7 @@ export const ANTIGRAVITY_READER: RecordReader = {
   open,
 };
 
-/**
- * The version of a database: the sizes of the file and its -wal together, and the later of their modification times,
- * since a write goes to the -wal and a checkpoint to the file. null when no regular file is at path.
- */
+/** The file and its -wal together, since a write goes to the -wal and a checkpoint to the file. */
 function stamp(path: string): SourceVersion | null {
   const file = statOrNull(path);
   if (file === null || !file.isFile()) return null;
@@ -141,10 +125,8 @@ function stamp(path: string): SourceVersion | null {
 }
 
 /**
- * A connection that reads the database at path without creating or changing a file beside it, or null (busy this
- * round): immutable when its -wal is absent or empty (nothing to read there, and no lock taken); read-only, with the
- * -shm read-only too, when the -wal holds data and a -shm exists; none when the -wal holds data without a -shm, which
- * cannot be read without creating one.
+ * Opens without creating or changing a file beside the database: immutable when the -wal is empty (no lock taken),
+ * read-only with a read-only -shm otherwise. A -wal with data but no -shm cannot be read without creating one.
  */
 function openQuietly(path: string): DatabaseSync | null {
   const wal = statOrNull(`${path}-wal`);
@@ -165,19 +147,14 @@ function openQuietly(path: string): DatabaseSync | null {
 /** SQLite's primary code for a table another connection of the same process holds. */
 const SQLITE_LOCKED = 6;
 
-/** Whether an SQLite error means another connection holds what this one needs (busy or locked). */
 function isBusy(error: unknown): boolean {
   const code = sqliteErrcode(error);
   return code === SQLITE_BUSY || code === SQLITE_LOCKED;
 }
 
-/** Each summary database's facts by conversation id, kept while its version stays the same. */
 const summaryCache = new Map<string, { version: SourceVersion; facts: ReadonlyMap<string, RecordFacts> }>();
 
-/**
- * The facts of every conversation of an install from its summary database, in one short read transaction; empty
- * when it has none or another layout; null when it cannot be read this round or changed while it was read.
- */
+/** null when it cannot be read this round or changed while it was read. */
 function summaryFacts(install: string): ReadonlyMap<string, RecordFacts> | null {
   const path = join(install, SUMMARIES);
   const version = stamp(path);
@@ -227,12 +204,10 @@ function summaryFacts(install: string): ReadonlyMap<string, RecordFacts> | null 
   return facts;
 }
 
-/** A nonempty string column's value, or null. */
 function text(value: unknown): string | null {
   return typeof value === "string" && value !== "" ? value : null;
 }
 
-/** The working directory: the path of the first file URI of workspace_uris (a JSON array), or null. */
 function firstWorkspace(value: unknown): string | null {
   if (typeof value !== "string") return null;
   try {
@@ -240,16 +215,11 @@ function firstWorkspace(value: unknown): string | null {
     const first = Array.isArray(uris) ? uris[0] : undefined;
     return typeof first === "string" && first.startsWith("file:") ? fileURLToPath(first) : null;
   } catch {
-    // Not a JSON array of file URIs: no working directory.
     return null;
   }
 }
 
-/**
- * Open the conversation at path for one read (RecordReader.open): its facts come from the install's summary database
- * (or name the conversation only), its database is opened at the first prefix or records, in one read transaction.
- * null when the summary database cannot be read this round.
- */
+/** The database is opened lazily, at the first prefix or records, in one read transaction. */
 function open(path: string, _rel: string, now: number): RecordFile | null {
   const all = summaryFacts(dirname(dirname(path)));
   if (all === null) return null;
@@ -266,7 +236,6 @@ function open(path: string, _rel: string, now: number): RecordFile | null {
   let hash: Hash | null = null;
   let hashed = -1;
 
-  /** Open the database and its read transaction once; false when that failed. */
   const connect = (): boolean => {
     if (state === "closed") {
       db = openQuietly(path);
@@ -293,7 +262,7 @@ function open(path: string, _rel: string, now: number): RecordFile | null {
     return typeof row?.last === "number" ? row.last + 1 : 0;
   };
 
-  /** Scan [start, end): hand each step's verdict to each, advancing the running fingerprint when it covers start. */
+  /** Advances the running fingerprint only when it covers start. */
   const scan = (start: number, end: number, each?: (key: number, verdict: RecordVerdict) => boolean | undefined) => {
     const running = hash !== null && hashed === start ? hash : null;
     let next = start;
@@ -355,10 +324,7 @@ function open(path: string, _rel: string, now: number): RecordFile | null {
   };
 }
 
-/**
- * The bytes that fingerprint a step: everything the reader reads of it, so that a reduced step changes it too. A huge
- * step, whose bytes are not read, gives its size in their place.
- */
+/** Everything the reader reads of a step, so a step the client reduces in place changes it too. */
 function fingerprintOf(row: Record<string, unknown>, huge: boolean): Buffer {
   const fields = `${String(row.idx)}:${String(row.step_type)}:${String(row.status)}:${String(row.step_format)}`;
   if (huge) return Buffer.from(`${fields}:huge:${String(row.bytes)}\n`);
@@ -367,10 +333,9 @@ function fingerprintOf(row: Record<string, unknown>, huge: boolean): Buffer {
   return Buffer.concat([Buffer.from(`${fields}:${payload.length}:${error.length}\n`), payload, error]);
 }
 
-/** Thrown by the field readers below for a value of the wrong encoding: verdictOf's step is bad; outputOf skips it. */
+/** Thrown by the field readers below for a value of the wrong encoding. */
 const MALFORMED = Symbol("malformed step");
 
-/** The text of the first value at path, or null when absent; a value that is no valid text throws MALFORMED. */
 function textAt(message: ProtoMessage, path: readonly number[]): string | null {
   const values = valuesAt(message, path);
   if (values === null) throw MALFORMED;
@@ -381,7 +346,6 @@ function textAt(message: ProtoMessage, path: readonly number[]): string | null {
   return value;
 }
 
-/** The texts of every value at path, in order; a value that is no valid text throws MALFORMED. */
 function textsAt(message: ProtoMessage, path: readonly number[]): string[] {
   const values = valuesAt(message, path);
   if (values === null) throw MALFORMED;
@@ -392,7 +356,6 @@ function textsAt(message: ProtoMessage, path: readonly number[]): string[] {
   });
 }
 
-/** The number at path, or null when absent; a value that is no varint throws MALFORMED. */
 function numberAt(message: ProtoMessage, path: readonly number[]): number | null {
   const values = valuesAt(message, path);
   if (values === null) throw MALFORMED;
@@ -402,14 +365,12 @@ function numberAt(message: ProtoMessage, path: readonly number[]): number | null
   return first.value;
 }
 
-/** The latest time a Date holds, in milliseconds: a later step time is no time. */
+/** The latest time a Date holds. */
 const LATEST_MS = 8.64e15;
 
 /**
- * A step's time from its header: 5.1.1 seconds since the epoch and 5.1.2 nanoseconds, in milliseconds; null without
- * it, and null for one no Date holds or with nanoseconds of a second or more, which is then absent as a missing time
- * is: a varint decodes to any number up to 2^64, and a time beyond the integers SQLite stores would fail the write of
- * the whole file.
+ * 5.1.1 seconds and 5.1.2 nanoseconds. An out-of-range time is treated as missing: a varint decodes to any number up
+ * to 2^64, and a time beyond the integers SQLite stores would fail the write of the whole file.
  */
 function timeOf(message: ProtoMessage): number | null {
   const seconds = numberAt(message, [5, 1, 1]);
@@ -420,30 +381,19 @@ function timeOf(message: ProtoMessage): number | null {
 }
 
 /**
- * The verdict on one step: huge (decided by the scan, before its bytes are read) for a step over MAX_STEP_BYTES;
- * unknown for a step format other than 0, a type not known (KNOWN_STEPS), a user step without its input (19) or an
- * assistant step without its turn (20), which is where a client that renumbered them would leave them, a tool step
- * whose header carries no call (5.4) unless it is the client's own notice (CALLLESS), or an injected message (101) of
- * a kind nobody has seen (INJECTED_KEPT, INJECTED_IGNORED); bad for a payload that is no message, a call without its
- * tool name, a header, user, assistant or error_details field with a wrong encoding, or anything else about the step
- * that cannot be read; else its items (none for a repeated user input, a marker, a notice and an injected message that
- * is not kept) and its time, reduced at status 5. An injected task notification or agent message is a user item of
- * that origin. A tool step gives its call, its arguments written with the file or command first (leadingPaths), and
- * its output: a failed step's (status 7) is marked as an error, with the error_details text (fields 2 and 3) where that
- * has any, and so is a run_command that reports a non-zero exit (exitCodeOf); any other output is the text at its
- * type's output paths (outputOf). Never throws.
+ * unknown marks a layout nobody has seen: a user step without its input (19) or an assistant step without its turn
+ * (20) is where a client that renumbered them would leave them. bad marks bytes that cannot be read.
  */
 function verdictOf(row: Record<string, unknown>): RecordVerdict {
   try {
     return stepVerdict(row);
   } catch {
-    // MALFORMED from a field reader, or anything else this one step's bytes cause: the step is bad, the file is read
-    // on. A busy or broken database is not met here: it fails the scan that reads the row.
+    // Anything this one step's bytes cause makes the step bad and the file is read on. A busy or broken database is
+    // not met here: it fails the scan that reads the row.
     return BAD;
   }
 }
 
-/** verdictOf without its guard: throws MALFORMED for a field of the wrong encoding. */
 function stepVerdict(row: Record<string, unknown>): RecordVerdict {
   const type = Number(row.step_type);
   if (row.step_format !== 0) return UNKNOWN;
@@ -494,26 +444,20 @@ function stepVerdict(row: Record<string, unknown>): RecordVerdict {
   const output = failure.trim() === "" ? outputOf(message, type) : failure;
   const failed = row.status === FAILED || (name === "run_command" && (exitCodeOf(output) ?? 0) !== 0);
   const tie = id === null ? {} : { id };
-  // Rendered as every source's calls are: the tool name, then its arguments on one line.
   return ok([
     { kind: "tool", text: args === "" ? name : `${name} ${args}`, name, ...tie },
     { kind: "result", text: output, ...tie, ...(failed ? { error: true as const } : {}) },
   ]);
 }
 
-/** A media type of an image, as an attachment's 19.9.1 names it. */
 const IMAGE_TYPE = /^image\/[a-z0-9.+-]+$/iu;
 
 /**
- * The marks of the images a user step attached, space-separated, in order; empty when it has none. Each attachment is
- * one value of the repeated message 19.9 of the step's input, whose fields were verified on real clipboard and file
- * uploads: 19.9.1 the media type (`image/jpeg`), 19.9.2 the image's own bytes, inline and often over a megabyte,
- * 19.9.4 the source (`clipboard` or `file`) and 19.9.5 the path or file URI the client saved it to
- * (<brain>/<id>/.user_uploaded/uploaded_media_….jpg). An attachment with a saved file name is `[image: name]`, once per
- * name, unless its media type names no image; one without, of an image media type, is `[image]`, and when every mark
- * is one of those they are counted (`[image xN]`). Nothing else of the input is read, so a path the user typed is no
- * attachment. decodeMessage slices 19.9.2 without copying it, whatever its size; an attachment that is no message, or
- * fields that are no text, are skipped. Never throws.
+ * Attachments are the repeated message 19.9, verified on real clipboard and file uploads: 19.9.1 the media type,
+ * 19.9.2 the image's own bytes (inline, often over a megabyte; decodeMessage slices them without copying), 19.9.4 the
+ * source (`clipboard` or `file`), 19.9.5 the path or file URI the client saved it to
+ * (<brain>/<id>/.user_uploaded/uploaded_media_….jpg). Nothing else of the input is read, so a path the user typed is
+ * no attachment.
  */
 function imageMarks(message: ProtoMessage): string {
   const attachments = valuesAt(message, [19, 9]);
@@ -543,7 +487,6 @@ function imageMarks(message: ProtoMessage): string {
   return marks.map((mark) => mark ?? "[image]").join(" ");
 }
 
-/** The file name at the end of an upload's path or file URI, its percent escapes decoded where they are valid. */
 function uploadName(path: string): string {
   const name = path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
   try {
@@ -554,10 +497,8 @@ function uploadName(path: string): string {
 }
 
 /**
- * The texts at the output paths of a tool step of type, joined by newlines, leaving out a path whose values are not
- * all valid text. The call comes from the header every tool step shares, while the output paths are knowledge per type
- * about a closed client whose layout has changed before, so an output path that is not text loses that path's text
- * only, and the call and the other paths stay.
+ * The output paths are knowledge per type about a closed client whose layout has changed before, so a path that is
+ * not text loses only its own text; the call and the other paths stay.
  */
 function outputOf(message: ProtoMessage, type: number): string {
   const texts = (OUTPUT_PATHS.get(type) ?? []).flatMap((path) => {
@@ -572,9 +513,8 @@ function outputOf(message: ProtoMessage, type: number): string {
 }
 
 /**
- * The exit code a command's output states on a line of its own, `Command exited with code 2.` (the final period as the
- * client writes it, or without), the first such line, which the client writes before the command's own output; null
- * when there is none. Pure.
+ * The client leaves a failed run_command at status 3 and writes this line before the command's own output, so the
+ * first such line is the client's.
  */
 function exitCodeOf(output: string): number | null {
   const found = /^Command exited with code (-?\d+)\.?$/mu.exec(output);
@@ -582,11 +522,9 @@ function exitCodeOf(output: string): number | null {
 }
 
 /**
- * The arguments of a call (JSON on one line) as the call is rendered: the members that say what the call works on (the
- * file, the command or the directory) first, in LEADING_ARGUMENTS' order, then the others as they were. The client writes
- * the members of a call in alphabetical order, so a write's content came before its path, and the cut that keeps a call's
- * first 2 KB lost the path. Members are moved as text, never parsed and written again; arguments that are not a JSON
- * object, or already begin so, are returned as they are. Pure.
+ * Moves the members that say what a call works on to the front. The client writes members in alphabetical order, so a
+ * write's content came before its path, and the cut that keeps a call's first 2 KB lost the path. Members are moved
+ * as text, never parsed and written again.
  */
 function leadingPaths(args: string): string {
   if (!args.startsWith("{") || !args.endsWith("}")) return args;
@@ -603,14 +541,9 @@ function leadingPaths(args: string): string {
   return `{${[...wanted, ...rest].map(({ text }) => text).join(",")}}`;
 }
 
-/** The members of a call's arguments that say what it works on, in the order they are written first. */
 const LEADING_ARGUMENTS = ["Path", "TargetFile", "AbsolutePath", "CommandLine", "DirectoryPath", "SearchPath"];
 
-/**
- * The members of the JSON object text, each with its key and its own text, trimmed. The object is known to be valid, so
- * a quote opens a string whose end is the next quote no backslash escapes, and a comma at the object's own depth ends a
- * member. Pure.
- */
+/** The object is known to be valid JSON, which is what makes this scan enough. */
 function topLevelMembers(object: string): { key: string; text: string }[] {
   const members: { key: string; text: string }[] = [];
   let depth = 0;
@@ -638,7 +571,6 @@ function topLevelMembers(object: string): { key: string; text: string }[] {
   return members;
 }
 
-/** A failed step's text from its error_details (fields 2, then 3, joined by a newline); empty when it has none. */
 function failureOf(details: unknown): string {
   if (!(details instanceof Uint8Array) || details.length === 0) return "";
   const message = decodeMessage(details);

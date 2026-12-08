@@ -1,11 +1,7 @@
-// The dsh (DeepSeek Harness) session files: one directory per
-// session, <root>/<project>/<session>/, holding one file per format generation, of which this reader reads generation
-// 4 in Zstandard, a header frame and then one checksummed frame per append batch, each frame's plaintext JSON lines.
-// What a line means is session-files.ts's (the row's line parser); this module owns the container: which directories
-// are sessions, which file of one is read, where its lines are, a line's position, and a fork's inherited history.
-// Two constraints shape it: memory stays bounded (one 1 MiB window, one frame's bytes and at most FRAME_MAX of its
-// plaintext), and nothing is written, created or locked beside dsh's files.
-// Imports from session-files.ts are types only, since session-files.ts holds this reader in its table.
+// The dsh (DeepSeek Harness) session container: one directory per session, <root>/<project>/<session>/, holding one
+// file per format generation. This reader reads generation 4 in Zstandard: a header frame, then one checksummed frame
+// per append batch, each frame's plaintext JSON lines. Memory stays bounded (one 1 MiB window, one frame's bytes and at
+// most FRAME_MAX of its plaintext), and nothing is written, created or locked beside dsh's files.
 
 import { createHash, type Hash } from "node:crypto";
 import { closeSync, type Dirent, existsSync, fstatSync, openSync, readdirSync, readSync, statSync } from "node:fs";
@@ -17,48 +13,41 @@ import type { FramedFile, FramedFiles, FramedLine, SourceVersion } from "./sessi
 /** The generation this reader reads, the one dsh 0.2.0-rc.2 and later write. */
 const READ_GENERATION = "session.v4.jsonl.zstd";
 
-/** A generation file's name: `session.jsonl` (generation 0) or `session.v<N>.jsonl`, `.zstd` in a Zstandard root. */
+/** `session.jsonl` is generation 0. */
 const GENERATION = /^session(?:\.v([1-9][0-9]*))?\.jsonl(\.zstd)?$/u;
 
-/** A project directory: `--<key of the session's cwd>--`, or `_no-cwd` for a session without one. */
+/** `--<key of the session's cwd>--`, or `_no-cwd` for a session without one. */
 const PROJECT = /^(?:--.+--|_no-cwd)$/u;
 
-/** Positions per frame: a line's position is frameStart × KEY_SPAN + its index in the frame's plaintext. */
+/** A line's position is frameStart × KEY_SPAN + its index in the frame's plaintext. */
 const KEY_SPAN = 2 ** 21;
 
-/** Bytes of the file read: frames that end past this are held back, so positions stay safe integers. */
+/** Frames that end past this are held back, so positions stay safe integers. */
 const FILE_MAX = 2 ** 32;
 
 /**
- * The most plaintext one frame is decoded to: a larger frame is one huge record. Every line is at least 40 bytes with
- * its newline, so a frame of this size holds fewer than KEY_SPAN lines.
+ * A larger frame is one huge record. Every line is at least 40 bytes with its newline, so a frame of this size holds
+ * fewer than KEY_SPAN lines.
  */
 const FRAME_MAX = 64 * 1024 * 1024;
 
-/** File read size. */
 const CHUNK = 1024 * 1024;
 
-/** The Zstandard frame magic number (RFC 8878). */
+/** RFC 8878. */
 const MAGIC = 0xfd2fb528;
 
-/** The bytes that mark a line as a candidate inherited marker, checked by parsing it. */
+/** A cheap prefilter; a candidate is confirmed by parsing it. */
 const MARKER = Buffer.from('"session/end-seed"');
 
-/** dsh's session files as the framed reader of the dsh row. */
 export const DSH_FILES: FramedFiles = { list, stamp, open, unread };
 
-/** One session directory and the canonical generation files in it: version, Zstandard or plain lines, file name. */
 type SessionDir = {
   rel: string;
   dir: string;
   generations: { version: number; zstd: boolean; name: string }[];
 };
 
-/**
- * Every session directory of every project directory under root, with its generation files. Other entries (the SQLite
- * provider's .segments, stray files, symbolic links) are skipped; at most limit directory entries are looked at.
- * Read-only; propagates filesystem errors other than an entry that went away.
- */
+/** Skips other entries (the SQLite provider's .segments, stray files, symbolic links). */
 function sessionDirs(root: string, limit: number): SessionDir[] {
   const found: SessionDir[] = [];
   let visited = 0;
@@ -86,7 +75,6 @@ function sessionDirs(root: string, limit: number): SessionDir[] {
   return found;
 }
 
-/** Whether a session directory is read: it holds generation 4 in Zstandard and no generation of the other encoding. */
 function readable(session: SessionDir): boolean {
   return (
     session.generations.some((generation) => generation.name === READ_GENERATION) &&
@@ -94,10 +82,7 @@ function readable(session: SessionDir): boolean {
   );
 }
 
-/**
- * One entry per session directory that is read (readable): path and rel name its lowest generation file, which dsh
- * never moves, rewrites or deletes. Read-only; as sessionDirs.
- */
+/** Names each session by its lowest generation file, which dsh never moves, rewrites or deletes. */
 function list(root: string, limit: number): { path: string; rel: string }[] {
   const found: { path: string; rel: string }[] = [];
   for (const session of sessionDirs(root, limit)) {
@@ -108,12 +93,7 @@ function list(root: string, limit: number): { path: string; rel: string }[] {
   return found;
 }
 
-/**
- * What the reader finds under root and does not read, as phrases for doctor (FramedFiles.unread): counts of session
- * directories in an older format only, in a newer one only, beside a newer one (read up to generation 4), with plain
- * lines, and with both encodings; and the SQLite provider's database when it exists. Empty when everything is read.
- * Read-only; as sessionDirs.
- */
+/** What is found and not read, as phrases for doctor. */
 function unread(root: string, limit: number): string[] {
   const counts = { older: 0, newerOnly: 0, newer: 0, plain: 0, mixed: 0 };
   for (const session of sessionDirs(root, limit)) {
@@ -146,7 +126,6 @@ function unread(root: string, limit: number): string[] {
   return phrases;
 }
 
-/** The entries of dir, or none when it went away or is no directory. */
 function entries(dir: string): Dirent[] {
   try {
     return readdirSync(dir, { withFileTypes: true });
@@ -156,12 +135,10 @@ function entries(dir: string): Dirent[] {
   }
 }
 
-/** The file read for the session whose lowest generation file is at path: generation 4 beside it. */
 function readPath(path: string): string {
   return join(dirname(path), READ_GENERATION);
 }
 
-/** The size and modification time of the file read for the session at path; null when no regular file is there. */
 function stamp(path: string): SourceVersion | null {
   try {
     const stats = statSync(readPath(path));
@@ -172,13 +149,9 @@ function stamp(path: string): SourceVersion | null {
   }
 }
 
-/** A frame's extent: complete with its end, torn (EOF inside it), or broken (no Zstandard frame starts there). */
+/** torn: EOF inside the frame. broken: no Zstandard frame starts there. */
 type Extent = { end: number } | "torn" | "broken";
 
-/**
- * The session file read for the session at path, open at the size and time it has now; null when it is gone.
- * Propagates other filesystem errors. Read-only; close it when done.
- */
 function open(path: string): FramedFile | null {
   let fd: number;
   try {
@@ -201,9 +174,8 @@ function open(path: string): FramedFile | null {
 }
 
 /**
- * One open generation-4 file (FramedFile): read through a window of CHUNK bytes, frames found from their frame and
- * block headers, each decoded on its own. A seeded file (a fork) hands nothing up to and including its last inherited
- * marker (cut), which it finds the first time lines is called.
+ * Frames are found from their frame and block headers and each decoded on its own. A seeded file (a fork) hands
+ * nothing up to and including its last inherited marker (cut).
  */
 class DshFile implements FramedFile {
   readonly version: SourceVersion;
@@ -215,7 +187,7 @@ class DshFile implements FramedFile {
   /** The undigested hash of the bytes before hashed; hashed is -1 while no hash is held. */
   private hash: Hash | null = null;
   private hashed = -1;
-  /** The position of the last inherited record of a seeded file; null for none to skip; undefined until known. */
+  /** null: nothing to skip; undefined: not yet known. */
   private cut: number | "none" | null | undefined = undefined;
 
   constructor(fd: number, size: number, mtimeMs: number) {
@@ -225,10 +197,7 @@ class DshFile implements FramedFile {
     this.version = { size, mtimeUs: mtimeUs(mtimeMs) };
   }
 
-  /**
-   * The SHA-256 of the bytes before the frame boundary at end (for a position inside a frame, through that frame's end);
-   * "" when the file ends before it. Kept running from a scan that began at the boundary it covers.
-   */
+  /** For a position inside a frame, hashes through that frame's end. */
   prefix(end: number): string {
     const offset = this.boundaryOf(end);
     if (offset === null || offset > this.size) return "";
@@ -246,12 +215,8 @@ class DshFile implements FramedFile {
   }
 
   /**
-   * Hand each complete line whose position is in [start, end) to each, in order, with its length; a frame that does not
-   * decode as one bad record and one over FRAME_MAX as one huge record, at the frame's first position. Return the
-   * position after the last line handed, holding back a torn last frame and one that ends past FILE_MAX; a frame that is
-   * no Zstandard frame is one bad record and ends the readable part. A seeded file's inherited history is not handed;
-   * when its marker is nowhere, every line after the header is bad, and an inherited marker after the cut is bad too.
-   * Stops when each returns true.
+   * A frame that is no Zstandard frame is one bad record and ends the readable part. In a seeded file whose marker is
+   * nowhere, every line after the header is bad, and an inherited marker after the cut is bad too.
    */
   lines(start: number, end: number, each: (line: FramedLine, position: number, bytes: number) => boolean | undefined) {
     const first = Math.floor(start / KEY_SPAN);
@@ -288,10 +253,7 @@ class DshFile implements FramedFile {
     return at === first ? start : at * KEY_SPAN;
   }
 
-  /**
-   * Hand the lines of the frame [at, frameEnd) from its skip-th on (lines), under the seeded file's cut; the position to
-   * return when the scan stops in it (end reached, or each returned true), else null.
-   */
+  /** The position to return when the scan stops in this frame, else null. */
   private frameLines(
     at: number,
     frameEnd: number,
@@ -338,10 +300,8 @@ class DshFile implements FramedFile {
   }
 
   /**
-   * The position of the last inherited record of a seeded file (the header says isSeeded): its last inherited
-   * session/end-seed marker, looked for in the first frame after the header (where dsh writes a fork's copy) and else in
-   * the frames after it, the first frame holding one giving the cut. A first frame over FRAME_MAX is taken as the copy
-   * whole. "none" when no marker is found in the complete frames; null for a file that is not seeded.
+   * dsh writes a fork's copy in the first frame after the header, so the first frame holding an inherited marker gives
+   * the cut, and a first frame over FRAME_MAX is taken as the copy whole.
    */
   private cutOf(): number | "none" | null {
     if (this.cut !== undefined) return this.cut;
@@ -375,7 +335,6 @@ class DshFile implements FramedFile {
     return this.cut;
   }
 
-  /** The plaintext of the frame [at, end), or huge (over FRAME_MAX) or bad (does not decode, checksum included). */
   private decode(at: number, end: number): Buffer | "huge" | "bad" {
     if (end - at > FRAME_MAX) return "huge";
     const bytes = this.bytes(at, end - at);
@@ -387,7 +346,7 @@ class DshFile implements FramedFile {
     }
   }
 
-  /** The extent of the frame that starts at offset, from its frame and block headers (RFC 8878, section 3.1.1). */
+  /** From the frame and block headers, RFC 8878 section 3.1.1. */
   private extentAt(offset: number): Extent {
     const head = this.bytes(offset, Math.min(18, this.size - offset));
     if (head === null || head.length < 6) return "torn";
@@ -412,10 +371,6 @@ class DshFile implements FramedFile {
     return at > this.size ? "torn" : { end: at };
   }
 
-  /**
-   * length bytes at offset, from the window when they are in it, else read: through a refilled window when they fit
-   * in one, else on their own. null when the file is shorter.
-   */
   private bytes(offset: number, length: number): Buffer | null {
     if (offset + length > this.size) return null;
     if (offset >= this.windowAt && offset + length <= this.windowAt + this.window.length) {
@@ -433,7 +388,6 @@ class DshFile implements FramedFile {
     return readFully(this.fd, buffer, offset) < length ? null : buffer;
   }
 
-  /** The offset of the frame boundary that position names, or the end of the frame it lies in; null when unknown. */
   private boundaryOf(position: number): number | null {
     const at = Math.floor(position / KEY_SPAN);
     if (position % KEY_SPAN === 0) return at;
@@ -442,7 +396,6 @@ class DshFile implements FramedFile {
   }
 }
 
-/** Read buffer.length bytes of fd from offset; the number read, fewer at the end of the file. */
 function readFully(fd: number, buffer: Buffer, offset: number): number {
   let done = 0;
   while (done < buffer.length) {
@@ -453,7 +406,6 @@ function readFully(fd: number, buffer: Buffer, offset: number): number {
   return done;
 }
 
-/** Whether a header frame's plaintext is a header line saying isSeeded: true. */
 function seeded(plain: Buffer): boolean {
   const newline = plain.indexOf(10);
   try {
@@ -465,7 +417,6 @@ function seeded(plain: Buffer): boolean {
   }
 }
 
-/** Whether line is a session/end-seed event marked inherited. */
 function isMarker(line: Buffer): boolean {
   if (line.indexOf(MARKER) < 0) return false;
   try {
@@ -481,7 +432,6 @@ function isMarker(line: Buffer): boolean {
   }
 }
 
-/** The index of the last inherited marker among a frame's lines, or null for none. */
 function lastMarker(plain: Buffer): number | null {
   let last: number | null = null;
   let index = 0;

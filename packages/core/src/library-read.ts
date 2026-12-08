@@ -1,10 +1,6 @@
-// A pinned version of a document and what store.readSection reads from it: one locator (a chunk, page or section, each
-// widened by neighbours in its own unit, a returned next, or a byte range; given several, the first in a fixed order,
-// the others reported as ignored), or none for the text from its start, and the outline when asked. One state read
-// pins the version and its blob hashes and the blobs are read after it commits, so a newer version cannot enter a
-// result mid-read; chunk reads recompute chunk boundaries from the pinned blobs and never depend on the index.
-// The read holds the view itself: the scopes in order, the tier, and a removed document left out for every version,
-// as listings leave it out.
+// store.readSection. One state read pins the version and its blob hashes and the blobs are read after it commits, so a
+// newer version cannot enter a result mid-read. Chunk reads recompute chunk boundaries from the pinned blobs and never
+// depend on the index. A removed document is left out for every version, as listings leave it out.
 
 import type { DatabaseSync } from "node:sqlite";
 import { getBlob } from "./blobs.ts";
@@ -19,149 +15,70 @@ import { type PageSpan, pageBounds, pageBreaks, pageCount, pagesOf } from "./pag
 import { readState } from "./state.ts";
 import { checkBudget, checkIntegerFrom, checkQueryObject, firstLocator, growWindow } from "./validation.ts";
 
-// ---------------------------------------------------------------------------
-// Constants and types
-// ---------------------------------------------------------------------------
-
-/** Accepted explicit document version: full hash or cursor-length prefix. */
 const VERSION_PATTERN = /^(?:[0-9a-f]{12}|[0-9a-f]{64})$/;
 
-/**
- * readSection maxBytes: default 16384, no maximum, for the same reason as the catalog limit. A smaller value than 4,
- * the largest UTF-8 character, is raised to it (ReadSectionResult.raisedMaxBytes).
- */
+/** 4 is the largest UTF-8 character. */
 const SECTION_MIN_BYTES = 4;
 const SECTION_DEFAULT_BYTES = 16_384;
 
 /**
- * Arguments to store.readSection. A read uses one locator: from, a byte range (start, end or both), chunk, page or
- * section, the first given in that order (with wholeChunks the byte range comes last), the others ignored; none reads
- * from the start of the text. before and after widen chunk, page and section in their own unit and are ignored beside
- * any other locator or none. Only these fifteen fields are allowed.
+ * One locator is used: the first given of from, a byte range, chunk, page and section (with wholeChunks the byte range
+ * comes last); the others are reported as ignored. None reads from the start of the text.
  */
 export type ReadSectionQuery = {
-  /** Find the document in this order, using the first match: 1 through 8 scopes, with the same rules as CatalogQuery.scopes. */
+  /** Searched in order; the first scope holding the document wins. */
   scopes: readonly string[];
-  /** Document ID, `d<tier letter>_…`. */
   docId: string;
-  /** View to read from. */
   maxTier: Tier;
-  /**
-   * Version to read, 64 lowercase hex characters; defaults to the current version at state-read time, or with from to
-   * the version from was returned for, which version must then match.
-   */
+  /** With from, must match the version from was returned for. */
   version?: string;
-  /**
-   * Zero-based outline section index, a non-negative integer; reads that section's [start, end). With before/after, the
-   * sections around it in outline order as one range, from the first one's start to the furthest end among them.
-   */
+  /** With before/after, ends at the furthest end among the sections, since sections nest. */
   section?: number;
-  /** Starting byte offset in extracted UTF-8 text, an integer; defaults to 0. With end, a byte range (the CLI's). */
   start?: number;
-  /** Exclusive ending offset, an integer; defaults to text end. */
   end?: number;
   /**
-   * With a byte range: read the whole chunks that hold its bytes instead of the bytes themselves, as a chunk read of
-   * the first of them with after reaching the last (MCP's start and end, offsets copied from a search hit), and put the
-   * range last among the locators, after from, chunk, page and section. A range outside the text is then
-   * InvalidArgument saying what to pass. Default false: the exact bytes, right after from (the CLI's --start/--end).
+   * Read the whole chunks that hold the byte range instead of its bytes (MCP's start and end, copied from a search
+   * hit). Default false: the exact bytes (the CLI's --start/--end).
    */
   wholeChunks?: boolean;
-  /**
-   * One-based physical PDF page number; reads that page's extracted text, without the page breaks around it. Only
-   * PDF-converted documents support page reads. With before/after, the pages around it as one range, the page breaks
-   * between them included.
-   */
+  /** One-based physical PDF page, without the page breaks around it. */
   page?: number;
-  /**
-   * Zero-based chunk ordinal (SearchHit.ordinal); reads that chunk, cut exactly on chunk boundaries recomputed from the
-   * version's text and outline. With before/after, its neighbouring chunks too (chunkWindow).
-   */
   chunk?: number;
-  /**
-   * A next returned by an earlier readSection, unchanged: reads on from where that read stopped to the end of what it
-   * was asked for, in the version it read.
-   */
+  /** A next returned by an earlier read, unchanged. */
   from?: string;
-  /** With chunk, page or section: how many chunks, pages or sections before it to include; default 0, no maximum. */
   before?: number;
-  /** With chunk, page or section: how many chunks, pages or sections after it to include; default 0, no maximum. */
   after?: number;
-  /**
-   * Maximum bytes for this read: an integer, default 16384, no maximum, raised to 4 when smaller. A longer range is
-   * cut (next).
-   */
   maxBytes?: number;
-  /** Include the parsed outline when true; default false. With no locator, the outline alone, without text. */
+  /** With no locator, the outline alone, without text. */
   outline?: boolean;
 };
 
-/** Result of store.readSection. */
 export type ReadSectionResult = {
   docId: string;
-  /** Scope where the document was found: the first in scopes containing it. */
   scope: string;
-  /** Version actually read. Pass it back unchanged to read the same version over multiple calls. */
+  /** Pass it back unchanged to read the same version over multiple calls. */
   version: string;
-  /** Starting byte offset of the range. */
   start: number;
-  /** Exclusive ending offset after truncation. */
   end: number;
-  /** Text decoded from [start, end). */
   text: string;
-  /** Whether maxBytes cut the selected range (for a chunk read, the chunks chosen) at a character boundary. */
   more: boolean;
   /**
-   * Present only when the read stopped before the end of what was asked (more, or a window that left out the chunks,
-   * pages or sections after it): pass it as from to read on. `<start>-<end>@<version prefix>`: the byte range still
-   * to read, and the first NEXT_VERSION_CHARS characters of version.
+   * `<start>-<end>@<version prefix>`, present when the read stopped before the end of what was asked (more, or a
+   * window that left out what came after it).
    */
   next?: string;
-  /** Total extracted-text byte count. */
   bytes: number;
-  /**
-   * Present only when outline is true: this version's parsed outline. In an outline read without a locator its
-   * sections are cut to maxBytes (outlineWithin), and outlineOmitted counts those left out.
-   */
   outline?: Outline;
-  /**
-   * Present only on an outline read without a locator whose sections, as JSON, are longer than maxBytes: how many
-   * sections at the end were left out; the leading ones kept fit maxBytes as JSON.
-   */
   outlineOmitted?: number;
-  /**
-   * Physical PDF pages spanned by [start, end), one-based. Present only for PDF-converted documents, whether read by section, range, or page.
-   * For an untruncated page read, both numbers equal that page.
-   */
   pages?: PageSpan;
-  /**
-   * Present only for chunk reads: the first and last chunk ordinals returned and the version's chunk count. More chunks
-   * exist before when first > 0 and after when last < count - 1. omitted is present only when maxBytes left out
-   * requested chunks: how many on each side of the returned ones (the requested chunk itself is never left out; when it
-   * alone exceeds maxBytes it is cut and more is true).
-   */
   chunks?: ChunkWindow;
-  /**
-   * Present only for a page or section window that maxBytes left requested pages or sections out of: how many on each
-   * side of the returned ones, as chunks.omitted counts chunks. The page or section asked for is never left out.
-   */
+  /** The unit asked for is never left out; when it alone exceeds maxBytes it is cut and more is true. */
   omitted?: { before: number; after: number };
-  /**
-   * Present only when the query gave arguments the read did not use: the locators after the one used, in the order
-   * from, start, end, chunk, page, section (with wholeChunks from, chunk, page, section, start, end), then before and
-   * after where they have no unit (with from, a byte range or no locator).
-   */
   ignored?: string[];
-  /** Present only when maxBytes was below SECTION_MIN_BYTES: the minimum, which the read used instead. */
   raisedMaxBytes?: number;
 };
 
-/** Chunks a chunk read returns: first and last ordinals, the version's chunk count, and requested chunks left out. */
 type ChunkWindow = { first: number; last: number; count: number; omitted?: { before: number; after: number } };
-
-// ---------------------------------------------------------------------------
-// readSection
-// ---------------------------------------------------------------------------
 
 const SECTION_FIELDS: ReadonlySet<string> = new Set([
   "scopes",
@@ -182,22 +99,16 @@ const SECTION_FIELDS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Version characters a next carries: 12 (48 bits). Within one document's few versions a clash is not to be expected,
- * and a model copies 12 characters more reliably than 64; a clash is refused, asking for version as well.
+ * 48 bits: within one document's few versions a clash is not to be expected, and a model copies 12 characters more
+ * reliably than 64. A clash is refused, asking for version as well.
  */
 const NEXT_VERSION_CHARS = 12;
 
-/** A next as readSection writes it: canonical decimal offsets, start below end, and the version's first characters. */
 const NEXT_PATTERN = new RegExp(`^(0|[1-9][0-9]{0,15})-([1-9][0-9]{0,15})@([0-9a-f]{${NEXT_VERSION_CHARS}})$`);
 
-/** A parsed next: the byte range [start, end) still to read, and the prefix of the version it was returned for. */
 type Continuation = { start: number; end: number; version: string };
 
-/**
- * checkReadSectionQuery result: defaults filled; locator names the locator used, if any, and of section, start, end,
- * page, chunk and from only its own fields are set. wholeChunks is true only when the byte range is the locator used.
- * ignored and raised are what ReadSectionResult reports.
- */
+/** Of section, start, end, page, chunk and from, only the used locator's fields are set. */
 type CheckedSectionQuery = {
   scopes: string[];
   docId: string;
@@ -219,7 +130,6 @@ type CheckedSectionQuery = {
   raised: boolean;
 };
 
-/** Pinned by the state read: matching scope, version, its two blob hashes, and extractor name (which determines page support). */
 type PinnedVersion = {
   scope: string;
   version: string;
@@ -229,19 +139,11 @@ type PinnedVersion = {
   bytes: number;
 };
 
-/**
- * State-query result: found, or why not: three NoSuchDocument cases differing only in the error message, and a from
- * whose version prefix names no version of the document, or several.
- */
 type Lookup =
   | { found: PinnedVersion }
   | { missing: "document" | "no-version" | "version" | "from" | "ambiguous"; scope?: string };
 
-/**
- * outline with as many leading sections as fit maxBytes when the sections are written as JSON (the array, brackets and
- * commas counted, as a tool answer carries them), and how many were left out; the outline itself when they all fit.
- * Pure.
- */
+/** Sizes the sections as JSON, brackets and commas counted, as a tool answer carries them. */
 function outlineWithin(outline: Outline, maxBytes: number): { outline: Outline; omitted: number } {
   if (Buffer.byteLength(JSON.stringify(outline.sections)) <= maxBytes) return { outline, omitted: 0 };
   let used = 2;
@@ -258,43 +160,14 @@ function outlineWithin(outline: Outline, maxBytes: number): { outline: Outline; 
   };
 }
 
-/**
- * The handle's store.readSection(query): read one pinned version by one locator. Steps:
- *
- * 1. Validate the arguments (checkReadSectionQuery) and choose the locator used; invalid input throws InvalidArgument
- *    before anything is read.
- * 2. Pin the version in one state read (pinVersion): the requested one, the one from names, or the current one. A
- *    removed document is not found, as one that does not exist, whatever version is asked; an older version of one
- *    that is listed stays readable. SectionObserver.afterStateRead runs after this read.
- * 3. Read the outline when a chunk or section read or outline needs it; outline without a locator returns here, its
- *    sections cut to maxBytes (outlineWithin).
- * 4. Select the range and where what was asked ends: a chunk, page or section window filled from the unit asked for
- *    outward (chunkWindow, growWindow; by whole chunks, the window of the chunks that hold the range, heldChunks), the
- *    range from names, or a byte range whose split characters widen.
- * 5. Check the range (checkCharRange), cut it at maxBytes on a character boundary (lastBoundary), decode it, and set
- *    next when the returned text ends before what was asked does.
- *
- * Error order: arguments (InvalidArgument) → document/version (NoSuchDocument; InvalidArgument for from) → blobs
- * (MissingBlob, CorruptBlob, StorageFailed for a blob file that cannot be read; outline decoding NotUtf8,
- * noncanonical outline InvalidEvent) → section index, page,
- * chunk, from range or range read by whole chunks (InvalidArgument; chunking InvalidEvent) → range (NotACharBoundary)
- * → truncation/decoding
- * (NotUtf8). Section indexes and pages follow blob reads because outline/text must be read to know section/page
- * counts. Also throws Busy for a state.db write-lock timeout, and hook errors unchanged.
- *
- * Returns ReadSectionResult, with ignored and raisedMaxBytes when they apply. Each refusal's message ends with what to
- * pass instead. Takes no journal.db write lock; writes neither journal nor blobs. Side effect: projection catch-up
- * writes state.db.
- */
+/** Each refusal's message ends with what to pass instead. */
 export function storeReadSection(ctx: CallContext, query: ReadSectionQuery): ReadSectionResult {
   const q = asArgumentCheck(() => checkReadSectionQuery(query));
-  // Pin the version in one state read.
   const lookup = readState(ctx, (db) => pinVersion(db, q));
   if (!("found" in lookup)) throw lookupError(q, lookup);
   const pinned = lookup.found;
   ctx.observers?.section?.afterStateRead?.();
 
-  // Read the outline when needed.
   const outline =
     q.section !== undefined || q.chunk !== undefined || q.wholeChunks || q.outline
       ? parseOutline(decodeStrict(getBlob(ctx.paths.blobs, pinned.outlineHash)))
@@ -317,7 +190,6 @@ export function storeReadSection(ctx: CallContext, query: ReadSectionQuery): Rea
   }
   const text = getBlob(ctx.paths.blobs, pinned.textHash);
 
-  // Select and validate the range, and where what was asked ends.
   const paged = hasPages(pinned.extractor);
   const breaks = paged ? pageBreaks(text) : [];
   let start: number;
@@ -327,7 +199,6 @@ export function storeReadSection(ctx: CallContext, query: ReadSectionQuery): Rea
   let omitted: { before: number; after: number } | undefined;
   if ((q.chunk !== undefined || q.wholeChunks) && outline !== null) {
     const chunks = chunkDocument(text, outline);
-    // A byte range read by whole chunks is the chunk read heldChunks chooses for it.
     const { chunk, after } = q.chunk !== undefined ? { chunk: q.chunk, after: q.after } : heldChunks(chunks, text, q);
     window = chunkWindow(chunks, chunk, q.before, after, q.maxBytes);
     start = chunks[window.first]?.start ?? 0;
@@ -351,7 +222,6 @@ export function storeReadSection(ctx: CallContext, query: ReadSectionQuery): Rea
         { details: { page: q.page, pages } },
       );
     }
-    // The page window grows from the page asked for, so the budget goes to it first (growWindow).
     const bounds = (page: number) => pageBounds(text, breaks, page) ?? { start: 0, end: 0 };
     const lowest = Math.max(1, q.page - q.before);
     const highest = Math.min(pages, q.page + q.after);
@@ -378,9 +248,7 @@ export function storeReadSection(ctx: CallContext, query: ReadSectionQuery): Rea
     const lowest = Math.max(0, at - q.before);
     const highest = Math.min(sections.length - 1, at + q.after);
     // Sections nest, so the last one in outline order may end before an earlier one that contains it: a window ends
-    // at the furthest end among its sections. Every window holds at, so that end is the larger of the furthest end
-    // from its first section to at (below) and from at to its last section (above). What was asked ends at the
-    // furthest end among all the sections asked for, also a parent the budget left out before at.
+    // at the furthest end among its sections, the larger of that below at and above at.
     const below: number[] = [];
     for (let i = at, far = 0; i >= lowest; i--) below[i - lowest] = far = Math.max(far, sections[i]?.end ?? 0);
     const above: number[] = [];
@@ -416,11 +284,9 @@ export function storeReadSection(ctx: CallContext, query: ReadSectionQuery): Rea
   // separate blobs, and an external version may pair mismatched ones, so a split there is an error.
   checkCharRange(text, start, end);
 
-  // Truncate the range if needed.
   const more = end - start > q.maxBytes;
   const cut = more ? lastBoundary(text, start, start + q.maxBytes) : end;
 
-  // Decode and return the result.
   const result: ReadSectionResult = {
     docId: q.docId,
     scope: pinned.scope,
@@ -439,7 +305,6 @@ export function storeReadSection(ctx: CallContext, query: ReadSectionQuery): Rea
   return { ...result, ...adjustments(q) };
 }
 
-/** The ignored and raisedMaxBytes fields of a read's result, each only when it applies. Pure. */
 function adjustments(q: CheckedSectionQuery): Pick<ReadSectionResult, "ignored" | "raisedMaxBytes"> {
   return {
     ...(q.ignored.length === 0 ? {} : { ignored: q.ignored }),
@@ -448,12 +313,8 @@ function adjustments(q: CheckedSectionQuery): Pick<ReadSectionResult, "ignored" 
 }
 
 /**
- * The chunk read a byte range read by whole chunks stands for:
- * the chunks that hold [start, end), start and end defaulting to the text's start and end, as the first of them and
- * how many follow it. They run from the first chunk that ends after start to the last one that starts before end; an
- * empty range, or one inside a stretch the chunker dropped, takes the chunk after it (the last chunk at the text's
- * end). Throws InvalidArgument, saying what to pass, for a range outside the text or with start after end, and for a
- * text without chunks (empty or blank), naming the offsets given. Pure.
+ * The chunk read a byte range read by whole chunks stands for. An empty range, or one inside a stretch the chunker
+ * dropped, takes the chunk after it (the last chunk at the text's end).
  */
 function heldChunks(
   chunks: readonly Chunk[],
@@ -485,21 +346,14 @@ function heldChunks(
   return { chunk: first, after: last - first };
 }
 
-/** "1 page", "3 pages": a count with its noun. Pure. */
 function countOf(count: number, noun: string): string {
   return `${count} ${count === 1 ? noun : `${noun}s`}`;
 }
 
 /**
- * Choose the chunks a read returns: the requested chunk, then neighbours within [chunk - before, chunk + after],
- * nearest first, while the span from the first chunk's start to the last one's end stays within maxBytes (growWindow,
- * so a bound that cannot hold both neighbours keeps the cheaper one rather than always the earlier one). The span
- * includes any whitespace-only stretch between chunks that the chunker dropped, so a neighbour beyond a long blank
- * stretch costs that stretch, and is left out rather than letting the span grow past maxBytes.
- * The requested chunk is always included (the caller cuts it if it alone is larger). omitted counts the requested
- * neighbours left out on each side; it is absent when none were. Search widening uses the same rule with one
- * neighbour on each side and WIDEN_MAX_BYTES, so both stay within their byte bound for any document.
- * Throws InvalidArgument when chunk is not an ordinal of chunks, naming the count. Pure.
+ * The span includes any whitespace-only stretch between chunks that the chunker dropped, so a neighbour beyond a long
+ * blank stretch costs that stretch and is left out rather than letting the span grow past maxBytes. The requested
+ * chunk is always included; the caller cuts it if it alone is larger.
  */
 export function chunkWindow(
   chunks: readonly Chunk[],
@@ -528,7 +382,6 @@ export function chunkWindow(
   return { first, last, count, ...(omitted === undefined ? {} : { omitted }) };
 }
 
-/** Units of [lowest, highest] that a window [first, last] left out on each side, or undefined when none. Pure. */
 function omittedOf(
   lowest: number,
   highest: number,
@@ -540,9 +393,8 @@ function omittedOf(
 }
 
 /**
- * Move an offset inside a multi-byte character back to the character's first byte; return a boundary unchanged.
- * Retreats at most three bytes (the longest UTF-8 continuation); malformed text with longer runs is left for
- * checkCharRange to reject. The caller ensures 0 <= offset <= text length.
+ * At most three bytes back, the longest UTF-8 continuation; malformed text with longer runs is left for
+ * checkCharRange to reject.
  */
 function characterStart(text: Uint8Array, offset: number): number {
   let at = offset;
@@ -550,7 +402,6 @@ function characterStart(text: Uint8Array, offset: number): number {
   return at;
 }
 
-/** Move an offset inside a multi-byte character forward past the character; same bounds as characterStart. */
 function characterEnd(text: Uint8Array, offset: number): number {
   let at = offset;
   while (at < text.byteLength && at - offset < 3 && !isCharBoundary(text, at)) at++;
@@ -558,10 +409,8 @@ function characterEnd(text: Uint8Array, offset: number): number {
 }
 
 /**
- * start and end parameters: undefined when not given; when given they must be integers (Number.isInteger), else
- * InvalidArgument `<what> must be an integer`. Range and character boundaries are checked later: a negative integer is
- * a valid number at a wrong position, which checkCharRange refuses with NotACharBoundary (the same split as extract.ts's
- * checkCharRange), and heldChunks with InvalidArgument for a range read by whole chunks.
+ * Only the type is checked here: a negative integer is a valid number at a wrong position, which checkCharRange
+ * refuses later with NotACharBoundary.
  */
 function checkOffset(value: unknown, what: string): number | undefined {
   if (value === undefined) return undefined;
@@ -569,19 +418,7 @@ function checkOffset(value: unknown, what: string): number | undefined {
   return value;
 }
 
-/**
- * Validate readSection arguments, choose the locator used, and return a copy with defaults filled.
- * Throws InvalidArgument for non-plain objects, extra fields, invalid scopes/docId/maxTier, supplied version not a full hash or a cursor-length prefix,
- * supplied section not a non-negative safe integer, supplied start/end not integers, supplied page not a safe integer
- * >= 1, supplied chunk/before/after not non-negative safe integers, supplied from not a next as readSection writes it
- * (parseNext), version not starting with the prefix from carries, maxBytes not a safe integer, or supplied outline or
- * wholeChunks not boolean. Each argument is checked on its own, also when it is then ignored.
- * Of several locators the first of from, start/end, chunk, page and section (with wholeChunks from, chunk, page,
- * section, start/end) is used (firstLocator) and the others go to ignored, as do before and after beside from, a byte
- * range or no locator; a maxBytes below SECTION_MIN_BYTES is raised.
- * Negative or beyond-text integer start/end values are valid numbers at invalid positions: range checking throws
- * NotACharBoundary later (InvalidArgument with wholeChunks, heldChunks), as checkOffset says.
- */
+/** Each argument is checked on its own, also when it is then ignored. */
 function checkReadSectionQuery(query: unknown): CheckedSectionQuery {
   const fields = checkQueryObject(query, SECTION_FIELDS, "readSection");
   const scopes = checkScopes(fields.scopes);
@@ -622,11 +459,9 @@ function checkReadSectionQuery(query: unknown): CheckedSectionQuery {
     ...(wholeChunks ? range : []),
   ];
   const { locator, ignored: others } = firstLocator(given);
-  // A byte range is reported by the fields given, start, end or both.
   const ignored = others.flatMap((name): string[] =>
     name === "start/end" ? ["start", "end"].filter((field) => fields[field] !== undefined) : [name],
   );
-  // before and after count chunks, pages or sections; beside any other locator, or none, they have no unit.
   const windowed = locator === "chunk" || locator === "page" || locator === "section";
   if (!windowed) ignored.push(...["before", "after"].filter((name) => fields[name] !== undefined));
   if (from !== undefined && typeof version === "string" && !version.startsWith(from.version)) {
@@ -635,7 +470,7 @@ function checkReadSectionQuery(query: unknown): CheckedSectionQuery {
     );
   }
   const budget = checkBudget(fields.maxBytes, "maxBytes", SECTION_MIN_BYTES, SECTION_DEFAULT_BYTES);
-  // Default only when undefined. Do not use `?? false`: that silently accepts null as false instead of reporting invalid input.
+  // Not `?? false`: that would silently accept null as false.
   const outline = fields.outline === undefined ? false : fields.outline;
   if (typeof outline !== "boolean") throw invalidArgument("outline must be a boolean");
   return {
@@ -660,10 +495,6 @@ function checkReadSectionQuery(query: unknown): CheckedSectionQuery {
   };
 }
 
-/**
- * Parse a from value: a next exactly as readSection writes it (NEXT_PATTERN), with safe-integer offsets and start
- * below end. Throws InvalidArgument (fromInvalid) for anything else. Pure.
- */
 function parseNext(value: unknown): Continuation {
   const match = typeof value === "string" ? NEXT_PATTERN.exec(value) : null;
   const start = Number(match?.[1]);
@@ -677,21 +508,12 @@ function parseNext(value: unknown): Continuation {
   return { start, end, version };
 }
 
-/**
- * InvalidArgument for a from that is not a next readSection returned for this document: the message says what from
- * takes first, so the caller can tell a mistyped value from a stale one, then why this one does not fit.
- */
+/** Says what from takes first, so the caller can tell a mistyped value from a stale one. */
 function fromInvalid(why: string): StoreError {
   return invalidArgument(`from takes a next returned by an earlier read of this document, unchanged; ${why}`);
 }
 
-/**
- * In scopes order, find the first scope with this document in the maxTier view and not removed (document remove sets
- * deleted; a removed document is not there for any version, as it is not listed); obtain the requested version (or the
- * one version starting with the prefix from carries, or the current one), its two blob hashes, and extractor name
- * there. If that scope lacks the version, stop: do not search later scopes, since the first matching document is the
- * one selected. db is state.db inside the projector transaction. Read-only; throws no StoreError.
- */
+/** The first scope holding the document is the one selected: if it lacks the version, later scopes are not searched. */
 function pinVersion(db: DatabaseSync, query: CheckedSectionQuery): Lookup {
   const documentRow = db.prepare(
     "SELECT current_version FROM documents WHERE max_tier = ? AND scope = ? AND doc_id = ? AND deleted = 0",
@@ -735,11 +557,6 @@ function pinVersion(db: DatabaseSync, query: CheckedSectionQuery): Lookup {
   return { missing: "document" };
 }
 
-/**
- * The error for a failed version lookup. NoSuchDocument, whose details include docId, space-joined scopes, maxTier,
- * requested version (null by default) and matching scope, for a missing document or version; InvalidArgument for a
- * from whose version prefix names no version of the document (fromInvalid) or several.
- */
 function lookupError(query: CheckedSectionQuery, lookup: Exclude<Lookup, { found: PinnedVersion }>): StoreError {
   if (lookup.missing === "from") {
     return fromInvalid(`document ${query.docId} has no version starting ${query.from?.version}`);
@@ -768,13 +585,7 @@ function lookupError(query: CheckedSectionQuery, lookup: Exclude<Lookup, { found
   });
 }
 
-/**
- * Find the last character boundary in (start, limit], using extract.ts's isCharBoundary, shared with chunking and read-offset validation.
- * The caller guarantees start is a boundary and start < limit < text length. In valid UTF-8, retreat at most 3 bytes from limit;
- * the loop is bounded by limit - start iterations.
- * Throws NotUtf8 if no boundary is found before reaching start: text has four or more consecutive continuation bytes,
- * which can only come from malformed events written elsewhere.
- */
+/** No boundary means four or more continuation bytes in a row, which only malformed events written elsewhere make. */
 function lastBoundary(bytes: Uint8Array, start: number, limit: number): number {
   for (let offset = limit; offset > start; offset--) {
     if (isCharBoundary(bytes, offset)) return offset;
