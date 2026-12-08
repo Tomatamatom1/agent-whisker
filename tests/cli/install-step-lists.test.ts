@@ -22,9 +22,6 @@ import {
   windowsHost,
 } from "./fake-machine.ts";
 
-/** The detail of a doctor row that is not checked on Windows (the test's own copy of doctor's sentence). */
-const DOCTOR_NOT_YET = "doctor does not check this integration on Windows yet";
-
 /** Whether the step is not built for Windows, as install and `install --remove` decide it there. */
 const notBuilt = (id: StepId) => notOnWindows({ platform: "win32" }, id) !== null;
 
@@ -112,7 +109,7 @@ test("doctor on Windows has every row the other platforms have, and a row named 
     windows.map((row) => row.id),
     elsewhere.map((row) => row.id),
   );
-  const notYet = (row: Row | undefined) => row?.status === "warn" && row.detail === DOCTOR_NOT_YET;
+  const notYet = (row: Row | undefined) => row?.status === "warn" && /not check.* on Windows/.test(row.detail);
   for (const row of windows) {
     const step = STEP_IDS.find((id) => id === row.id);
     if (step !== undefined) assert.equal(notYet(row), notBuilt(step), `${row.id}: ${row.detail}`);

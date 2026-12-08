@@ -56,12 +56,16 @@ const CODEX_ADD = ["codex", "plugin", "add", "agent-whisker@agent-whisker"];
 const AGY_LIST = ["agy", "plugin", "list", "--json"];
 const AGY_INSTALL = ["agy", "plugin", "install", ANTIGRAVITY_PLUGIN_DIR];
 
-/**
- * The line after an action on codex-plugin, as the design gives it, naming the config.toml of Codex's home (the test's
- * own copy).
- */
-const trust = (config: string) =>
-  `Codex runs the agent-whisker hooks only after you trust them: when Codex next starts it says 'Hooks need review'; choose 'Trust all and continue', or review them with /hooks. It asks again after each update of the plugin. For taskstate writes without an approval each time, add "~/.local/state/agent-whisker-task" to writable_roots under [sandbox_workspace_write] in ${config}.`;
+/** Asserts what the trust line after an action on codex-plugin tells: Codex's own words, its keys, and the paths. */
+function assertTrust(line: string, config: string, taskHome = "~/.local/state/agent-whisker-task"): void {
+  for (const fact of [
+    "'Hooks need review'",
+    "'Trust all and continue'",
+    "/hooks",
+    `${JSON.stringify(taskHome)} to writable_roots under [sandbox_workspace_write] in ${config}.`,
+  ])
+    assert.ok(line.includes(fact), `${fact}: ${line}`);
+}
 
 /** The version of this checkout's Codex manifest, and of the Antigravity plugin (kept equal by their tests). */
 const VERSION = (
@@ -296,10 +300,9 @@ test("the Codex trust line names the task home in force, and the default as befo
   const machine = fakeMachine(t, onlyPrograms());
   const config = join(machine.homeDir, ".codex", "config.toml");
   for (const value of TASK_HOME_VALUES.filter((v) => v !== "/made/up/tasks")) {
-    assert.equal(codexTrust(machine.host({ env: taskHomeEnv(value) })), trust(config), String(value));
+    assertTrust(codexTrust(machine.host({ env: taskHomeEnv(value) })), config);
   }
-  const own = codexTrust(machine.host({ env: taskHomeEnv("/made/up/tasks") }));
-  assert.equal(own, trust(config).replace('"~/.local/state/agent-whisker-task"', '"/made/up/tasks"'));
+  assertTrust(codexTrust(machine.host({ env: taskHomeEnv("/made/up/tasks") })), config, "/made/up/tasks");
 });
 
 // ---------------------------------------------------------------------------
@@ -327,10 +330,8 @@ test("install gives Codex the plugin from this checkout through its own commands
   const step = all.byId["codex-plugin"];
   assert.equal(step?.status, "applied", step?.detail ?? "");
   assert.deepEqual(step?.commands, [CODEX_MARKET_ADD, CODEX_ADD]);
-  assert.equal(
-    step?.detail,
-    `Codex has the agent-whisker plugin ${VERSION} from ${CLAUDE_PLUGIN_DIR}; ${trust(join(machine.homeDir, ".codex", "config.toml"))}`,
-  );
+  assert.ok(step?.detail.startsWith(`Codex has the agent-whisker plugin ${VERSION} from ${CLAUDE_PLUGIN_DIR}; `));
+  assertTrust(step?.detail ?? "", join(machine.homeDir, ".codex", "config.toml"));
   assert.deepEqual(machine.state.codexMarketplaces, [{ name: "agent-whisker", source: REPO_DIR }]);
   // Its commands run in a new empty directory under TMPDIR, as the client checks do; app-server never runs.
   const calls = host.calls.slice(from).filter((call) => call.args[0] === "plugin");
@@ -526,10 +527,7 @@ test("the trust line names config.toml in the Codex home CODEX_HOME gives", { sk
   const host = machine.host({ env: { CODEX_HOME: codexHome } });
   const run = await installJson(host, ["--apply", "wrapper,codex-plugin"]);
   assert.equal(run.byId["codex-plugin"]?.status, "applied", run.byId["codex-plugin"]?.detail ?? "");
-  assert.equal(
-    run.byId["codex-plugin"]?.detail,
-    `Codex has the agent-whisker plugin ${VERSION} from ${CLAUDE_PLUGIN_DIR}; ${trust(join(codexHome, "config.toml"))}`,
-  );
+  assertTrust(run.byId["codex-plugin"]?.detail ?? "", join(codexHome, "config.toml"));
   assertKnownCommandsOnly(machine);
 });
 

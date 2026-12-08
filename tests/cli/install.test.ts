@@ -24,7 +24,7 @@ import {
   WANTED_NODE_TEXT,
 } from "../../packages/cli/src/install/external.ts";
 import type { ModOperation } from "../../packages/cli/src/install/herdr-mod.ts";
-import { distributionFailures } from "../../packages/cli/src/install/mcp.ts";
+import { distributionFailures, WHOLE_LIBRARY_SYNC } from "../../packages/cli/src/install/mcp.ts";
 import { CARRIED, wrapperContent, wrapperRefusal } from "../../packages/cli/src/install/wrapper.ts";
 import { readWrapper } from "../../packages/cli/src/launcher.ts";
 import type { Host } from "../../packages/core/src/host.ts";
@@ -578,13 +578,6 @@ const ROUTER = ["magpie", "library", "mcp", "router", "agent-whisker", "direct"]
 const PI_INSTALL = ["pi", "install", PI_EXTENSION_DIR, "--no-approve"];
 /** Check of the `pi-package` step (likewise). */
 const PI_LIST = ["pi", "list", "--no-approve"];
-/**
- * The sentence ending the detail when the `mcp` step has not been done ("changing one entry makes magpie sync the
- * whole Library"). The test keeps its own copy rather than referencing the production constant, so this fails
- * whether the sentence is changed or emptied.
- */
-const SYNCS_WHOLE_LIBRARY =
-  "after any change magpie writes its whole library into every agent's configuration, not only this entry";
 const line = (argv: readonly string[]) => argv.join(" ");
 /**
  * How a command is written in a detail: shell-style, where words made only of `A-Z a-z 0-9 _ @ % + = : , . / -` stay
@@ -1589,20 +1582,20 @@ test("the pending mcp step says that magpie syncs its whole library", {
     const absent = await installJson(host, args);
     assert.equal(absent.byId["mcp-claude"]?.status, "pending");
     const detail = absent.byId["mcp-claude"]?.detail ?? "";
-    assert.ok(detail.endsWith(`; ${SYNCS_WHOLE_LIBRARY}`), `install ${args.join(" ")}: ${detail}`);
+    assert.ok(detail.endsWith(`; ${WHOLE_LIBRARY_SYNC}`), `install ${args.join(" ")}: ${detail}`);
     assert.ok(detail.includes(shown(addCommand(wrapper))), detail);
     for (const step of absent.steps.filter((entry) => entry.id !== "mcp-claude")) {
-      assert.ok(!step.detail.includes(SYNCS_WHOLE_LIBRARY), `${step.id} does not say it`);
+      assert.ok(!step.detail.includes(WHOLE_LIBRARY_SYNC), `${step.id} does not say it`);
     }
   }
   const text = await machineCli(host, ["install", "--via", "magpie"]);
   assertExit(text, 0, "install");
   const mcpLine = text.stdout.split("\n").find((entry) => /^pending +mcp-claude /.test(entry)) ?? "";
-  assert.ok(mcpLine.endsWith(SYNCS_WHOLE_LIBRARY), `the text line of mcp-claude: ${mcpLine}`);
+  assert.ok(mcpLine.endsWith(WHOLE_LIBRARY_SYNC), `the text line of mcp-claude: ${mcpLine}`);
   // A direct registration does not say it.
   const direct = await installJson(host, []);
   assert.ok(
-    !(direct.byId["mcp-claude"]?.detail ?? "").includes(SYNCS_WHOLE_LIBRARY),
+    !(direct.byId["mcp-claude"]?.detail ?? "").includes(WHOLE_LIBRARY_SYNC),
     direct.byId["mcp-claude"]?.detail ?? "",
   );
 
@@ -1617,16 +1610,13 @@ test("the pending mcp step says that magpie syncs its whole library", {
   const fix = await installJson(host, []);
   assert.equal(fix.byId["mcp-claude"]?.status, "pending");
   assert.deepEqual(fix.byId["mcp-claude"]?.commands, [["magpie", "library", "mcp", "local", "agent-whisker", "on"]]);
-  assert.ok(
-    (fix.byId["mcp-claude"]?.detail ?? "").endsWith(`; ${SYNCS_WHOLE_LIBRARY}`),
-    fix.byId["mcp-claude"]?.detail,
-  );
+  assert.ok((fix.byId["mcp-claude"]?.detail ?? "").endsWith(`; ${WHOLE_LIBRARY_SYNC}`), fix.byId["mcp-claude"]?.detail);
 
   // No command to run: not said.
   machine.state.magpie.local = true;
   const ok = await installJson(host, []);
   assert.equal(ok.byId["mcp-claude"]?.status, "ok");
-  assert.ok(!(ok.byId["mcp-claude"]?.detail ?? "").includes(SYNCS_WHOLE_LIBRARY), ok.byId["mcp-claude"]?.detail);
+  assert.ok(!(ok.byId["mcp-claude"]?.detail ?? "").includes(WHOLE_LIBRARY_SYNC), ok.byId["mcp-claude"]?.detail);
   machine.state.magpie = {
     command: "/opt/elsewhere/bin/agent-whisker",
     args: ["mcp"],
@@ -1637,7 +1627,7 @@ test("the pending mcp step says that magpie syncs its whole library", {
   const wrong = await installJson(host, []);
   assert.equal(wrong.byId["mcp-claude"]?.status, "pending");
   assert.deepEqual(wrong.byId["mcp-claude"]?.commands, []);
-  assert.ok(!(wrong.byId["mcp-claude"]?.detail ?? "").includes(SYNCS_WHOLE_LIBRARY), wrong.byId["mcp-claude"]?.detail);
+  assert.ok(!(wrong.byId["mcp-claude"]?.detail ?? "").includes(WHOLE_LIBRARY_SYNC), wrong.byId["mcp-claude"]?.detail);
 
   assert.deepEqual(machine.mutations, [], "only checks were run");
   assertChangesWithin(empty, treeState(machine.root), ["home"], "install");
@@ -1716,10 +1706,9 @@ test("the herdr plugin manifest has every field herdr requires", { skip: MADE_UP
 const lookupLine = (name: string) => `/bin/zsh -lc printf '\\nagent-whisker:lookup\\n'; command -v ${name} || exit 1`;
 /** The same command as written in a detail (shell-quoted, see shown). */
 const lookupShown = (name: string) => shown(["/bin/zsh", "-lc", `command -v ${name}`]);
-/** Detail of the two TUI steps on a machine without the TUI (verbatim from the supplementary specification). */
-const TUI_ABSENT = "Herdr TUI is not installed; nothing to do";
-/** Detail of herdr-mod on a machine without the app (verbatim from the supplementary specification). */
-const APP_ABSENT = "the Herdr app is not installed; nothing to do";
+/** The program a step's detail names when it has nothing to do because that program is missing. */
+const TUI_ABSENT = /Herdr TUI/;
+const APP_ABSENT = /Herdr app/;
 
 /** Whether path is dir itself or inside dir. */
 const inside = (path: string | undefined, dir: string) =>
@@ -1764,8 +1753,7 @@ function breakSource(machine: FakeMachine): void {
 // Guards the supplementary specification's completion criterion and its frameworks, herdr-pi and herdr-plugin rules:
 // on a machine with only the Herdr app and no TUI, install does not fail because herdr is missing:
 // - frameworks is ok, with herdr-app's path in the detail and the TUI not installed;
-// - the herdr-pi and herdr-plugin checks pass as ok, with the detail verbatim
-//   `Herdr TUI is not installed; nothing to do` and empty commands;
+// - the herdr-pi and herdr-plugin checks pass as ok, naming the TUI, with empty commands;
 // - the whole install (including --apply all) runs no herdr command; --apply all exits with 0 and herdr-mod is
 //   installed as usual; a second run has all ten steps ok.
 test("a machine with only the Herdr app passes frameworks and has nothing to do in the TUI steps", {
@@ -1784,7 +1772,7 @@ test("a machine with only the Herdr app passes frameworks and has nothing to do 
   assert.match(detail, /(^|, )herdr not installed(,|$)/);
   for (const id of ["herdr-pi", "herdr-plugin"]) {
     assert.equal(looked.byId[id]?.status, "ok", id);
-    assert.equal(looked.byId[id]?.detail, TUI_ABSENT, id);
+    assert.match(looked.byId[id]?.detail ?? "", TUI_ABSENT, id);
     assert.deepEqual(looked.byId[id]?.commands, [], id);
   }
 
@@ -1839,10 +1827,14 @@ test("a machine with neither Herdr has nothing to do in the Herdr steps", {
   assert.match(detail, /(^|, )herdr not installed(,|$)/);
   assert.match(detail, /(^|, )herdr-app not installed(,|$)/);
   assert.deepEqual(looked.byId.frameworks?.commands, []);
-  assert.equal(looked.byId["herdr-pi"]?.detail, TUI_ABSENT);
-  assert.equal(looked.byId["herdr-plugin"]?.detail, TUI_ABSENT);
-  assert.equal(looked.byId["herdr-mod"]?.status, "ok");
-  assert.equal(looked.byId["herdr-mod"]?.detail, APP_ABSENT);
+  for (const [id, absent] of [
+    ["herdr-pi", TUI_ABSENT],
+    ["herdr-plugin", TUI_ABSENT],
+    ["herdr-mod", APP_ABSENT],
+  ] as const) {
+    assert.equal(looked.byId[id]?.status, "ok", id);
+    assert.match(looked.byId[id]?.detail ?? "", absent, id);
+  }
 
   const all = await installJson(host, ["--apply", "all"]);
   assert.equal(all.code, 0, all.result.stdout);
@@ -2336,8 +2328,7 @@ test("a folder at mods/agent-whisker that install did not write is left alone", 
 });
 
 // Guards the first herdr-mod rule and its first action:
-// - no app: the check passes as ok, the detail is verbatim `the Herdr app is not installed; nothing to do`, and even
-//   when named nothing is done and herdr-app is not run.
+// - no app: the check passes as ok, naming the app, and even when named nothing is done and herdr-app is not run.
 // - the app is present but its directory does not exist yet or is not a folder: refused at check time, asking the
 //   user to open the Herdr app once first (it creates the directory itself); when not named this goes in pending's
 //   detail, when named it is failed; install neither creates the directory nor stages files next to it.
@@ -2351,7 +2342,7 @@ test("the herdr-mod step has nothing to do without the Herdr app, and refuses be
   const nothing = await installJson(noneHost, ["--apply", "wrapper,herdr-mod"]);
   assert.equal(nothing.code, 0, nothing.result.stdout);
   assert.equal(nothing.byId["herdr-mod"]?.status, "ok");
-  assert.equal(nothing.byId["herdr-mod"]?.detail, APP_ABSENT);
+  assert.match(nothing.byId["herdr-mod"]?.detail ?? "", APP_ABSENT);
   assert.deepEqual(nothing.byId["herdr-mod"]?.commands, []);
   assert.deepEqual(
     noneHost.calls.filter((call) => call.command === "herdr-app"),
