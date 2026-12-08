@@ -6,7 +6,7 @@
 // the tests cleared; no test reads or writes the real task state.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -388,4 +388,33 @@ test("taskstate run ends a SIGTERM-resistant member with no output pipes before 
   const [recorded] = entries(run.h).filter((e) => e.kind === "run");
   assert.equal(recorded?.exit, 0);
   assert.match(run.output(), /leaving/);
+});
+
+test("list --json marks an expectation whose passing evidence went void, and why", (t) => {
+  const h = mkhome(t);
+  const T = ok(ts(h, ["open", "mark void evidence"]));
+  const [changed, failed, valid, none] = ["a target changes", "the command fails again", "it holds", "no run"].map(
+    (text) => ok(ts(h, ["expect", text])),
+  );
+  const target = join(h, "target.txt");
+  writeFileSync(target, "first\n");
+  ok(ts(h, ["run", "--for", changed ?? "", "--target", target, "--", "true"]));
+  writeFileSync(target, "second\n");
+  const flag = join(h, "flag");
+  ok(ts(h, ["run", "--for", failed ?? "", "--", `test ! -e '${flag}'`]));
+  writeFileSync(flag, "");
+  assert.equal(ts(h, ["run", "--for", failed ?? "", "--", `test ! -e '${flag}'`]).code, 1);
+  ok(ts(h, ["run", "--for", valid ?? "", "--", "true"]));
+  const list = JSON.parse(ok(ts(h, ["list", "--json"]))) as {
+    schema: number;
+    tasks: { id: string; expectations: { id: string; void: string | null }[] }[];
+  };
+  assert.equal(list.schema, 1);
+  const marks = list.tasks.find((task) => task.id === T)?.expectations.map((e) => [e.id, e.void]);
+  assert.deepEqual(marks, [
+    [changed, "changed"],
+    [failed, "failed"],
+    [valid, null],
+    [none, null],
+  ]);
 });

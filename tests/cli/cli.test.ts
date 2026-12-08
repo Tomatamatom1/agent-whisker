@@ -283,10 +283,7 @@ test("document removal is reversible, scoped, and does not rewrite the source", 
   assertExit(await run("remove"), 1, "wrong scope");
   assertExit(await run("remove", "--scope", "user"), 0, "remove");
   assert.deepEqual(jsonOf(await run("remove", "--scope", "user", "--json")), {
-    docId: doc.docId,
-    scope: "user",
-    deleted: true,
-    changed: false,
+    documents: [{ docId: doc.docId, scope: "user", deleted: true, changed: false }],
   });
   assert.match((await cli(host, ["catalog", "--cwd", app])).stdout, /no documents/);
   const search = async () =>
@@ -311,6 +308,40 @@ test("document removal is reversible, scoped, and does not rewrite the source", 
   assert.match((await read()).stdout, /blue lighthouse/);
   const current = withStore(home, (store) => store.state.document({ ...userView, docId: doc.docId }));
   assert.equal(current?.currentVersion, doc.currentVersion);
+  hosts.assertAll();
+});
+
+test("document remove and restore take several ids, in one call, and stop at the first that fails", async (t: TestContext) => {
+  const { homeDir, home, hosts } = await initialised(t);
+  const host = hosts.host({ homeDir });
+  for (const name of ["a", "b"]) fileAt(join(homeDir, "notes", `${name}.md`), `# Note ${name}\n`);
+  assertExit(await cli(host, ["ingest", join(homeDir, "notes"), "--scope", "user"]), 0, "ingest");
+  const view = { scope: "user", maxTier: "personal" } as const;
+  const ids = withStore(home, (store) => store.state.documents(view).map((doc) => doc.docId));
+  assert.equal(ids.length, 2);
+  const removed = jsonOf(await cli(host, ["document", "remove", ...ids, "--scope", "user", "--json"])) as {
+    documents: { docId: string; deleted: boolean; changed: boolean }[];
+  };
+  assert.deepEqual(
+    removed.documents.map((doc) => [doc.docId, doc.deleted, doc.changed]),
+    ids.map((id) => [id, true, true]),
+  );
+  const failed = await cli(host, [
+    "document",
+    "restore",
+    ids[0] ?? "",
+    `do_${"A".repeat(22)}`,
+    "--scope",
+    "user",
+    "--json",
+  ]);
+  assertExit(failed, 1, "restore with an unknown id");
+  assert.equal(JSON.parse(failed.stdout).error.code, "NoSuchDocument");
+  assert.deepEqual(
+    withStore(home, (store) => store.state.documents(view).map((doc) => doc.docId)),
+    [ids[0]],
+    "the id before the failing one is restored",
+  );
   hosts.assertAll();
 });
 

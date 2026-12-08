@@ -50,6 +50,30 @@ test("CLI exposes subagent parents and exact continuation", async (t: TestContex
   assert.equal(main.subagent, undefined);
 });
 
+// A listing and grouped hits carry each session's program-given id, the one taskstate records, so a caller maps it to
+// the session without reading each.
+test("sessions listings and grouped hits carry the native id that read resolves to the session", async (t: TestContext) => {
+  const { host, keyStore } = machine(t);
+  const run = (argv: string[]) => cli(host, argv, { keyStore });
+  await run(["sessions", "sync"]);
+  type Row = { session: string; nativeId: string; subagent?: true };
+  const { sessions } = jsonOf(await run(["sessions", "search", "--limit", "100", "--json"])) as { sessions: Row[] };
+  const mains = sessions.filter((row) => !row.subagent);
+  assert.ok(mains.length >= 2, "the fixtures hold several main sessions");
+  for (const row of mains) {
+    assert.equal(typeof row.nativeId, "string");
+    const read = jsonOf(await run(["sessions", "read", row.nativeId, "--tail", "1", "--json"])) as { session: string };
+    assert.equal(read.session, row.session, `${row.nativeId} reads ${row.session}`);
+  }
+  const { groups } = jsonOf(await run(["sessions", "search", "compost", "--group", "session", "--json"])) as {
+    groups: Row[];
+  };
+  assert.ok(groups.length > 0);
+  for (const group of groups) {
+    assert.equal(group.nativeId, sessions.find((row) => row.session === group.session)?.nativeId);
+  }
+});
+
 // --tail and --session pass session_read's tail and session_search's session to core; a tail the 24 KB budget cut
 // says which command reads the entries it left out.
 test("sessions read --tail reads the end and sessions search --session searches one session", async (t: TestContext) => {

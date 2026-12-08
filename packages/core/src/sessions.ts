@@ -77,7 +77,8 @@ export type SyncSessionsResult = {
  * otherwise. Previews show such entries without their envelope (shownUserText). child, only beside a task notification's origin, is the id of the subagent session that notification reports, when the store resolves it
  * (noticeFields); readSession takes it as it stands. harness is the session's stored source id: one of HARNESSES, or
  * the id of a source a newer agent-whisker has, whose sessions this code answers from the retained copy as they are.
- * firstMs, lastMs and entries are the session's, as a listing gives them. matched is present only on an entry that
+ * nativeId is the agent program's own id for the session, which taskstate records (a Claude Code subagent shares its
+ * parent's). firstMs, lastMs and entries are the session's, as a listing gives them. matched is present only on an entry that
  * holds no subquery's every word: the words of the queries it does hold (queryWords), possibly none when it holds only
  * part of a CJK word. chars is present only when excerpt shows part of the entry: the retained entry's length in
  * characters.
@@ -85,6 +86,7 @@ export type SyncSessionsResult = {
 export type SessionHit = {
   session: string;
   harness: string;
+  nativeId: string;
   cwd: string;
   title: string;
   subagent: boolean;
@@ -105,7 +107,8 @@ export type SessionHit = {
 };
 
 /**
- * Listed session with title (as shown, shownTitle), first and last entry times, and entry count; harness as on a hit.
+ * Listed session with title (as shown, shownTitle), first and last entry times, and entry count; harness and nativeId
+ * as on a hit.
  * titleMatch only on a session of a search's titled: its title holds every word of a subquery. recent, on a listing
  * without queries only: the start of the session's latest user request, one line of at most RECENT_BYTES, when the
  * title does not already begin with it (a session's topic can drift far from its title).
@@ -113,6 +116,7 @@ export type SessionHit = {
 export type SessionSummary = {
   session: string;
   harness: string;
+  nativeId: string;
   cwd: string;
   title: string;
   titleMatch?: true;

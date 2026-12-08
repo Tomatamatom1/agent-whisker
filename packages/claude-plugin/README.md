@@ -141,7 +141,7 @@ which prints one line of JSON with `"schema": 1` for programs such as `agent-whi
 each expectation, the decision `facts` prints: `runs`, `passing`, `usable`, `seenRed`, `changed`, `failed`, `reasons`
 and `canBeMet`. `show --json` gives the same and each expectation's latest conclusion, with `stale` (a run of the
 expectation was recorded after the conclusion, or the conclusion is `met` and the expectation cannot be met now) and
-`selfReview` (every run its basis names was recorded by the writer of the conclusion itself, the same session and agent, so no other writer's run stands behind it). Without `--json`, what the
+`selfReview` (every run its basis names was recorded by the writer of the conclusion itself, the same session and agent, so no other writer's run stands behind it). `list --json` marks each expectation's `void`: `changed` or `failed` when its latest passing run no longer counts and no other does, else `null`. Without `--json`, what the
 commands print is unchanged.
 
 `taskstate show [--json] --session <id>` is for a program outside the session: it prints what `show <T>` prints for the open task

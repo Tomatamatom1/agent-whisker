@@ -755,7 +755,7 @@ test("broad session search filters local commands before top 50 and preserves fi
     found.slice(0, 1),
   );
 
-  const { session, cwd, title, harness, subagent, firstMs, lastMs, entries } = found[0] as SessionHit;
+  const { session, cwd, title, harness, nativeId, subagent, firstMs, lastMs, entries } = found[0] as SessionHit;
   assert.deepEqual(env.store.searchSessions({ ...query, group: "session", limit: 1 }), {
     mode: "groups",
     syncedMs: NOW,
@@ -765,6 +765,7 @@ test("broad session search filters local commands before top 50 and preserves fi
         cwd,
         title,
         harness,
+        nativeId,
         subagent,
         firstMs,
         lastMs,

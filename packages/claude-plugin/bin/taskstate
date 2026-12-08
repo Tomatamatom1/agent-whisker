@@ -669,12 +669,15 @@ function listJson(st) {
       const marks = exps.map((E) => {
         const facts = factsFor(st, E);
         const v = conclusionJson(st, es, E, facts);
+        // void: why the latest passing run stopped counting when none counts ("changed" or "failed"), else null.
+        const latest = facts.passing.at(-1);
         return {
           id: E.id,
           core: !!E.core,
           verdict: v?.verdict ?? null,
           stale: v?.stale ?? false,
           usable: facts.usable.length,
+          void: facts.usable.length || !latest ? null : facts.changed.has(latest.id) ? "changed" : "failed",
           withdrawn: facts.withdrawn ? facts.withdrawn.id : null,
         };
       });

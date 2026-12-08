@@ -755,7 +755,8 @@ function pathPrefix(dir: string): string {
 }
 
 /** The columns of kept.sessions s and kept.files f that summaryOf reads. */
-const SUMMARY_COLUMNS = "s.id, s.harness, s.cwd, s.title, s.subagent, s.first_ms, s.last_ms, s.entries, f.gone_ms";
+const SUMMARY_COLUMNS =
+  "s.id, s.harness, s.native_id, s.cwd, s.title, s.subagent, s.first_ms, s.last_ms, s.entries, f.gone_ms";
 
 /**
  * A listed session from a row of SUMMARY_COLUMNS, with its parent resolved by parent, the caller's lookup in the same
@@ -766,6 +767,7 @@ function summaryOf(parent: ReturnType<typeof parentLookup>, row: Record<string, 
   return {
     session: String(row.id),
     harness: String(row.harness),
+    nativeId: String(row.native_id),
     cwd: String(row.cwd),
     title: shownTitle(String(row.title)),
     subagent,
@@ -1065,6 +1067,7 @@ function findEntries(db: DatabaseSync, q: CheckedSearch): { hits: SessionHit[]; 
     return {
       session,
       harness,
+      nativeId: String(row.native_id),
       cwd: String(row.cwd),
       title: shownTitle(String(row.title)),
       subagent: Number(row.subagent) === 1,
