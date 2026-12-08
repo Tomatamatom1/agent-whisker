@@ -55,6 +55,20 @@ const SECURITY_PATH = "/usr/bin/security";
 const SECURITY_NOT_FOUND = 44;
 
 /**
+ * Exit code of `security` when the login Keychain would have to ask the user and this session lets macOS ask nothing
+ * (errSecInteractionNotAllowed): 36. A process whose launchd session is Background (`launchctl managername`), as under
+ * ssh or a terminal server, gets it.
+ */
+const SECURITY_NO_INTERACTION = 36;
+
+/**
+ * What works instead of the Keychain where it answers SECURITY_NO_INTERACTION: the file implementation, which the
+ * launcher then selects for every process it starts. A process picks its key store once, when it starts, so one
+ * already running keeps asking the Keychain until it is started again.
+ */
+const FILE_KEYSTORE_INSTEAD = `macOS cannot ask the user to let this session use the login Keychain (user interaction is not allowed here, as in a session started by ssh or a terminal server); keep the key in a file key store instead (plain text in a folder only you can read; every session uses it from its next start): read -rs key && ${RERANK_ENV.key}="$key" ${KEYSTORE_ENV}="${FILE_KEYSTORE_PREFIX}<absolute folder>" agent-whisker install --apply wrapper; unset key`;
+
+/**
  * Characters allowed in an account name: starts with a letter or digit, then letters, digits, `:`, `.`, `_` and `-`,
  * at most 128 characters.
  * Why restricted: the Keychain implementation splices the account name into the command line `security -i` reads,
@@ -235,15 +249,19 @@ export function rerankKeyReader(store: KeyStore | null, now: () => number): (url
  *   the key; 44: absent, returns null.
  * - delete: `security delete-generic-password -s agent-whisker -a <account>`. 0 and 44 (already absent) both succeed.
  * Any other exit code (including null: killed on timeout; 127: failed to start) throws CliError (code KeyStore) whose
- * message names only the command and exit code, **never security's output**: get's stdout is the key, and on error
- * interactive mode may echo the line it read (key included).
+ * message names only the command and exit code, and for SECURITY_NO_INTERACTION what macOS refused and the file
+ * implementation that works instead, **never security's output**: get's stdout is the key, and on error interactive
+ * mode may echo the line it read (key included).
  * An account or key that fails ACCOUNT or SECRET throws CliError (code KeyStore) without running anything. Timeouts
  * use Host.run's default (20 seconds): security reads items it created without a prompt, so not returning in time
  * counts as failure.
  */
 export function keychainKeyStore(host: Host): KeyStore {
   const fail = (what: string, code: number | null) =>
-    new CliError("KeyStore", `${SECURITY_PATH} ${what} exited with ${code === null ? "no code (killed)" : code}`);
+    new CliError(
+      "KeyStore",
+      `${SECURITY_PATH} ${what} exited with ${code === null ? "no code (killed)" : code}${code === SECURITY_NO_INTERACTION ? `: ${FILE_KEYSTORE_INSTEAD}` : ""}`,
+    );
   return {
     get(account) {
       checkAccount(account);
@@ -268,7 +286,8 @@ export function keychainKeyStore(host: Host): KeyStore {
 }
 
 /**
- * The file implementation: plaintext, for tests and Linux, not for everyday use.
+ * The file implementation: plaintext, for tests, Linux, and a macOS session the Keychain refuses
+ * (SECURITY_NO_INTERACTION).
  *
  * - The directory dir (absolute) is created on the first set (with parents, mode 0700), then chmod 0700 (umask may
  *   have cleared owner bits). An existing directory keeps its permissions: it must be a directory with no group or

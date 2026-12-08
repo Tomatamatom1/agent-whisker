@@ -45,6 +45,7 @@ import {
   stateFields,
 } from "@agent-whisker/service";
 import {
+  CliError,
   type Command,
   type CommandContext,
   counted,
@@ -244,18 +245,22 @@ function switchText(value: string | undefined): string {
  * keptKeyText for the kept one against the first stage's URL (unless it is kept for the choice stage's address, where
  * it is sent), or on Windows without a key store (it has no default) where the key comes from; and a warning for a
  * model DeepSeek retired (RETIRED_MODELS). The key store is read again for its origin, since the probe's read answers
- * with a key or none; a read that fails adds nothing, as the probe's reason already says the key could not be read.
+ * with a key or none (core does not look at what the read threw). A read that fails with the key store's own CliError
+ * (code KeyStore: the Keychain refused in this session, security failing, an exposed key file, a stored text of
+ * another form) adds its message, which carries no key, stored text or program output, last, as it may end in a
+ * command; any other error adds nothing.
  */
 function rerankNotes(ctx: CommandContext): { warn: boolean; text: string } {
   const url = ctx.host.env[RERANK_ENV.url];
   const choiceUrl = ctx.host.env[RERANK_ENV.choiceUrl]?.trim() ? ctx.host.env[RERANK_ENV.choiceUrl] : undefined;
   const plain = [plainHttpText(url), plainHttpText(choiceUrl)].filter((part) => part !== "").join("; ");
   let kept: KeptRerankKey | null = null;
+  let unreadable = "";
   if (ctx.host.env[RERANK_ENV.key] === undefined && ctx.keyStore !== null) {
     try {
       kept = getRerankKey(ctx.keyStore);
-    } catch {
-      kept = null;
+    } catch (error) {
+      if (error instanceof CliError && error.code === "KeyStore") unreadable = error.message;
     }
   }
   const forChoice = kept !== null && choiceUrl !== undefined && kept.origin === rerankOrigin(choiceUrl);
@@ -265,8 +270,10 @@ function rerankNotes(ctx: CommandContext): { warn: boolean; text: string } {
       : "";
   const retired = RETIRED_MODELS.has(ctx.host.env[RERANK_ENV.model]?.trim() ?? "") ? RETIRED_TEXT : "";
   return {
-    warn: plain !== "" || retired !== "",
-    text: [plain, retired, forChoice ? "" : keptKeyText(kept, url), fromEnv].filter((part) => part !== "").join("; "),
+    warn: plain !== "" || retired !== "" || unreadable !== "",
+    text: [plain, retired, forChoice ? "" : keptKeyText(kept, url), fromEnv, unreadable]
+      .filter((part) => part !== "")
+      .join("; "),
   };
 }
 
