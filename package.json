@@ -36,7 +36,7 @@
   "packageManager": "pnpm@11.5.2",
   "scripts": {
     "release": "node scripts/release.ts",
-    "test": "node --test \"tests/**/*.test.ts\"",
+    "test": "node scripts/test.ts",
     "docs:parity": "node --test tests/readme-parity.prepush.ts",
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
