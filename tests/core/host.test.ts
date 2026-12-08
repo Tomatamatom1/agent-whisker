@@ -174,7 +174,7 @@ test("systemHost runs a command without a shell, feeds its input, and kills it a
 // prints what it received.
 test("systemHost keeps the rerank key out of the programs it runs and keeps it for itself", {
   skip: SHELL_STUB,
-}, (t) => {
+}, async (t) => {
   const dir = tempDir(t);
   const stub = join(dir, "claude");
   writeFileSync(
@@ -196,6 +196,13 @@ test("systemHost keeps the rerank key out of the programs it runs and keeps it f
   }
   assert.equal(host.env[RERANK_ENV.key], "made-up-rerank-key", "reranking in this process still reads it");
   const received = host.run(stub, ["plugin", "list"], { timeoutMs: 5_000 });
+  assert.ok(host.probe);
+  assert.deepEqual(await host.probe(stub, ["plugin", "list"], { cwd: dir, timeoutMs: 5_000 }), received);
+  assert.equal((await host.probe(join(dir, "missing"), [], { cwd: dir, timeoutMs: 5_000 })).code, 127);
+  assert.equal(
+    (await host.probe(host.execPath, ["-e", "setInterval(() => {}, 1000)"], { cwd: dir, timeoutMs: 100 })).code,
+    null,
+  );
   assert.equal(received.code, 0, received.stderr);
   assert.equal(received.stdout, "key=unset url=http://127.0.0.1:9/v1/rerank");
 });

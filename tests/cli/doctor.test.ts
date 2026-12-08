@@ -2,7 +2,7 @@
 // and synthetic configuration; every run checks that no command that changes installation state was called.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
@@ -273,6 +273,31 @@ test("doctor reports the programs and the node each entry point runs on", {
   for (const made of [bare, machine]) assertKnownCommandsOnly(made);
 });
 
+test("doctor uses the owning pi manifest and falls back for a different bin entry", {
+  skip: MADE_UP_MACOS,
+}, async (t) => {
+  const machine = fakeMachine(t);
+  const pkg = join(machine.sys, "node_modules", "@earendil-works", "pi-coding-agent");
+  const entry = fileAt(join(pkg, "dist", "cli.js"), "#!/usr/bin/env node\n");
+  const path = join(machine.sys, "npm-pi");
+  symlinkSync(entry, path);
+  machine.state.frameworks.pi = { path, version: "8.1.0" };
+  for (const [bin, version, calls] of [
+    ["dist/cli.js", "8.0.0", 0],
+    ["other.js", "8.1.0", 1],
+  ] as const) {
+    fileAt(
+      join(pkg, "package.json"),
+      JSON.stringify({ name: "@earendil-works/pi-coding-agent", version: "8.0.0", bin: { pi: bin } }),
+    );
+    const host = machine.host();
+    const result = await machineCli(host, ["doctor", "--json"]);
+    const frameworks = (JSON.parse(result.stdout).checks as CheckJson[]).find((row) => row.id === "frameworks");
+    assert.ok(frameworks?.detail.includes(version));
+    assert.equal(host.calls.filter((call) => call.command === path && call.args[0] === "--version").length, calls);
+  }
+});
+
 // A launcher that runs an installed package (main.js) is install's own; once that package is gone (a Node version
 // manager removes it with its Node), every entry point fails, so doctor fails the row; and npm's own link found first
 // on the login shell's PATH runs without the launcher's Node and settings, which doctor says, with the order to set.
@@ -350,11 +375,11 @@ test("doctor changes nothing", { skip: MADE_UP_MACOS }, async (t: TestContext) =
     assert.deepEqual(treeState(machine.root), before, `doctor changed a file on ${what}`);
     assert.deepEqual(machine.mutations, [], `doctor ran a command that changes ${what}`);
     for (const call of host.calls.slice(callsBefore)) {
-      // Only the two cold-start probes get more than ten seconds; this fixture uses file-backed keys.
+      // A catalogue refresh must not hold the report for the install timeout.
       const cold =
         (basename(call.command) === "codex" && call.args.join(" ") === "plugin list --json") ||
         call.args.join(" ") === "library mcp show agent-whisker";
-      assert.equal(call.timeoutMs, cold ? 120_000 : 10_000, `${call.command} ${call.args.join(" ")}`);
+      assert.equal(call.timeoutMs, cold ? 2_000 : 10_000, `${call.command} ${call.args.join(" ")}`);
     }
     check?.();
     assertKnownCommandsOnly(machine);

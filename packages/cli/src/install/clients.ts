@@ -5,7 +5,7 @@
 // only through its own command, and its registration is read through that command or, where that would start other
 // servers, through the file it documents. dsh has no such command: its row is a patch row, read and written by dsh.ts.
 import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
-import { join, posix, sep } from "node:path";
+import { isAbsolute, join, posix, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
   HARNESS_NAMES,
@@ -19,8 +19,10 @@ import {
 } from "@agent-whisker/core";
 import { errnoText } from "../command.ts";
 import {
+  type Answer,
   ask,
   CHECK_TIMEOUT_MS,
+  commandAnswer,
   exitedText,
   LAUNCHER_NAME,
   PI_PROGRAM,
@@ -258,14 +260,39 @@ export function lookClient(host: Host, row: CommandRow, launcher: string, node?:
     const where = check.path(host);
     return "why" in where ? { kind: "unknown", why: where.why } : readMcpFile(where.path, check.sameName);
   }
-  return inEmptyDir(host, (cwd) => {
-    const answer = ask(host, check.argv, CHECK_TIMEOUT_MS, cwd);
-    if (answer.kind === "silent") return { kind: "unknown", why: answer.why };
-    const look = check.read(answer.code, answer.stdout, answer.stderr, mcpArgv(host, launcher, node));
-    if (look !== null) return look;
-    const why = answer.code === 0 ? unrecognised(check.argv) : exitedText(check.argv, answer);
-    return { kind: "unknown", why };
-  });
+  return inEmptyDir(host, (cwd) =>
+    clientAnswer(check, ask(host, check.argv, CHECK_TIMEOUT_MS, cwd), mcpArgv(host, launcher, node)),
+  );
+}
+
+function clientAnswer(check: Extract<ClientCheck, { kind: "command" }>, answer: Answer, wanted: string[]): ClientLook {
+  if (answer.kind === "silent") return { kind: "unknown", why: answer.why };
+  const look = check.read(answer.code, answer.stdout, answer.stderr, wanted);
+  if (look !== null) return look;
+  const why = answer.code === 0 ? unrecognised(check.argv) : exitedText(check.argv, answer);
+  return { kind: "unknown", why };
+}
+
+/** Keep the empty working directory until the client has finished. */
+export async function probeClient(
+  host: Host,
+  row: CommandRow,
+  path: string,
+  launcher: string,
+  node?: string,
+): Promise<ClientLook> {
+  const check = row.check;
+  if (host.probe === undefined || check.kind === "file") return lookClient(host, row, launcher, node);
+  const cwd = mkdtempSync(join(tempBase(host), `${LAUNCHER_NAME}-client-`));
+  try {
+    const result = await host.probe(isAbsolute(path) ? path : row.program, check.argv.slice(1), {
+      cwd,
+      timeoutMs: CHECK_TIMEOUT_MS,
+    });
+    return clientAnswer(check, commandAnswer(result, check.argv, CHECK_TIMEOUT_MS), mcpArgv(host, launcher, node));
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
 }
 
 /**

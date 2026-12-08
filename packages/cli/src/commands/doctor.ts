@@ -9,7 +9,7 @@
 // command that starts a server or opens a connection is run (codex app-server is not, so Codex's hook trust is not
 // read).
 import { existsSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, win32 } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, win32 } from "node:path";
 import {
   type AgentsSetting,
   EMBED_ENV,
@@ -21,6 +21,7 @@ import {
   type HarnessStatus,
   type Host,
   initCreatesStore,
+  isPlainObject,
   oneLine,
   openStore,
   POPPLER_NEEDED,
@@ -81,6 +82,7 @@ import {
   lookClient,
   mcpArgv,
   type PatchRow,
+  probeClient,
   runsLauncher,
 } from "../install/clients.ts";
 import {
@@ -184,7 +186,9 @@ export const doctorCommand: Command = {
   checksIntegrity: true,
   async run(ctx) {
     parseCommandArgs(ctx.args, {}, { min: 0, max: 0 });
-    const checks = runChecks(ctx);
+    // Install can wait for a cold catalogue refresh. An interactive diagnostic needs a prompt answer.
+    const host = { ...ctx.host, coldCheckMs: 2_000 };
+    const checks = await runChecks({ ...ctx, host });
     const rerank = await probeRerank(ctx.host);
     const notes = rerank.state === "ok" || rerank.state === "failed" ? rerankNotes(ctx) : { warn: false, text: "" };
     const found =
@@ -435,16 +439,8 @@ const RETIRED_MODELS: ReadonlySet<string> = new Set(["deepseek-chat", "deepseek-
 /** The rerank row's warning for a model in RETIRED_MODELS. */
 const RETIRED_TEXT = "deepseek-chat and deepseek-reasoner were retired; use deepseek-flash or deepseek-v4-pro";
 
-/**
- * The twenty-two basic checks, ending with convert and sessions; the caller appends rerank; on Windows, windowsChecks.
- * Each command in the login shell is looked up once (lookupOnce) and shared by frameworks, pi, the client and unit rows
- * and herdr-mod, and every program among PROGRAMS runs at the path found there (runFound); Magpie's entry is read once
- * (magpieOnce) for all client rows, and the login shell's node once for pi and hook-node. The wrapper check reads the
- * Node the launcher names, and the client rows and service use it to report which Node they run on; the unit rows
- * tell the rules row which programs' units give the rule block's text. An unexpected error inside a check (say, no
- * permission to read a file) becomes that check's warn rather than aborting doctor.
- */
-function runChecks(ctx: CommandContext): CheckReport[] {
+/** Share per-run lookups and keep the displayed order independent of when each client answers. */
+async function runChecks(ctx: CommandContext): Promise<CheckReport[]> {
   if (ctx.host.platform === "win32") return windowsChecks(ctx);
   const lookup = lookupOnce(ctx.host);
   const host = runFound(ctx.host, lookup, PROGRAMS);
@@ -475,13 +471,9 @@ function runChecks(ctx: CommandContext): CheckReport[] {
   }
   const wrapperFacts = guarded("wrapper", () => wrapperCheck(host, wrapper, lookup));
   const wrapperNode = "node" in wrapperFacts ? wrapperFacts.node : null;
-  const clients = CLIENTS.map((row) => ({
-    row,
-    report: guarded(clientStepId(row), () =>
-      clientCheck(host, row, lookup(row.program), magpie.get(), wrapper, wrapperNode, ctx.agents),
-    ),
-  }));
-  const served = new Set(clients.filter(({ report }) => "served" in report && report.served).map(({ row }) => row.id));
+  const pending = Promise.all(
+    CLIENTS.map((row) => clientReport(host, row, lookup, magpie.get, wrapper, wrapperNode, ctx.agents)),
+  );
   const units: Units = { on: new Set(), claude: null };
   const unit = (id: string, check: () => UnitRow): CheckReport =>
     guarded(id, () => {
@@ -490,10 +482,11 @@ function runChecks(ctx: CommandContext): CheckReport[] {
       if (made.claude !== undefined) units.claude = made.claude;
       return { status: made.status, detail: made.detail };
     });
-  // The unit rows, one per program in table order (unitChecks), made before the rows that precede them in the result,
-  // so that the programs' commands run in this sequence; the rules row reads what they found (units).
+  // Check the units while the independent MCP listings are in flight.
   const unitRow = unitChecks(ctx, host, wrapper, versionOf);
   const unitReports = CLIENTS.map((row) => unit(row.unit.step, () => unitRow[row.id](lookup(row.program))));
+  const clients = await pending;
+  const served = new Set(clients.filter((report) => report.served).map((report) => report.client));
   return [
     guarded("frameworks", () => frameworksCheck(lookup, ctx.agents, versionOf, host.platform)),
     guarded("cli", () => cliCheck(host)),
@@ -503,7 +496,7 @@ function runChecks(ctx: CommandContext): CheckReport[] {
         ? { status: "ok" as const, detail: offStatement(PI_PROGRAM, ctx.agents) }
         : piCheck(host, lookup(PI_PROGRAM), shellNode),
     ),
-    ...clients.map(({ report }) => ({ id: report.id, status: report.status, detail: report.detail })),
+    ...clients.map(({ id, status, detail }) => ({ id, status, detail })),
     ...unitReports,
     guarded("hook-node", () => hookNodeCheck(host, lookup(CLIENT.claude.program), ctx.agents, shellNode)),
     guarded("rules", () => rulesCheck(host, lookup, served, ctx.agents, units)),
@@ -529,7 +522,7 @@ const NOT_ON_WINDOWS = "doctor does not check this integration on Windows yet";
  * or at a program found through that shell is a warn with NOT_ON_WINDOWS and runs nothing; cli, store, convert and
  * sessions are checked as elsewhere, and service says it is macOS only.
  */
-function windowsChecks(ctx: CommandContext): CheckReport[] {
+async function windowsChecks(ctx: CommandContext): Promise<CheckReport[]> {
   const notYet = (id: string): CheckReport => ({ id, status: "warn", detail: NOT_ON_WINDOWS });
   const lookup = lookupOnce(ctx.host);
   const host = runFound(ctx.host, lookup, PROGRAMS);
@@ -544,12 +537,11 @@ function windowsChecks(ctx: CommandContext): CheckReport[] {
     guarded("cli", () => cliCheck(ctx.host)),
     { id: "wrapper", status: wrapper.status, detail: wrapper.detail },
     notYet("pi"),
-    ...CLIENTS.map((row) => {
-      const report = guarded(clientStepId(row), () =>
-        clientCheck(host, row, lookup(row.program), magpie.get(), launcher, wrapperNode, ctx.agents),
-      );
-      return { id: report.id, status: report.status, detail: report.detail };
-    }),
+    ...(
+      await Promise.all(
+        CLIENTS.map((row) => clientReport(host, row, lookup, magpie.get, launcher, wrapperNode, ctx.agents)),
+      )
+    ).map(({ id, status, detail }) => ({ id, status, detail })),
     ...CLIENTS.map((row) =>
       row.unit.windows
         ? guarded(row.unit.step, () => unitCheck(unitRow[row.id](lookup(row.program))))
@@ -806,12 +798,36 @@ function herdrModCheck(ctx: CommandContext, app: Lookup): { status: CheckStatus;
   };
 }
 
-/**
- * A program's version: the first line of `<path> --version` stdout, minus a leading `<name> ` (magpie and herdr print
- * `<name> <version>`, pi and agy only the version) so the name does not appear twice in the message. No answer,
- * non-zero exit or no output: { why }.
- */
+/** Follow npm's link to the pi package whose bin entry owns this executable. */
+function piPackageVersion(path: string): string | undefined {
+  if (!isAbsolute(path)) return;
+  try {
+    const entry = realpathSync(path);
+    const owner = /^(.*[\\/]node_modules[\\/](@earendil-works|@mariozechner)[\\/]pi-coding-agent)[\\/]/.exec(entry);
+    if (!owner?.[1]) return;
+    const manifestPath = join(owner[1], "package.json");
+    const stat = statSync(manifestPath);
+    if (!stat.isFile() || stat.size > 64 * 1024) return;
+    const manifest: unknown = JSON.parse(readHead(manifestPath, stat.size).toString("utf8"));
+    if (
+      isPlainObject(manifest) &&
+      manifest.name === `${owner[2]}/pi-coding-agent` &&
+      isPlainObject(manifest.bin) &&
+      typeof manifest.bin.pi === "string" &&
+      resolve(owner[1], manifest.bin.pi) === entry &&
+      typeof manifest.version === "string" &&
+      /^\d+\.\d+\.\d+[0-9A-Za-z.+-]*$/.test(manifest.version)
+    )
+      return manifest.version;
+  } catch {
+    // Custom layouts and unreadable manifests use the program's own answer.
+  }
+  return undefined;
+}
+
 function frameworkVersion(host: Host, name: string, path: string): { version: string } | { why: string } {
+  const version = name === PI_PROGRAM ? piPackageVersion(path) : undefined;
+  if (version !== undefined) return { version };
   const argv = [path, "--version"];
   const answer = ask(host, argv, CHECK_TIMEOUT_MS);
   if (answer.kind === "silent") return { why: answer.why };
@@ -1065,30 +1081,38 @@ function piCheck(
  *   install would write and the client's remove command; a registration that cannot be read is warn.
  * found is the program's lookup, magpie the run's view of Magpie's entry, node the launcher's Node when readable.
  */
-function clientCheck(
+async function clientReport(
   host: Host,
   row: ClientRow,
-  found: Lookup,
-  magpie: MagpieView,
+  lookup: (name: string) => Lookup,
+  magpie: () => MagpieView,
   wrapper: string,
   node: NodeInfo | null,
   agents: AgentsSetting,
-): { status: CheckStatus; detail: string; served: boolean } {
-  const checked = clientCheckOn(host, row, found, magpie, wrapper, node, agents);
-  // A row whose entry nobody has seen the program run on Windows (windowsUnverified) says so there.
-  if (host.platform !== "win32" || row.windowsUnverified !== true) return checked;
-  return { ...checked, detail: `${checked.detail}; ${NOT_VERIFIED_ON_WINDOWS}` };
+): Promise<CheckReport & { client: ClientId; served: boolean }> {
+  const id = clientStepId(row);
+  const client = row.id;
+  try {
+    const checked = await clientCheckOn(host, row, lookup(row.program), magpie, wrapper, node, agents);
+    const detail =
+      host.platform === "win32" && row.windowsUnverified === true
+        ? `${checked.detail}; ${NOT_VERIFIED_ON_WINDOWS}`
+        : checked.detail;
+    return { id, client, ...checked, detail };
+  } catch (error) {
+    return { id, client, served: false, status: "warn", detail: `could not check: ${errorText(error)}` };
+  }
 }
 
-function clientCheckOn(
+async function clientCheckOn(
   host: Host,
   row: ClientRow,
   found: Lookup,
-  magpie: MagpieView,
+  getMagpie: () => MagpieView,
   wrapper: string,
   node: NodeInfo | null,
   agents: AgentsSetting,
-): { status: CheckStatus; detail: string; served: boolean } {
+): Promise<{ status: CheckStatus; detail: string; served: boolean }> {
   // On Windows the entry names the Node the launcher pins, which is not always the one doctor runs on.
   const wanted = mcpArgv(host, wrapper, node?.path);
   if (!agents.ok) {
@@ -1102,6 +1126,7 @@ function clientCheckOn(
     return { status: "ok", detail: offClientText(host, row, found, wrapper, node?.path, agents), served: false };
   if (found.kind === "missing") return { status: "ok", detail: `${row.program} is not installed`, served: false };
   if (found.kind === "unknown") return { status: "warn", detail: found.why, served: false };
+  const magpie = getMagpie();
   if (row.kind === "patch") return dshCheck(host, row, magpie, wrapper, node);
   if (magpie.kind === "unknown") {
     return { status: "warn", detail: `could not tell whether Magpie serves ${row.name}: ${magpie.why}`, served: false };
@@ -1128,14 +1153,15 @@ function clientCheckOn(
     const route = entry.hub === "direct" ? "direct" : "shared through the MCP router (not direct)";
     const detail = `${row.name} gets it through Magpie: ${MAGPIE} runs ${command} on ${on}, ${route}, for ${entry.agents.join(", ")}`;
     if (entry.hub === "direct") return { status: "ok", detail, served: true };
-    if (lookClient(host, row, wrapper, node?.path).kind !== "present") return { status: "warn", detail, served: true };
+    if ((await probeClient(host, row, found.path, wrapper, node?.path)).kind !== "present")
+      return { status: "warn", detail, served: true };
     return {
       status: "warn",
       detail: `${detail}; ${row.name} also has its own ${SERVER_NAME} entry, so it gets every tool twice, as ${row.tools}… and again through Magpie's router; keep one: ${shellLine(ROUTER_DIRECT)}, or ${shellLine(row.remove)}`,
       served: true,
     };
   }
-  const look = lookClient(host, row, wrapper, node?.path);
+  const look = await probeClient(host, row, found.path, wrapper, node?.path);
   if (look.kind === "unknown") return { status: "warn", detail: look.why, served: false };
   const step = `${LAUNCHER_NAME} install --apply ${clientStepId(row)}`;
   if (look.kind === "absent") {

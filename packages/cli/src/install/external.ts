@@ -135,10 +135,21 @@ export type Answer =
  * start": Host's convention is code 127 when a command is not found. The login-shell probes turn a missing inner
  * command into exit 1 so it is not mistaken for a missing shell.
  */
-export function ask(host: Host, argv: readonly string[], timeoutMs: number, cwd?: string, shown = argv): Answer {
+export function ask(
+  host: Host & { coldCheckMs?: number },
+  argv: readonly string[],
+  timeoutMs: number,
+  cwd?: string,
+  shown = argv,
+): Answer {
+  if (timeoutMs === COLD_CHECK_TIMEOUT_MS) timeoutMs = host.coldCheckMs ?? timeoutMs;
   const [command, ...args] = argv;
   if (command === undefined) throw new Error("ask needs a command");
   const result = host.run(command, args, cwd === undefined ? { timeoutMs } : { timeoutMs, cwd });
+  return commandAnswer(result, shown, timeoutMs);
+}
+
+export function commandAnswer(result: ReturnType<Host["run"]>, shown: readonly string[], timeoutMs: number): Answer {
   if (result.code === null) {
     return { kind: "silent", why: `${shellLine(shown)} did not finish within ${timeoutMs / 1000} s`, started: true };
   }
@@ -420,6 +431,7 @@ export function loginNode(host: Host): LoginNode {
  * unrecognised). Read-only: `node --version` runs no script.
  */
 export function nodeVersionAt(host: Host, path: string): { version: string } | { why: string } {
+  if (samePath(path, host.execPath, host.platform === "win32")) return { version: host.nodeVersion };
   const argv = [path, "--version"];
   const answer = ask(host, argv, CHECK_TIMEOUT_MS);
   if (answer.kind === "silent") return { why: answer.why };

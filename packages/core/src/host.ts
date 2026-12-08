@@ -2,7 +2,7 @@
 // implementation systemHost; and data-directory resolution.
 // Uses only Node built-ins; converters, reranking and optional I/O observers are injected by callers, so this
 // file depends on no other package.
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { closeSync, openSync, readdirSync, statSync } from "node:fs";
 import { constants, homedir, hostname } from "node:os";
 import { isAbsolute, join, win32 } from "node:path";
@@ -74,6 +74,12 @@ export type Host = {
     args: readonly string[],
     options?: { input?: string; timeoutMs?: number; cwd?: string; maxOutputBytes?: number },
   ): { code: number | null; stdout: string; stderr: string };
+  /** An independent read-only listing on POSIX, with the same child environment as run. */
+  probe?(
+    command: string,
+    args: readonly string[],
+    options: { cwd: string; timeoutMs: number },
+  ): Promise<ReturnType<Host["run"]>>;
   /** Starts a program that outlives this process and returns at once: detached, no console window, no pipes, stdin closed,
    *  the environment of run. options.cwd: the child's working directory (default: this process's; on Windows a working
    *  directory cannot be removed while a process lives in it, so a long-lived child is given a folder of nobody's).
@@ -236,8 +242,9 @@ export function systemHost(): Host {
   Object.freeze(env);
   const childEnv: Record<string, string | undefined> = { ...env };
   for (const name of WITHHELD_ENV) delete childEnv[name];
+  const platform = platformOf(process.platform);
   const host: Host = {
-    platform: platformOf(process.platform),
+    platform,
     ...(process.getuid ? { uid: process.getuid() } : {}),
     env,
     homeDir: homedir(),
@@ -247,6 +254,7 @@ export function systemHost(): Host {
     nodeVersion: process.versions.node,
     now: () => Date.now(),
     run: (command, args, options) => runCommand(childEnv, command, args, options),
+    ...(platform === "win32" ? {} : { probe: posixProbe(childEnv) }),
     startDetached: (command, args, options) => startDetached(childEnv, command, args, options),
     spawnMcpWorker({ agents } = {}) {
       const entry = process.argv[1];
@@ -290,6 +298,29 @@ export function systemHost(): Host {
     tty: systemTty(),
   };
   return Object.freeze(host);
+}
+
+/** Overlap independent diagnostic listings without passing the project's secrets to them. */
+function posixProbe(env: NodeJS.ProcessEnv): NonNullable<Host["probe"]> {
+  return (command, args, { cwd, timeoutMs }) =>
+    new Promise((resolve) => {
+      const child = execFile(
+        command,
+        args,
+        { cwd, env, timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: RUN_OUTPUT_MAX_BYTES },
+        (error, stdout, stderr) => {
+          const code = error ? error.code : 0;
+          if (typeof code === "number") {
+            resolve({ code, stdout, stderr });
+          } else if (error?.signal || error?.killed || code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+            resolve({ code: null, stdout, stderr });
+          } else {
+            resolve({ code: RUN_NOT_STARTED_CODE, stdout: "", stderr: "" });
+          }
+        },
+      );
+      child.stdin?.end();
+    });
 }
 
 /**
