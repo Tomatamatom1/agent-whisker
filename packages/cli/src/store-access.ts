@@ -13,7 +13,7 @@ export const VIEW_MAX_TIER: Tier = "personal";
  * openStore options: yieldCheck is false, because CLI commands run synchronously to completion and the yield timer
  * could never fire meanwhile; the check before each call (MaintenanceInProgress when maintenance is requested) still
  * runs. check is ctx.checksIntegrity, as the command declares: only the journal-writing ingest and project run
- * quick_check (they do not touch index.db, so it covers only journal.db and state.db); read commands (search, read,
+ * quick_check of journal.db, the truth they write; read commands (search, read,
  * catalog, index) skip it, since running it on every command slowed a search from tens of milliseconds to half a second.
  * observers comes from ctx.observers unchanged and applies only to the handle this command opens; omitted means none.
  * Throws openStore's errors (NotAStore → runCli returns 3; MaintenanceInProgress, Corrupt, StoreTooNew, … → 1).

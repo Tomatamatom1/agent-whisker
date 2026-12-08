@@ -1952,7 +1952,7 @@ function storeCheck(ctx: CommandContext): { status: CheckStatus; detail: string 
   }
   let opened: { identity: ReturnType<ReturnType<typeof openStore>["identity"]>; index: string; failed: number };
   try {
-    // check takes its default (quick_check): doctor's checksIntegrity is true, since checking integrity is its job.
+    // Opening quick-checks the truth. The reads below touch index.db and derived/sessions.db, and no table of state.db.
     const store = openStore({ home, yieldCheck: false, agents: ctx.agents });
     try {
       const identity = store.identity();
