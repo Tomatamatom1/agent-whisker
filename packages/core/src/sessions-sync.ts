@@ -1,10 +1,6 @@
-// store.syncSessions: collects every source's session files into the retained copy, truth/sessions.db (a grown file
-// resumed from its checkpoint, what is retained kept where a program reduced its records, missing parent links
-// backfilled), and catches the derived session index up with it; and what sessions-read.ts runs of it: for a read's
-// refresh, the collection of one file, marking it gone and the index update of its session; for a forget, the erase.
-// Missing sources and shorter reparses never lose retained dialogue, and rows a newer agent-whisker wrote are left
-// as they are. A session written again gets a new session key and one contiguous range of entries, so that an older
-// process catches its index up or rebuilds it; the derived index stores only tokens and ranges.
+// store.syncSessions and the collection steps a read's refresh reuses. Missing sources and shorter reparses never
+// lose retained dialogue, and rows a newer agent-whisker wrote are left as they are. A session written again gets a
+// new session key and one contiguous range of entries, so that an older process catches its index up or rebuilds it.
 
 import { isAbsolute } from "node:path";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
@@ -61,14 +57,7 @@ import { checkQueryObject } from "./validation.ts";
 // store.syncSessions
 // ---------------------------------------------------------------------------
 
-/**
- * Collect every session source's files from its absolute root, in table order, backfill missing parent links by each
- * row's rule, and catch up the derived index. Rows a newer agent-whisker wrote (standingOf) are left alone. Return
- * collection counts and missing roots. Hold the handle's maintenance shared lock; do not write sources or the journal.
- * Opening truth/sessions.db read-write upgrades a version-1 file (openKeptSessionsDb). Throw InvalidArgument, Busy,
- * Corrupt, StoreTooNew (truth/sessions.db newer than this code, also when met in a write transaction), or the
- * original filesystem error.
- */
+/** Opening truth/sessions.db read-write upgrades a version-1 file. */
 export function storeSyncSessions(ctx: CallContext, roots: SessionRoots): SyncSessionsResult {
   const checked = asArgumentCheck(() => checkRoots(roots));
   const off = offSources(ctx);
@@ -125,9 +114,8 @@ export function storeSyncSessions(ctx: CallContext, roots: SessionRoots): SyncSe
 }
 
 /**
- * Install or extend session_links under the caller's write transaction.
- * checked_* identifies the last inspected source with no parent ID. Add only
- * nullable columns so older writers naming the first three columns still work.
+ * checked_* identifies the last inspected source with no parent id. Add only nullable columns so older writers naming
+ * the first three columns still work.
  */
 function installLinks(db: DatabaseSync): void {
   db.exec(`CREATE TABLE IF NOT EXISTS session_links(
@@ -149,11 +137,7 @@ const LINK_CHECK_COLUMNS = [
   ["checked_stamp", "TEXT"],
 ] as const;
 
-/**
- * Links do not cascade so older writers can replace dialogue without deleting
- * them. Write in the caller's transaction. Older databases without the table
- * remain readable.
- */
+/** Links do not cascade so older writers can replace dialogue without deleting them. */
 function saveLinks(db: DatabaseSync, id: string, links: SessionLinks): void {
   if (!hasLinks(db) || (links.parentNativeId === undefined && links.agentId === undefined)) return;
   db.prepare(`INSERT INTO session_links(id, parent_native_id, agent_id) VALUES (?, ?, ?)
@@ -161,30 +145,22 @@ function saveLinks(db: DatabaseSync, id: string, links: SessionLinks): void {
     agent_id = COALESCE(excluded.agent_id, agent_id)`).run(id, links.parentNativeId ?? null, links.agentId ?? null);
 }
 
-/**
- * Install or extend session_prefixes under the caller's write transaction: the nullable column title, the source's
- * titles in the parsed prefix as JSON (SourceTitles), added as installLinks adds its columns. A checkpoint without it
- * (written by older code, or where only a read refreshed the session) is not resumed.
- */
+/** A checkpoint without a title (older code, or only a read refreshed the session) is not resumed. */
 function installPrefixes(db: DatabaseSync): void {
   db.exec(KEPT_SESSION_PREFIXES_DDL);
   if (!hasPrefixTitles((sql) => db.prepare(sql))) db.exec("ALTER TABLE session_prefixes ADD COLUMN title TEXT");
 }
 
-/** Check for session_prefixes. Only sync creates it; without it, reparse fully. */
+/** Only sync creates it; without it, reparse fully. */
 export function hasPrefixes(prepare: (sql: string) => StatementSync): boolean {
   return prepare("SELECT 1 FROM sqlite_schema WHERE name = 'session_prefixes' AND type = 'table'").get() !== undefined;
 }
 
-/** Check for session_prefixes.title, which only sync adds (installPrefixes); false without the table. */
 function hasPrefixTitles(prepare: (sql: string) => StatementSync): boolean {
   return prepare("SELECT 1 FROM pragma_table_info('session_prefixes') WHERE name = 'title'").get() !== undefined;
 }
 
-/**
- * Which retained subagents sync backfills: those of `path` rows, and of `source` rows while their source is present
- * ("0" when no row backfills). Ids are lowercase letters and digits, so they need no quoting.
- */
+/** Ids are lowercase letters and digits, so they need no quoting. */
 const BACKFILLED =
   SESSION_SOURCES.filter((source) => source.backfill !== "none")
     .map(({ id, backfill }) =>
@@ -193,12 +169,8 @@ const BACKFILLED =
     .join(" OR ") || "0";
 
 /**
- * Backfill missing parent links and remove orphaned links. Requires session_links
- * and no active caller transaction. Follow each row's backfill rule: a `path` row
- * reads files.rel; a `source` row checks the actual source (sourceLinks), since a shortened source
- * may not have replaced dialogue. A row a newer agent-whisker wrote (standingOf) is
- * left alone. Read files outside the write transaction, then recheck both source
- * and retained row before saving. Skip the write transaction if nothing changed.
+ * A `source` row checks the actual source, since a shortened source may not have replaced dialogue. Files are read
+ * outside the write transaction, so source and retained row are checked again before saving.
  */
 function backfillLinks(db: DatabaseSync, off: readonly Harness[]): void {
   const rows = db
@@ -246,10 +218,6 @@ function backfillLinks(db: DatabaseSync, off: readonly Harness[]): void {
   });
 }
 
-/**
- * Require exactly one root per row, each an absolute path, and return a copy. Translate
- * invalid input to InvalidArgument; the first offending id in table order is named.
- */
 function checkRoots(roots: unknown): SessionRoots {
   const fields = checkQueryObject(roots, new Set(HARNESSES), "syncSessions");
   const out: Partial<Record<Harness, string>> = {};
@@ -263,11 +231,7 @@ function checkRoots(roots: unknown): SessionRoots {
   return out as SessionRoots;
 }
 
-/**
- * Mark the retained file id at path gone at now, unless its source is present or its row was written by a newer
- * agent-whisker (standingOf), both checked again under the write lock: a source may be restored, and a newer process may
- * collect the row, after the caller read it. Return whether the row was marked. Throws as inKeptWriteTx does.
- */
+/** Both checks run again under the write lock: a source may be restored, or a newer process collect the row. */
 export function markGone(db: DatabaseSync, id: string, path: string, now: number): boolean {
   if (sourcePresent(path)) return false;
   return inKeptWriteTx(db, () => {
@@ -279,16 +243,13 @@ export function markGone(db: DatabaseSync, id: string, path: string, now: number
   });
 }
 
-/** Whether a and b are the same path or a plain/compressed (.zst) sibling pair of the same session file. */
 function sameOrZstSibling(a: unknown, b: string): boolean {
   return a === b || a === `${b}.zst` || `${String(a)}.zst` === b;
 }
 
 /**
- * Whether the retained row already holds this version of the file: its stamp, at the source's current revision; or a
- * version rejected as shorter, under any revision (the kinds of entry the retained copy knows are counted the same
- * under a later one, so the same bytes would be rejected again), including a compressed `.zst` sibling when the plain
- * source is gone. Neither holds once the source disappeared and returned.
+ * A version rejected as shorter counts under any revision: the kinds of entry the retained copy knows are counted the
+ * same under a later one, so the same bytes would be rejected again.
  */
 function wasScanned(row: Record<string, unknown> | undefined, file: SessionFile): boolean {
   if (row === undefined) return false;
@@ -312,15 +273,9 @@ function wasScanned(row: Record<string, unknown> | undefined, file: SessionFile)
 type CollectOutcome = { status: "unchanged" | "missing" } | { status: "parsed"; previousKey: number | undefined };
 
 /**
- * Collect one source file of harness into truth/sessions.db: unchanged when forgotten, written by a newer agent-whisker
- * (left alone, whatever the file holds) or already held (wasScanned); else resumed or parsed in full. A record source's
- * file already held is still asked for its facts, updated in place when only they changed, and for a tail it held back
- * before, which is then resumed (recheckSessionFile). Parse outside the transaction. Compare with the prior row inside
- * the transaction so a concurrent replacement or forget is not overwritten, keep what is retained at the positions of
- * records the program reduced (keepRetained), and never replace a retained copy by a parse with fewer entries
- * (mayReplace). Reuse the sync's statement cache to avoid recompiling lookups for unchanged files. missing: the file is
- * gone or, for a record source, cannot be read this round; the caller marks it gone only when it is not present.
- * Throws StoreTooNew from a write transaction that finds truth/sessions.db newer, Busy, or the original filesystem error.
+ * A record source's file already held is still asked for its facts and for a tail it held back before. Parsing runs
+ * outside the transaction, and the prior row is compared again inside it so a concurrent replacement or forget is not
+ * overwritten. missing: gone, or for a record source unreadable this round; the caller marks it gone only when absent.
  */
 export function collectFile(
   db: DatabaseSync,
@@ -404,11 +359,9 @@ export function collectFile(
 }
 
 /**
- * Whether a parsed file sync has not kept before is a session already forgotten under another id, as when its file
- * moved: a forgotten main session of the same source has its native id. A Claude Code subagent session shares its
- * parent's native id, so the subagents of a forgotten main session match too. When it is, record the file's id in
- * forgotten as well, so later syncs pass over the file before parsing it, and undo takes both back. In the caller's
- * write transaction.
+ * A new file may be a forgotten session under another id, as when its file moved. A Claude Code subagent session
+ * shares its parent's native id, so the subagents of a forgotten main session match too. The new id is recorded as
+ * forgotten as well, so later syncs pass over the file before parsing it, and undo takes both back.
  */
 function forgottenElsewhere(db: DatabaseSync, parsed: ParsedFile): boolean {
   const session = parsed.session;
@@ -426,11 +379,7 @@ function forgottenElsewhere(db: DatabaseSync, parsed: ParsedFile): boolean {
   return true;
 }
 
-/**
- * Return a resume checkpoint only for a file on the same live source, grown when grows (a line file, which only
- * grows), with matching parser revision, no rejected shortening, and prefix metadata matching the retained session and
- * parsed offset, titles included. Otherwise return null. Pure; resumeSessionFile verifies the digest against the file.
- */
+/** resumeSessionFile verifies the digest against the file. */
 function resumePointOf(row: Record<string, unknown>, file: SessionFile, grows: boolean): ResumePoint | null {
   const titles = titlesOf(row.p_title);
   if (
@@ -461,7 +410,6 @@ function resumePointOf(row: Record<string, unknown>, file: SessionFile, grows: b
   };
 }
 
-/** The SourceTitles a checkpoint's title column holds, or null when it holds none (absent, NULL or not such JSON). */
 function titlesOf(value: unknown): SourceTitles | null {
   if (typeof value !== "string") return null;
   try {
@@ -478,12 +426,9 @@ function titlesOf(value: unknown): SourceTitles | null {
 }
 
 /**
- * Combine retained and new entries under the authoritative database's write lock.
- * Allocate a new session key and contiguous row range so older processes can
- * catch up without deleting another session's index rows. Retained entries get
- * since 1: a resumed parse is never compared by since, since resuming needs the
- * source's current revision. The title is chosen again from the titles carried on
- * from the checkpoint and every entry.
+ * A new session key and contiguous row range let older processes catch up without deleting another session's index
+ * rows. Retained entries get since 1: a resumed parse is never compared by since, as resuming needs the source's
+ * current revision.
  */
 function combineKeptPrefix(
   db: DatabaseSync,
@@ -515,7 +460,6 @@ function combineKeptPrefix(
   };
 }
 
-/** The entries retained under session key, in order, with since 1: the kinds every retained row holds so far. */
 function keptEntries(db: DatabaseSync, key: number): ParsedEntry[] {
   return db
     .prepare(
@@ -538,12 +482,8 @@ function keptEntries(db: DatabaseSync, key: number): ParsedEntry[] {
 }
 
 /**
- * A full parse with what is retained kept at the positions of records the program reduced in place (ParsedFile.reduced):
- * there, the retained entries stand as they are wherever each of the parse's entries at that position can be one of
- * them (sameRecord), and the parse's entries stand where one cannot, since the record at that key is then another
- * Done before mayReplace compares the parse with the retained copy, since a
- * reduction does not lower the number of entries. old is the retained file row, read in the caller's write
- * transaction. Pure apart from reading old's entries.
+ * At a record the program reduced in place, the retained entries stand wherever the parse's entries there can be them
+ * (sameRecord); where one cannot, the record at that key is another and the parse's entries stand.
  */
 function keepRetained(
   db: DatabaseSync,
@@ -590,10 +530,8 @@ function keepRetained(
 }
 
 /**
- * Whether kept, retained at a reduced record's position, can be what the reduced record still gives as made: the same
- * role and origin, and the same text (what a reduction leaves of a message is whole), or for a tool call the same tool,
- * the reduction having removed its arguments (made's text is then the tool's name alone). Entries hold no call id, so
- * two calls of one tool at one position are not told apart. Pure.
+ * A reduction leaves a message whole but strips a tool call down to the tool's name. Entries hold no call id, so two
+ * calls of one tool at one position are not told apart.
  */
 function sameRecord(kept: ParsedEntry, made: ParsedEntry): boolean {
   if (kept.role !== made.role || kept.origin !== made.origin) return false;
@@ -601,11 +539,8 @@ function sameRecord(kept: ParsedEntry, made: ParsedEntry): boolean {
 }
 
 /**
- * Update in place what a record source's own index says about a session sync already holds, where it says something
- * other than what is retained: title, working directory, subagent flag and links. Nothing is cleared that the index no
- * longer names, the session keeps its session_key, and the index of entries is untouched (none of these is in it).
- * before is the file row read before the facts were; nothing is written when it changed meanwhile. Opens a write
- * transaction only when something differs. Throws StoreTooNew or Busy from the write transaction.
+ * Nothing the program's index no longer names is cleared, and the session keeps its session_key, as none of these
+ * facts is in the session index.
  */
 function refreshFacts(
   db: DatabaseSync,
@@ -647,11 +582,9 @@ function refreshFacts(
 }
 
 /**
- * Record the next resume checkpoint, with the source's titles in the parsed prefix, under the authoritative write
- * lock if the table exists. Clear it when mtime supplied any timestamp (a later mtime would change those entries in a
- * full reparse), when a web lookup waits for its result at the end of the prefix (a resumed parse would not know the
- * call it belongs to), or when the table has no title column yet (a read refreshed the session before any sync
- * installed it).
+ * No checkpoint when mtime supplied any timestamp (a later mtime would change those entries in a full reparse), when a
+ * web lookup waits for its result at the end of the prefix (a resumed parse would not know the call it belongs to), or
+ * before any sync installed the title column.
  */
 function savePrefix(
   db: DatabaseSync,
@@ -684,7 +617,6 @@ function savePrefix(
   );
 }
 
-/** Insert entries starting at ordinal first under the authoritative write lock. */
 function insertEntries(db: DatabaseSync, key: number, first: number, entries: readonly ParsedEntry[]): void {
   const insert =
     db.prepare(`INSERT INTO entries(session_key, ordinal, role, ts_ms, line_start, line_bytes, part, text, cut, origin)
@@ -706,11 +638,8 @@ function insertEntries(db: DatabaseSync, key: number, first: number, entries: re
 }
 
 /**
- * Replace a source with its complete parsed entries and resume checkpoint under
- * the authoritative write lock, at its source's revision. Never reuse row IDs
- * that a stale index may hold. collected_ms stays as it was when the source's
- * size and modification time did not change, so that collecting again after a
- * revision change does not make every such session look newly collected.
+ * Never reuses row ids a stale index may hold. collected_ms stays when the source's size and mtime did not change, so
+ * collecting again after a revision change does not make every such session look newly collected.
  */
 function replaceKeptFile(db: DatabaseSync, id: string, rel: string, parsed: ParsedFile, now: number): void {
   const prior = db.prepare("SELECT size, mtime_us, collected_ms FROM files WHERE id = ?").get(id);
@@ -757,15 +686,11 @@ function replaceKeptFile(db: DatabaseSync, id: string, rel: string, parsed: Pars
   savePrefix(db, id, key, parsed);
 }
 
-/**
- * The session index's revision as session_meta's rev records it: TOKENIZER_REV, a slash, and the Unicode version of
- * the Node that built the index. The retained database tracks parser revisions by file.
- */
 function currentRev(): string {
   return `${TOKENIZER_REV}/${process.versions.unicode ?? ""}`;
 }
 
-/** Write a status value. FTS can leave last_insert_rowid outside Number's safe range. */
+/** FTS can leave last_insert_rowid outside Number's safe range. */
 function setMeta(db: DatabaseSync): StatementSync {
   const statement = db.prepare(
     "INSERT INTO session_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -774,11 +699,7 @@ function setMeta(db: DatabaseSync): StatementSync {
   return statement;
 }
 
-/**
- * Lock the derived database before taking an authoritative read snapshot so
- * concurrent syncs cannot overwrite a new index with old data. Do not write truth.
- * optimize: end the transaction with an FTS5 optimize (eraseFromSessionIndex).
- */
+/** Locks the index before the retained snapshot so concurrent syncs cannot overwrite a new index with old data. */
 function syncSessionIndex(index: DatabaseSync, kept: DatabaseSync, now: number, optimize = false): void {
   inWriteTx(index, () =>
     inReadTx(kept, () => {
@@ -807,11 +728,10 @@ function syncSessionIndex(index: DatabaseSync, kept: DatabaseSync, now: number, 
 }
 
 /**
- * syncSessionIndex for a forget, so that no file of the index holds the forgotten sessions' tokens afterwards: a
- * delete from this contentless table only marks its rows, and their tokens stay in the segments until they merge, so
- * the transaction ends with an optimize, which merges every segment into one; secure_delete overwrites the pages the
- * rewrite frees; a TRUNCATE checkpoint then empties the write-ahead log, which still holds the old pages. The optimize
- * rewrites the whole index, about a second for 3,000 sessions (77 MB). Restores the connection's secure_delete.
+ * A delete from this contentless FTS5 table only marks its rows, and their tokens stay in the segments until they
+ * merge, so an optimize merges every segment, secure_delete overwrites the freed pages, and a TRUNCATE checkpoint
+ * empties the WAL that still holds them. The optimize rewrites the whole index: about a second for 3,000 sessions
+ * (77 MB).
  */
 export function eraseFromSessionIndex(index: DatabaseSync, kept: DatabaseSync, now: number): void {
   const was = index.prepare("PRAGMA main.secure_delete").get()?.secure_delete;
@@ -824,10 +744,6 @@ export function eraseFromSessionIndex(index: DatabaseSync, kept: DatabaseSync, n
   }
 }
 
-/**
- * Update one session's FTS rows and range in an index write transaction and
- * authoritative read snapshot.
- */
 function sessionIndexWriter(index: DatabaseSync, kept: DatabaseSync) {
   const remove = index.prepare("DELETE FROM entry_fts WHERE rowid BETWEEN ? AND ?");
   const untrack = index.prepare("DELETE FROM indexed_sessions WHERE session_key = ?");
@@ -854,7 +770,7 @@ function sessionIndexWriter(index: DatabaseSync, kept: DatabaseSync) {
   };
 }
 
-/** Refresh only the requested session. Leave index creation or rebuild to normal sync. */
+/** Leaves index creation or rebuild to sync. */
 export function refreshIndexedSession(
   ctx: CallContext,
   kept: DatabaseSync,
@@ -887,17 +803,14 @@ export function refreshIndexedSession(
   });
 }
 
-/** The files.parser_rev value of a file that source parses now. Pure. */
 function parserRevOf(source: SessionSource): string {
   return `s${source.rev}`;
 }
 
 /**
- * Whether a full parse may replace a retained copy of revision rev holding count entries: it has at least as many
- * entries of the kinds that revision knew (ParsedEntry.since at most rev). The source only appends to its file, so
- * fewer means the file was shortened or replaced, and the retained copy is the one to keep. Revision 0, a stored value
- * that does not parse, is compared as 1, the oldest revision there is: a copy of unknown kinds is never replaced by a
- * parse that would count none of its own. Under equal revisions every entry counts, the rule sessions always had. Pure.
+ * Counts only entries of the kinds revision rev knew. The source only appends to its file, so fewer means it was
+ * shortened or replaced, and the retained copy is the one to keep. An unparsable revision (0) is compared as 1, so a
+ * copy of unknown kinds is never replaced by a parse that would count none of its own.
  */
 function mayReplace(parsed: ParsedFile, rev: number, count: number): boolean {
   const known = Math.max(rev, 1);

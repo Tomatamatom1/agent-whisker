@@ -9,7 +9,6 @@ const CALL_HEAD = /^\S+ (?=[{[])/u;
 /** What may stand outside a JSON string, besides the structural characters: whitespace, a number, a literal. */
 const BARE = /\s+|-?[0-9][0-9.eE+-]*|true|false|null/uy;
 
-/** A JSON string's run of characters without an escape or its closing quote. */
 const PLAIN = /[^"\\]+/uy;
 
 const ESCAPES: Readonly<Record<string, string>> = {
@@ -23,13 +22,7 @@ const ESCAPES: Readonly<Record<string, string>> = {
   t: "\t",
 };
 
-/**
- * The text of a kept tool call as an answer shows it: its name, then its arguments with every string as its own
- * characters, without quotes or escapes; the pairs of a top-level object as `key: value` joined by ` · `, nested
- * objects and arrays in their braces and brackets with `, ` between items. A call cut when it was kept shows what it
- * holds, an escape cut short left out. Any other text, a call whose arguments are not JSON included, is returned as it
- * is. Pure.
- */
+/** A call cut when it was kept shows what it holds. Text whose arguments are not JSON is returned as it is. */
 export function shownCall(text: string): string {
   const head = CALL_HEAD.exec(text);
   if (head === null) return text;
@@ -68,10 +61,7 @@ export function shownCall(text: string): string {
   return parts.join("");
 }
 
-/**
- * The characters of the JSON string whose body starts at from, and where its closing quote ends; at the end of text
- * when it was cut there, without an escape cut short. null for an escape JSON has not.
- */
+/** A string cut short ends at the end of text, without an escape cut short. null for an escape JSON has not. */
 function jsonString(text: string, from: number): { value: string; end: number } | null {
   const value: string[] = [];
   let at = from;
