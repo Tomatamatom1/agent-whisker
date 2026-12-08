@@ -5,7 +5,7 @@
 // parses text meant for people: an answer that is not JSON, or JSON of a schema it does not know, is an error.
 import type { Host } from "@agent-whisker/core";
 
-/** A call's answer: the parsed JSON, or why it failed (the error line's code and message, and the exit code). */
+/** A call's answer: the parsed JSON, or why it failed (the error's code and message, and the exit code). */
 export type CallResult =
   | { ok: true; json: unknown; text: string }
   | { ok: false; code: string; message: string; exit: number };
@@ -21,12 +21,11 @@ export type Runner = {
 /** How runCli is reached: passed in by the command, so this file does not import run.ts (which imports the command). */
 type EmbeddedCli = (argv: readonly string[], host: Host) => Promise<number>;
 
-/** The first `error: <code>: <message>` line of stderr, or Internal with the whole text. */
-function errorOf(stderr: string, exit: number): { ok: false; code: string; message: string; exit: number } {
-  const match = /^error: ([A-Za-z]+): (.*)$/mu.exec(stderr) ?? /^taskstate: (.*)$/mu.exec(stderr);
+/** taskstate's `taskstate: <message>` line on stderr, or Internal with the whole text. */
+function taskstateError(stderr: string, exit: number): { ok: false; code: string; message: string; exit: number } {
+  const match = /^taskstate: (.*)$/mu.exec(stderr);
   if (match === null) return { ok: false, code: "Internal", message: stderr.trim() || `exit ${exit}`, exit };
-  if (match.length === 2) return { ok: false, code: "Taskstate", message: match[1] ?? "", exit };
-  return { ok: false, code: match[1] ?? "Internal", message: match[2] ?? "", exit };
+  return { ok: false, code: "Taskstate", message: match[1] ?? "", exit };
 }
 
 /**
@@ -54,9 +53,15 @@ export function hostRunner(host: Host, run: EmbeddedCli, taskstatePath: string, 
             ? [...argv, "--json", "--cwd", cwd]
             : [...argv.slice(0, sep), "--json", "--cwd", cwd, ...argv.slice(sep)];
         const exit = await run(full, inner);
-        // A command may fail and still answer JSON on stdout (doctor exits 1 when a check fails): the answer counts.
-        if (exit !== 0 && out.join("").trim() === "") return errorOf(err.join(""), exit);
-        return parsed(out.join(""));
+        // A failure answers `{ schema, error: { code, message } }`; a command may also fail and still answer its
+        // result (doctor exits 1 when a check fails): that answer counts.
+        const result = parsed(out.join(""));
+        const error = result.ok ? (result.json as { error?: unknown } | null)?.error : undefined;
+        if (typeof error === "object" && error !== null) {
+          const { code, message } = error as { code?: unknown; message?: unknown };
+          return { ok: false, code: String(code), message: String(message), exit };
+        }
+        return result;
       }),
     taskstate: (argv, json) =>
       single(async () => {
@@ -64,7 +69,7 @@ export function hostRunner(host: Host, run: EmbeddedCli, taskstatePath: string, 
           cwd,
           timeoutMs: 15_000,
         });
-        if (answer.code !== 0) return errorOf(answer.stderr, answer.code ?? 1);
+        if (answer.code !== 0) return taskstateError(answer.stderr, answer.code ?? 1);
         if (!json) return { ok: true, json: null, text: answer.stdout };
         const result = parsed(answer.stdout);
         if (result.ok && (result.json as { schema?: unknown } | null)?.schema !== 1)

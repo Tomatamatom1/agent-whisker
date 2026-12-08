@@ -21,6 +21,12 @@ import type { KeyStore } from "./keystore.ts";
 export const EXIT = { ok: 0, failure: 1, usage: 2, notInitialised: 3 } as const;
 
 /**
+ * The version of every --json line, its first key. Adding a field keeps it; it is bumped only when an existing field
+ * changes meaning.
+ */
+const JSON_SCHEMA = 1;
+
+/**
  * What a command receives when it runs. runCli builds it and passes it to Command.run; commands never fetch the
  * environment themselves.
  *
@@ -132,17 +138,11 @@ export class CliError extends Error {
 }
 
 /**
- * An error's line on stderr, with a trailing newline:
- * - UsageError: `error: Usage: <message>`;
- * - StoreError: `error: <code>: <message>`;
- * - CliError: `error: <code>: <message>`;
- * - anything else: `error: Internal: <message>` (error.message; a non-Error value is converted to a string).
- * A given prefix goes before the message (ingest uses it to name the file: `error: NotUtf8: /a/b.md: …`). Newlines in
- * the message become spaces so it stays one line; other control characters become `?` (displayField), since messages
- * may carry file names, arguments and other outside text.
- * The stack and cause are not written: a person only needs the sentence. No side effects.
+ * An error as a person or a --json caller sees it: describeError's code and message, the message with the command's
+ * own option names (grep's -A/-B and -F, sessions' --cwd-prefix and --role) in place of core's parameter names, after
+ * prefix when one is given (ingest names the file with it). No side effects.
  */
-export function errorLine(error: unknown, prefix?: string, command?: string): string {
+function shownError(error: unknown, prefix?: string, command?: string): { code: string; message: string } {
   const { code, message: original } = describeError(error);
   let message = original;
   if (code === "InvalidArgument") {
@@ -160,8 +160,25 @@ export function errorLine(error: unknown, prefix?: string, command?: string): st
           "--role must be dialogue, user, assistant, tool or all",
         );
   }
-  const said = prefix === undefined ? message : `${prefix}: ${message}`;
-  return `error: ${code}: ${displayField(oneLine(said))}\n`;
+  return { code, message: prefix === undefined ? message : `${prefix}: ${message}` };
+}
+
+/**
+ * An error's line on stderr, `error: <code>: <message>` (shownError's) with a trailing newline. Newlines in the message
+ * become spaces so it stays one line; other control characters become `?` (displayField), since messages may carry
+ * file names, arguments and other outside text. No side effects.
+ */
+export function errorLine(error: unknown, prefix?: string, command?: string): string {
+  const { code, message } = shownError(error, prefix, command);
+  return `error: ${code}: ${displayField(oneLine(message))}\n`;
+}
+
+/**
+ * The --json line of a failed command, `{"schema":1,"error":{"code","message"}}` (shownError's, the message as is).
+ * runCli writes it to stdout, where a --json caller reads every answer. No side effects.
+ */
+export function errorJson(error: unknown, command?: string): string {
+  return `${JSON.stringify({ schema: JSON_SCHEMA, error: shownError(error, undefined, command) })}\n`;
 }
 
 /**

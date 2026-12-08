@@ -3,7 +3,16 @@
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { type Host, initCreatesStore, type OpenStoreOptions, resolveHome, StoreError } from "@agent-whisker/core";
-import { type Command, type CommandContext, displayField, EXIT, errorLine, exitCodeOf, UsageError } from "./command.ts";
+import {
+  type Command,
+  type CommandContext,
+  displayField,
+  EXIT,
+  errorJson,
+  errorLine,
+  exitCodeOf,
+  UsageError,
+} from "./command.ts";
 import { commands } from "./commands/index.ts";
 import { nudgeCommand } from "./commands/nudge.ts";
 import { versionCommand } from "./commands/version.ts";
@@ -45,7 +54,7 @@ const GLOBAL_OPTIONS = {
  * - options.keyStore: see RunCliOptions.
  * - options.observers: handle observers for this embedded call; see RunCliOptions.
  * Returns the exit code: 0 success; 1 failure; 2 usage error; 3 data directory not initialised. Never throws: every
- * error becomes one line on stderr and an exit code.
+ * error becomes one line on stderr and an exit code, and with --json also errorJson's line on stdout.
  * Side effects: the command's own; writes to host.out and host.err. Never calls process.exit() (the entry point only
  * sets process.exitCode).
  *
@@ -66,8 +75,10 @@ const GLOBAL_OPTIONS = {
 export async function runCli(argv: readonly string[], host: Host, options: RunCliOptions = {}): Promise<number> {
   let command: Command | undefined;
   let home: string | undefined;
+  let json = jsonAsked(argv);
   try {
     const split = splitArguments(argv);
+    json = split.json;
     if (split.name === undefined || split.name === "help") {
       host.out(split.name === "help" ? helpFor(split.args) : generalHelp());
       return EXIT.ok;
@@ -101,6 +112,7 @@ export async function runCli(argv: readonly string[], host: Host, options: RunCl
     };
     return await command.run(ctx);
   } catch (error) {
+    if (json) host.out(errorJson(error, command?.name));
     host.err(errorLine(error, undefined, command?.name));
     if (error instanceof UsageError) host.err(usageBlock(command));
     else if (initRemedies(error, home)) host.err("run: agent-whisker init\n");
@@ -119,6 +131,15 @@ export async function runCli(argv: readonly string[], host: Host, options: RunCl
 function initRemedies(error: unknown, home: string | undefined): boolean {
   if (!(error instanceof StoreError) || error.code !== "NotAStore" || home === undefined) return false;
   return initCreatesStore(home);
+}
+
+/**
+ * Whether argv asks for --json, for an error splitArguments throws before it can say: a bare `--json` before any `--`.
+ */
+function jsonAsked(argv: readonly string[]): boolean {
+  if (!Array.isArray(argv)) return false;
+  const end = argv.indexOf("--");
+  return (end === -1 ? argv : argv.slice(0, end)).includes("--json");
 }
 
 /** splitArguments' result: the command name (undefined when absent), the arguments for the command, and the three global options. */

@@ -226,6 +226,7 @@ test("the runner keeps a JSON answer a failing command still printed (doctor exi
   const failing = hostRunner(
     fakeHost({ homeDir: "/nowhere" }),
     async (_argv, host) => {
+      host.out('{"schema":1,"error":{"code":"NotAStore","message":"no store"}}\n');
       host.err("error: NotAStore: no store\n");
       return 3;
     },

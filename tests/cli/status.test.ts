@@ -269,7 +269,9 @@ test("status never fails on a store it cannot use, and creates nothing", async (
   const failed = await cli(host, ["status", "--json"], { keyStore });
   assertExit(failed, 1, "status with an unreadable service state");
   assert.match(failed.stderr, /^error: Internal: [^\n]+\n$/);
-  assert.equal(failed.stdout, "");
+  const answer = JSON.parse(failed.stdout);
+  assert.equal(answer.schema, 1);
+  assert.equal(answer.error.code, "Internal");
   rmSync(join(home, "run"), { recursive: true });
 
   for (const { what, code, setup, undo } of cases) {

@@ -32,6 +32,23 @@ import {
   tempRoot,
 } from "./cli-helpers.ts";
 
+/**
+ * A failed call's stdout: with --json (code given), one line `{ schema: 1, error: { code, message } }`; without it
+ * (code null), nothing.
+ */
+function assertJsonError(stdout: string, code: string | null): void {
+  if (code === null) {
+    assert.equal(stdout, "");
+    return;
+  }
+  assert.ok(stdout.endsWith("\n") && !stdout.slice(0, -1).includes("\n"), `one line: ${stdout}`);
+  const value = JSON.parse(stdout);
+  assert.deepEqual(Object.keys(value), ["schema", "error"]);
+  assert.equal(value.schema, 1);
+  assert.equal(value.error.code, code);
+  assert.equal(typeof value.error.message, "string");
+}
+
 // ---------------------------------------------------------------------------
 // Usage notation (the Command.usage convention in command.ts)
 // ---------------------------------------------------------------------------
@@ -140,25 +157,26 @@ test("every command reports usage errors with exit code 2 and an uninitialised h
     for (const line of usageLines(command)) {
       const argv = sampleArgv(command, line);
 
-      // Unknown option: 2, the error line is followed by the command's usage; stdout is empty; no data directory is created.
+      // Unknown option: 2, the error line is followed by the command's usage; stdout is empty, or with --json the error
+      // object; no data directory is created.
       for (const extra of [["--no-such-option"], ["--json", "--no-such-option"]]) {
         const bad = await cli(host, [...argv, ...extra], { keyStore });
         assertExit(bad, 2, `${argv.join(" ")} ${extra.join(" ")}`);
         assert.match(bad.stderr, USAGE_LINE, `the error line of ${argv.join(" ")}`);
         assert.ok(bad.stderr.includes("--no-such-option"), `the error names the option: ${bad.stderr}`);
         assert.ok(bad.stderr.includes(line), `the usage of ${command.name} follows the error line: ${bad.stderr}`);
-        assert.equal(bad.stdout, "");
+        assertJsonError(bad.stdout, extra.includes("--json") ? "Usage" : null);
         assert.equal(existsSync(home), false, `${argv.join(" ")} created the data directory`);
       }
 
-      // Commands that need a data directory: 3 on a nonexistent one, with `run: agent-whisker init`; with or without --json,
-      // the error goes only to stderr.
+      // Commands that need a data directory: 3 on a nonexistent one, with `run: agent-whisker init` on stderr; with
+      // --json the error object on stdout as well.
       if (command.needsStore) {
         for (const extra of [[], ["--json"]]) {
           const missing = await cli(host, [...argv, ...extra], { keyStore });
           assertExit(missing, 3, `${argv.join(" ")} ${extra.join(" ")} on an uninitialised home`);
           assert.match(missing.stderr, NOT_A_STORE);
-          assert.equal(missing.stdout, "");
+          assertJsonError(missing.stdout, extra.includes("--json") ? "NotAStore" : null);
           assert.equal(existsSync(home), false, `${argv.join(" ")} created the data directory`);
         }
       }
@@ -169,6 +187,11 @@ test("every command reports usage errors with exit code 2 and an uninitialised h
   const before = await cli(host, ["--json", "--cwd", root, "catalog"], { keyStore });
   assertExit(before, 3, "--json --cwd <dir> catalog");
   assert.match(before.stderr, NOT_A_STORE);
+  assertJsonError(before.stdout, "NotAStore");
+  // A usage error found before the command name still answers --json.
+  const early = await cli(host, ["--json", "--no-such-option", "catalog"], { keyStore });
+  assertExit(early, 2, "--json --no-such-option catalog");
+  assertJsonError(early.stdout, "Usage");
   const missingCwd = await cli(host, ["catalog", "--cwd"], { keyStore });
   assertExit(missingCwd, 2, "--cwd without a directory");
   assert.match(missingCwd.stderr, USAGE_LINE);
