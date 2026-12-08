@@ -489,8 +489,10 @@ export type Store = {
   searchSessions(query: SessionSearchQuery): SessionSearchResult;
   /**
    * Count the sessions, main and subagent (main only with subagents false), with a shown entry of any role holding
-   * every word of one of the queries as searchSessions reads them, within projectCwd's sessions when given and without
-   * exceptSession's entries, and the latest such entry's time (storeCountSessions). Read-only, as searchSessions.
+   * every word of one of the queries as searchSessions reads them, or with files in their place naming one of the files
+   * at a path boundary as searchSessions' file keeps them (a Windows path a tool call's JSON arguments escape included),
+   * within projectCwd's sessions when given and without exceptSession's entries, and the latest such entry's time
+   * (storeCountSessions). Read-only, as searchSessions.
    * Throw InvalidArgument, StoreTooNew, Busy, or Corrupt.
    */
   countSessions(query: SessionCountQuery): SessionCount;

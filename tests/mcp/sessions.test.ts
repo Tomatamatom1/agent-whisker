@@ -1273,6 +1273,57 @@ test("session_read puts each result under its own call and marks an error", asyn
   await client.end();
 });
 
+// One tool call answered by 256 short result blocks: read at that call with results, even the outputs emptied take
+// more than the budget as JSON, so the answer leaves out outputs from the end until it fits, the default budget and an
+// explicit max_bytes alike, and keeps the entry at names whole, with the note on the cut.
+test("session_read at a call with 256 short outputs stays within max_bytes and keeps the call", async (t: TestContext) => {
+  const lib = library(t);
+  const outputs = Array.from({ length: 256 }, (_, i) => ["toolResult", "c1", `receipt-${i} ok`] as const);
+  writePi(lib.homeDir, "fan-out", [
+    ["user", "Gather every receipt."],
+    ["assistant", [toolCall("c1", { path: "receipts" })]],
+    ...outputs,
+    ["assistant", "All receipts are in."],
+  ]);
+  withStore(lib.home, (store) => store.syncSessions(sessionRoots({}, lib.homeDir)));
+  const client = startServer(t, lib.host(lib.elsewhere));
+  await client.initialize();
+  type Read = { items: WideItem[]; note?: string };
+  const call = async (args: Record<string, unknown>) => {
+    const outcome = await client.call("session_read", { session: "fan-out", at: 1, results: true, ...args });
+    assert.equal(outcome.isError, false, outcome.text);
+    return { size: Buffer.byteLength(outcome.text, "utf8"), answer: outcome.value as Read };
+  };
+  const { answer: roomy } = await call({ before: 0, after: 0, max_bytes: 1 << 20 });
+  assert.equal(roomy.items.length, 257, "the 256 outputs come under the one call");
+  assert.deepEqual(
+    roomy.items.slice(1).map((item) => [item.at, item.who, item.text]),
+    outputs.map(([, , text]) => [undefined, "result", text]),
+  );
+  const entry = roomy.items[0];
+  assert.deepEqual([entry?.at, entry?.who, entry?.cut], [1, "tool", undefined]);
+  for (const args of [{}, { max_bytes: 4096 }]) {
+    const budget = (args as { max_bytes?: number }).max_bytes ?? READ_BUDGET;
+    const what = JSON.stringify(args);
+    const { size, answer } = await call(args);
+    t.diagnostic(`${what}: ${size} bytes, ${answer.items.length - 1} outputs shown`);
+    assert.ok(size <= budget, `${what}: ${size} bytes within ${budget}`);
+    assert.equal(answer.items[0]?.at, 1, `${what}: the entry at names is kept`);
+    assert.deepEqual(
+      [answer.items[0]?.text, answer.items[0]?.cut],
+      [entry?.text, undefined],
+      `${what}: the call is shown whole while outputs can be left out`,
+    );
+    assert.ok(answer.items.length < roomy.items.length, `${what}: outputs were left out`);
+    assert.ok(
+      answer.items.slice(1).every((item) => item.at === undefined && item.who === "result"),
+      `${what}: only outputs of the call follow it`,
+    );
+    assert.ok(answer.note?.includes(ITEM_CUT), `${what}: the note says what was cut: ${answer.note}`);
+  }
+  await client.end();
+});
+
 // A session_read around at holds the entry at in its first answer, whatever before, after and max_bytes, with the
 // nearest neighbours that fit. An answer that holds fewer entries than the window asked for is truncated, and its note
 // says how to get the rest: entries before from by raising max_bytes, entries from next on by reading on.

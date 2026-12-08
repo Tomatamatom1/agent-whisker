@@ -7,6 +7,8 @@
 //    boundary, in a listing and in a search; the prompt pointer reads an absolute path as a path and not as a slash
 //    command, keeps a type's generic arguments as words, and points to an earlier session that touched a named file,
 //    counting only the sessions that name it at a path boundary (vectors.ts.bak and my-vectors.ts do not name vectors.ts).
+//    A Windows path that only JSON tool arguments hold, its backslashes doubled (twice inside a JSON string), is named
+//    for --file and for the pointer, by its drive path and by its relative path, and a prompt's backslash path is a path.
 // 4. A dialogue search ranks a person's and the assistant's own turns ahead of a machine-delivered echo of the same
 //    words, which a search still finds.
 // 5. On an interactive terminal, search, sessions search and sessions read print terminal escapes, OSC 52, CSI and BiDi
@@ -629,6 +631,119 @@ test("T41 item 3: a prompt naming a file an earlier main session touched points 
   assert.equal(askPointer(store, w.work, `fix ${path}`, [[path, path]]), null, "a file already said is not said again");
   assert.equal(askPointer(store, w.work, "fix packages/core/src/nowhere.ts"), null, "a file no session names");
   assert.equal(askPointer(store, w.work, "see https://example.com/packages/core/src/vectors.ts"), null, "a URL");
+});
+
+/** A Windows path, written as a person types it; JSON tool arguments hold it with every backslash doubled. */
+const WINDOWS_VECTORS = "C:\\repo\\packages\\core\\src\\vectors.ts";
+
+/** A session whose only mention of a file is path, the file_path of a tool call's structured arguments. */
+function toolOnly(roots: SessionRoots, cwd: string, id: string, title: string, path: string, minute: number): void {
+  writeClaude(roots, {
+    id,
+    cwd,
+    steps: [
+      { time: time(minute), say: "user", text: title },
+      { time: time(minute + 1), tool: "Edit", input: { file_path: path, old_string: "a", new_string: "b" } },
+      { time: time(minute + 2), say: "assistant", text: "Done." },
+    ],
+  });
+}
+
+/**
+ * Sessions naming C:\repo\packages\core\src\vectors.ts only in tool arguments, plainly and inside a JSON string an
+ * argument holds (quotes escaped, backslashes doubled twice), two whose tool arguments only come near it (.bak and
+ * my-vectors.ts), and one whose text holds the drive path inside another path.
+ */
+function windowsSessions(roots: SessionRoots, cwd: string): void {
+  toolOnly(roots, cwd, "win-target", "Tidy the Windows module.", WINDOWS_VECTORS, 0);
+  writeClaude(roots, {
+    id: "win-nested",
+    cwd,
+    steps: [
+      { time: time(3), say: "user", text: "Apply the queued patch." },
+      { time: time(4), tool: "mcp__patch__apply", input: { request: JSON.stringify({ file_path: WINDOWS_VECTORS }) } },
+      { time: time(5), say: "assistant", text: "Applied." },
+    ],
+  });
+  toolOnly(roots, cwd, "win-bak", "Keep a backup.", `${WINDOWS_VECTORS}.bak`, 6);
+  toolOnly(roots, cwd, "win-prefix", "Tidy the other module.", "C:\\repo\\packages\\core\\src\\my-vectors.ts", 9);
+  writeClaude(roots, {
+    id: "win-inside",
+    cwd,
+    steps: [
+      { time: time(12), say: "user", text: "Mirror /other/C:/repo/packages/core/src/vectors.ts here." },
+      { time: time(13), say: "assistant", text: "Mirrored." },
+    ],
+  });
+}
+
+test("T41 item 3: --file finds a Windows path that only JSON tool arguments name, its backslashes doubled", async (t) => {
+  const w = await cliWorld(t, { kumquat: "# Kumquat\n\nA note.\n" });
+  windowsSessions(w.roots, w.work);
+  assertExit(await w.run(["sessions", "sync"]), 0, "sessions sync");
+  const store = openStore({ home: join(w.homeDir, ".agent-whisker"), check: false, yieldCheck: false });
+  try {
+    const call = store.readSession({ session: "win-target", at: 1, before: 0, after: 0 }).items[0];
+    assert.equal(call?.role, "tool");
+    assert.ok(
+      call?.text.includes(JSON.stringify(WINDOWS_VECTORS)),
+      `the kept tool call holds the path with doubled backslashes: ${call?.text}`,
+    );
+  } finally {
+    store.close();
+  }
+  const titles = async (file: string) => {
+    const listed = await w.run(["sessions", "search", "--file", file, "--json"]);
+    assertExit(listed, 0, `sessions search --file ${file}`);
+    return (jsonOf(listed) as { sessions: { title: string }[] }).sessions.map((s) => s.title).sort();
+  };
+  const both = ["Apply the queued patch.", "Tidy the Windows module."];
+  assert.deepEqual(await titles(WINDOWS_VECTORS), both, "the drive path, named only where it is written whole");
+  assert.deepEqual(await titles("C:/repo/packages/core/src/vectors.ts"), both, "the drive path with slashes");
+  const relative = [...both, "Mirror /other/C:/repo/packages/core/src/vectors.ts here."].sort();
+  assert.deepEqual(await titles("packages/core/src/vectors.ts"), relative, "the relative path, at a / boundary");
+  assert.deepEqual(await titles("packages\\core\\src\\vectors.ts"), relative, "the relative path with backslashes");
+  assert.deepEqual(await titles(`${WINDOWS_VECTORS}.bak`), ["Keep a backup."]);
+  assert.deepEqual(await titles("src/my-vectors.ts"), ["Tidy the other module."]);
+  w.hosts.assertAll();
+});
+
+test("T41 item 3: a prompt's path points to a session that named it only as a Windows path in tool arguments", (t) => {
+  const w = commonTree(t, 30);
+  const roots = sessionRoots({}, w.homeDir);
+  toolOnly(roots, w.work, "win-bak", "Keep a backup.", `${WINDOWS_VECTORS}.bak`, 40);
+  toolOnly(roots, w.work, "win-prefix", "Tidy the other module.", "C:\\repo\\packages\\core\\src\\my-vectors.ts", 43);
+  sync(w);
+  const path = "packages/core/src/vectors.ts";
+  const early = openStore({ home: w.store, check: false, yieldCheck: false });
+  try {
+    assert.equal(
+      askPointer(early, w.work, `fix ${path}`),
+      null,
+      "tool calls naming only vectors.ts.bak or my-vectors.ts are no precedent for vectors.ts",
+    );
+  } finally {
+    early.close();
+  }
+  toolOnly(roots, w.work, "win-target", "Tidy the Windows module.", WINDOWS_VECTORS, 46);
+  sync(w);
+  const store = openStore({ home: w.store, check: false, yieldCheck: false });
+  t.after(() => store.close());
+  const answer = askPointer(store, w.work, `fix ${path}`);
+  assert.ok(answer !== null, "the session that edited C:\\repo\\packages\\core\\src\\vectors.ts is pointed to");
+  assert.deepEqual(answer.pair, [path, path]);
+  assert.match(answer.line, /^agent-whisker has 1 earlier session referencing "packages\/core\/src\/vectors\.ts" /);
+  assert.deepEqual(
+    askPointer(store, w.work, "fix packages\\core\\src\\vectors.ts")?.pair,
+    [path, path],
+    "a prompt's relative Windows path is read with slashes",
+  );
+  const drive = "C:/repo/packages/core/src/vectors.ts";
+  assert.deepEqual(
+    askPointer(store, w.work, `fix ${WINDOWS_VECTORS} now`)?.pair,
+    [drive, drive],
+    "a prompt's drive path is read with slashes",
+  );
 });
 
 // ---------------------------------------------------------------------------

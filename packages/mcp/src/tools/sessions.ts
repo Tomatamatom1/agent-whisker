@@ -3,7 +3,8 @@
 // session_search's defaults are this layer's (dialogue entries of main sessions), not core's or the CLI's, and a note
 // names the argument that lifts a default which left entries out. session_read fits its whole serialized answer to
 // max_bytes (by default SESSION_READ_TOOL_BYTES, smaller than core's) by dropping whole units farthest from where the
-// read is centred, never the centre's own, then cutting the texts of that unit (shapeRead, fitUnit).
+// read is centred, never the centre's own, then cutting the texts of that unit, and leaving out its emptied tool outputs
+// from the end, all but the first, when their fields alone are too many (shapeRead, fitUnit).
 import {
   AGENTS_ENV,
   GREP_DEFAULT_LIMIT,
@@ -74,7 +75,9 @@ const NO_SESSION_INDEX_HINT =
  * shapeRead keeps the whole serialized answer within max_bytes (default SESSION_READ_TOOL_BYTES, passed to core as its
  * budget, or the minimum core raised it to), the default and an explicit max_bytes alike: core gives the entry at names
  * and each tool output under it up to max_bytes each, and shapeRead cuts them further until the answer with its own
- * fields and JSON escapes fits, so ITEM_CUT_NOTE's call shows an item whole only with room for the envelope (shapeRead).
+ * fields and JSON escapes fits, leaving out outputs it emptied from the end, all but the first, when they are too many
+ * even so (a call with hundreds of outputs), before it cuts the entry at names, so ITEM_CUT_NOTE's call shows an item
+ * whole only with room for the envelope (shapeRead).
  * It adds note to a truncated answer; whole: true without max_bytes has no budget, so nothing is dropped or cut and the
  * answer has neither truncated nor next; beside max_bytes it reads forward within it, from from when given. A cut
  * answer around at still holds at.
@@ -659,7 +662,8 @@ function endNote(role: RoleName, first: number, entries: number): string | null 
  * or TAIL_CUT_NOTE by the sides cut; plus DIALOGUE_HINT when read.toolCalls), after read.adjusted, the sentences on
  * ignored, raised or moved arguments, which every answer carries when given, after NOT_REFRESHED_NOTE when core could
  * not refresh the session (notRefreshed), and after hiddenNote when core gave hiddenAt; ITEM_CUT_NOTE (OUTLINE_CUT_NOTE
- * for read.outline) comes when an item shown is cut: true, RETAINED_CUT_NOTE (OUTLINE_RETAINED_NOTE for read.outline)
+ * for read.outline) comes when an item shown is cut: true or fitUnit left out outputs of the centre's unit (even all
+ * of them), RETAINED_CUT_NOTE (OUTLINE_RETAINED_NOTE for read.outline)
  * when a message shown is cut: "retained",
  * and REDUCED_NOTE when one is reduced: true; endNote when read.role is given, the answer has no next and its last
  * entry is not the session's. The answer ends with library_read, the library documents
@@ -668,9 +672,11 @@ function endNote(role: RoleName, first: number, entries: number): string | null 
  * still larger, the line's documents go from its end. Around an explicit at, core clips that entry, and each tool
  * output under it, at maxBytes each rather than to a share (clipSourced), so they and the JSON escapes of their text
  * can take an answer to twice maxBytes or more; for every finite maxBytes, the default and an explicit max_bytes alike,
- * that unit's texts are then cut (fitUnit), so the answer never exceeds maxBytes unless its envelope alone does. An
- * item is so shown whole only when maxBytes leaves room for the answer's other fields beside its escaped text, as
- * ITEM_CUT_NOTE says. The loops are bounded by the unit count, NAMED_DOCUMENTS and fitUnit's halvings.
+ * that unit's texts are then cut, its outputs first, and its emptied outputs but the first left out from its end before
+ * its entry's text is cut (fitUnit), so the answer never exceeds maxBytes unless its envelope alone does. An item
+ * is so shown whole only when maxBytes leaves room for the answer's other fields beside its escaped text, as
+ * ITEM_CUT_NOTE says. The loops are bounded by the unit count, NAMED_DOCUMENTS, the unit's outputs and fitUnit's
+ * halvings.
  */
 function shapeRead(
   result: SessionReadResult,
@@ -705,6 +711,8 @@ function shapeRead(
   let next = result.next;
   /** Documents the library_read line lists; fewer once only the centre's unit is left and the answer is too large. */
   let listed = NAMED_DOCUMENTS;
+  /** True once fitUnit left out tool outputs of the centre's unit: the answer then says it was cut, as for a cut item. */
+  let droppedOutputs = false;
   const build = () => {
     const items = units.slice(first, last + 1).flat();
     const onward = read.paged ? WHOLE_CUT_NOTE : READ_CUT_NOTE;
@@ -732,7 +740,11 @@ function shapeRead(
           result.notRefreshed ? NOT_REFRESHED_NOTE : null,
           result.hiddenAt === undefined ? null : hiddenNote(result.hiddenAt),
           before || after ? `${cut}${read.toolCalls ? DIALOGUE_HINT : ""}` : null,
-          items.some((item) => item.cut === true) ? (read.outline ? OUTLINE_CUT_NOTE : ITEM_CUT_NOTE) : null,
+          droppedOutputs || items.some((item) => item.cut === true)
+            ? read.outline
+              ? OUTLINE_CUT_NOTE
+              : ITEM_CUT_NOTE
+            : null,
           items.some((item) => item.cut === "retained" && (item.who === "user" || item.who === "assistant"))
             ? read.outline
               ? OUTLINE_RETAINED_NOTE
@@ -783,24 +795,46 @@ function shapeRead(
     shaped = build();
   }
   // Then the unit's own texts, under every finite budget: max_bytes bounds the whole serialized answer.
-  if (Number.isFinite(maxBytes)) shaped = fitUnit(units[first] ?? [], maxBytes, build, shaped);
+  if (Number.isFinite(maxBytes)) {
+    shaped = fitUnit(units[first] ?? [], maxBytes, build, shaped, () => {
+      droppedOutputs = true;
+    });
+  }
   return shaped;
 }
 
 /**
  * Cut the texts of unit, the one unit left, until build's answer serializes to at most maxBytes: its tool outputs
- * first, the one whose text takes the most bytes as JSON each time, and its entry only once they are empty. Each cut
- * takes at least half of what the answer is over off the text's UTF-8 bytes, and at least one byte; a byte of text is
- * at least one byte of JSON (an escape takes two to six), so what is over halves each round and the rounds are
- * logarithmic in the text's size. A text is cut at a character boundary (clipUtf8); the first cut here marks it
- * cut: true with bytes, the UTF-8 size of the text core gave, unless core had marked it so. Returns the answer built
- * last; once every text of the unit is empty it is returned as it is.
+ * first, the one whose text takes the most bytes as JSON each time. Once they are all empty and the answer is still
+ * over, the emptied outputs themselves go from the end of unit (dropOutputs is told), as many at once as the bytes over
+ * take at the size of the last one, so a call with thousands of outputs needs few rounds, down to the first, which
+ * stays to say the call has output and its size; then the entry's text, so the entry at names is never cut for outputs
+ * the answer can leave out; and that first output only once the entry's text is empty too. Each cut takes at least
+ * half of what the answer is over off the text's UTF-8 bytes, and at least one byte; a byte of text is at least one
+ * byte of JSON (an escape takes two to six), so what is over halves each round and the rounds are logarithmic in the
+ * text's size. A text is cut at a character boundary (clipUtf8); the first cut here marks it cut: true with bytes, the
+ * UTF-8 size of the text core gave, unless core had marked it so. unit is the array build reads, so a dropped output
+ * leaves the answer. Returns the answer built last; once no output is left and the entry's text is empty it is
+ * returned as it is.
  */
-function fitUnit<T>(unit: readonly ShownItem[], maxBytes: number, build: () => T, shaped: T): T {
+function fitUnit<T>(unit: ShownItem[], maxBytes: number, build: () => T, shaped: T, dropOutputs: () => void): T {
   const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
   let answer = shaped;
+  /** Leave out the last count outputs of unit, never its entry, and build the answer again. */
+  const drop = (count: number) => {
+    unit.splice(unit.length - count);
+    dropOutputs();
+    answer = build();
+  };
   for (let over = jsonBytes(answer) - maxBytes; over > 0; over = jsonBytes(answer) - maxBytes) {
     const outputs = unit.slice(1).filter((item) => item.at === undefined && item.text !== "");
+    if (outputs.length === 0 && unit.length > 2) {
+      // Every output is empty: what is left of each is its fields. Drop as many from the end as the bytes over take
+      // at the size of the last one (a comma each), at least one, keeping the entry and the first output.
+      const size = jsonBytes(unit.at(-1)) + 1;
+      drop(Math.max(1, Math.min(unit.length - 2, Math.ceil(over / Math.max(1, size)))));
+      continue;
+    }
     const entry = unit[0];
     const chosen =
       outputs.length > 0
@@ -808,7 +842,14 @@ function fitUnit<T>(unit: readonly ShownItem[], maxBytes: number, build: () => T
         : entry !== undefined && entry.text !== ""
           ? entry
           : undefined;
-    if (chosen === undefined) break;
+    if (chosen === undefined) {
+      // The entry's text is empty too: the first output goes last, then nothing is left to cut.
+      if (unit.length > 1) {
+        drop(unit.length - 1);
+        continue;
+      }
+      break;
+    }
     const bytes = Buffer.byteLength(chosen.text, "utf8");
     if (chosen.cut !== true) {
       chosen.bytes ??= bytes;

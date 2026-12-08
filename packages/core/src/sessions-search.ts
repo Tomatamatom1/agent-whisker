@@ -488,15 +488,18 @@ const PATH_BEFORE = /[\s"'`([<={,:@]/u;
 const PATH_AFTER = /[\s"'`)\]>},;!?]/u;
 
 /**
- * Whether text names the file target (checkFile's) at a path boundary, reading a backslash as `/`: target occurs
- * where a delimiter (PATH_BEFORE) or the text's start comes before it, or a `/` when target is relative (src/a.ts in
- * /repo/src/a.ts or ./src/a.ts), and a delimiter (PATH_AFTER) or the end after it, or `:` before a digit, a space or
- * the end (a.ts:37), or `.` before a space or the end (a sentence's). So src/a.ts is not named by my-src/a.ts, by
- * src/a.tsx or by src/a.ts.bak. Case-sensitive. Pure.
+ * Whether text names the file target (checkFile's) at a path boundary, reading backslashes as JSON escapes them: a
+ * quote after any run of backslashes is the quote (`\"` in a JSON string inside a JSON string), and any other run of
+ * backslashes one `/`, so a Windows path in a tool call's JSON arguments (C:\\repo\\a.ts, or C:\\\\repo\\\\a.ts one
+ * string deeper) reads as C:/repo/a.ts. target occurs where a delimiter (PATH_BEFORE) or the text's start comes before
+ * it, or a `/` when target is relative (src/a.ts in /repo/src/a.ts, C:/repo/src/a.ts or ./src/a.ts; a path from `/` or
+ * a drive, C:/repo/src/a.ts, is not relative, so /other/C:/repo/src/a.ts does not name it), and a delimiter
+ * (PATH_AFTER) or the end after it, or `:` before a digit, a space or the end (a.ts:37), or `.` before a space or the
+ * end (a sentence's). So src/a.ts is not named by my-src/a.ts, by src/a.tsx or by src/a.ts.bak. Case-sensitive. Pure.
  */
 function mentionsFile(text: string, target: string): boolean {
-  const hay = text.includes("\\") ? text.replaceAll("\\", "/") : text;
-  const relative = !target.startsWith("/");
+  const hay = text.includes("\\") ? text.replace(/\\+"/gu, '"').replace(/\\+/gu, "/") : text;
+  const relative = !target.startsWith("/") && !/^[A-Za-z]:\//u.test(target);
   for (let at = hay.indexOf(target); at !== -1; at = hay.indexOf(target, at + 1)) {
     const before = hay[at - 1];
     if (before !== undefined && !PATH_BEFORE.test(before) && !(relative && before === "/")) continue;

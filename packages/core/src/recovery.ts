@@ -110,8 +110,10 @@ export function removeDerivedLeftovers(home: string): string[] {
  *    if absent, skip. Crash point derived.renamed follows this step (whether or not it was skipped: it marks the
  *    position between steps 1 and 2).
  * 2. If <home>/derived/ is absent, create an empty one (0700) and sync home; if present, skip. Crash point
- *    derived.recreated follows this step. Then, unless dropVectors, the vectors.db of the directory moved aside in
- *    step 1 comes back into the new derived/ when keepVectors finds it healthy; otherwise it stays aside.
+ *    derived.recreated follows this step. Then, unless dropVectors, a healthy vectors.db comes back into the new
+ *    derived/ (rescueVectors): the one of the directory moved aside in step 1, or else, newest first, one that an
+ *    earlier removal killed after its step 1 left in its own derived.removing-* (with no derived/ yet, or an empty one,
+ *    which this step 1 then moved aside); otherwise they stay aside.
  * 3. Delete every derived.removing-* directory under home (removeDerivedLeftovers). Already gone is not an error.
  *
  * Why rename instead of deleting state.db, -wal and -shm one by one: dying midway through separate deletions can
@@ -119,8 +121,9 @@ export function removeDerivedLeftovers(home: string): string[] {
  * database and log corrupt the database (per SQLite's documentation). One rename moves all three files together,
  * and the matched pair is deleted with the directory. Step 1 uses a fresh random name so it never collides with
  * one a previous crash left undeleted. The vectors come back as their main file alone, after its log was folded
- * into it, so no -wal is ever paired with another file. Dying before they come back loses them with the rest of
- * derived/, which the next embedding run makes again; dying after leaves the aside directory for openStore's cleanup.
+ * into it, so no -wal is ever paired with another file. Dying before they come back leaves them aside, where calling
+ * this again finds them; an openStore in between deletes them with the rest of derived/ (its cleanup), and the next
+ * embedding run makes them again. Dying after leaves the aside directory for openStore's cleanup.
  *
  * Parameter paths: the data directory paths (MaintenanceContext.paths); dropVectors: true to let vectors.db go with
  * the rest.
@@ -146,29 +149,61 @@ function removeDerived(paths: StorePaths, dropVectors = false): void {
   // Step 2. ensurePrivateDir creates it as 0700 if absent and reports NotAStore if a file occupies it.
   if (ensurePrivateDir(paths.derived)) fsyncDir(paths.home);
   crashPoint("derived.recreated");
-  if (!dropVectors && aside !== null) keepVectors(aside, paths.derived);
+  if (!dropVectors) rescueVectors(paths, aside);
   // Step 3.
   removeDerivedLeftovers(paths.home);
 }
 
 /**
- * Bring the vectors.db of aside (the derived/ step 1 moved aside) into derived when it is healthy (healthyVectors),
- * its log folded into the main file first, which alone is moved, and derived synced; else leave it aside, where step 3
- * deletes it. A regular file only: a symlink, a directory or nothing there is left as it is. A file that cannot be
- * read, checked or moved stays aside too, since the vectors can always be made again; only a failure to sync derived
- * after the move propagates.
+ * Bring a healthy vectors.db back into paths.derived, the new derived/ of removeDerived's step 2: from aside (the
+ * derived/ its step 1 moved aside, null when there was none), then from each other derived.removing-* directory under
+ * home, the most recently changed first, stopping at the first that keepVectors brings back. The others come from a
+ * removal killed after its step 1: its derived/ with the healthy vectors.db is there, and a retry's step 1 found no
+ * derived/, or moved an empty one aside. Whatever is not brought back stays aside for step 3. Errors reading home or
+ * a directory's status propagate (a missing home gives aside alone).
  */
-function keepVectors(aside: string, derived: string): void {
-  const from = join(aside, VECTORS_SCHEMA.file);
-  if (lstatOrNull(from)?.isFile() !== true) return;
+function rescueVectors(paths: StorePaths, aside: string | null): void {
+  let names: string[];
   try {
-    if (!healthyVectors(from)) return;
+    names = readdirSync(paths.home);
+  } catch (error) {
+    if (!isErrno(error, "ENOENT")) throw error;
+    names = [];
+  }
+  const others = names
+    .filter((name) => name.startsWith(DERIVED_REMOVING_PREFIX))
+    .map((name) => join(paths.home, name))
+    .filter((path) => path !== aside)
+    .flatMap((path) => {
+      const stats = lstatOrNull(path);
+      return stats?.isDirectory() === true ? [{ path, changedMs: stats.mtimeMs }] : [];
+    })
+    .sort((a, b) => b.changedMs - a.changedMs)
+    .map(({ path }) => path);
+  for (const dir of aside === null ? others : [aside, ...others]) {
+    if (keepVectors(dir, paths.derived)) return;
+  }
+}
+
+/**
+ * Bring the vectors.db of aside (a derived/ moved aside) into derived when it is healthy (healthyVectors), its log
+ * folded into the main file first, which alone is moved, and derived synced: true once it is there; else leave it
+ * aside, where step 3 deletes it, and give false. A regular file only: a symlink, a directory or nothing there is left
+ * as it is. A file that cannot be read, checked or moved stays aside too, since the vectors can always be made again;
+ * only a failure to sync derived after the move propagates.
+ */
+function keepVectors(aside: string, derived: string): boolean {
+  const from = join(aside, VECTORS_SCHEMA.file);
+  if (lstatOrNull(from)?.isFile() !== true) return false;
+  try {
+    if (!healthyVectors(from)) return false;
     renameOver(from, join(derived, VECTORS_SCHEMA.file));
   } catch {
     // Deliberately ignored: a vectors.db that cannot be checked or moved goes with the rest of derived/.
-    return;
+    return false;
   }
   fsyncDir(derived);
+  return true;
 }
 
 /**
@@ -239,7 +274,8 @@ type RebuildDerivedOptions = { home: string; dropVectors?: boolean };
  * cannot open before derived/ is touched, then calls removeDerived.
  * Writes no phase marker: if it dies at any point, what remains is either derived/ still in place, or a moved-aside
  * derived.removing-* plus (possibly) a new derived/, empty or holding the kept vectors.db, both of which openStore's
- * cleanup on open handles by deleting the leftovers and creating derived/.
+ * cleanup on open handles by deleting the leftovers and creating derived/. Called again before any open, without
+ * dropVectors, it keeps the healthy vectors.db the killed call had moved aside (removeDerived's rescueVectors).
  *
  * Does not check whether state.db, index.db or sessions.db is actually broken: deleting and rebuilding a healthy
  * derived store gives the same result at the cost of one replay and full index builds. vectors.db is checked, since

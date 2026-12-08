@@ -4,17 +4,21 @@
 // that still match cost no request, and --vectors makes every one again. Not configured it is what it was: the same
 // lines, the same JSON keys and no request, a kept vectors.db left as it is. A refused configuration is one line and
 // the repair succeeds. An endpoint that fails part-way, or a SIGINT or SIGTERM, ends it with what was embedded kept, a
-// plain statement that the vectors are incomplete, and a status that says so.
+// plain statement that the vectors are incomplete, and a status that says so. A repair killed after it moved derived/
+// aside (in a child, at a crash point) and run again keeps the healthy vectors.db it had moved.
 //
 // A fake endpoint answers every request (tests/helpers/fake-embed.ts) and a fake terminal carries the signals; nothing
 // reaches the network or a real terminal, and every store is in the temporary directory.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
+import { CRASH_EXIT_CODE } from "../../packages/core/src/crashpoints.ts";
 import type { HostFetch, HostTty } from "../../packages/core/src/host.ts";
+import { runFixture } from "../core/crash-helpers.ts";
+import { ageRequestFiles } from "../core/evidence-helpers.ts";
 import { fixtures } from "../core/store-helpers.ts";
 import { CONCEPTS, NOTES, vectorMeta, vectorRows, withVectorsDb } from "../core/vector-helpers.ts";
 import {
@@ -298,6 +302,54 @@ test("index repair keeps a healthy vectors.db with the endpoint down, and drops 
     assertExit(await run(["index", "repair"]), 0, `index repair of ${what}`);
     assert.equal(embedRequests(host).length, sent + 1, `${what}: every chunk went out again`);
     assert.equal(vectorsDigest(home), before, `${what}: made again, byte for byte`);
+  }
+  hosts.assertAll();
+});
+
+// A default repair killed after it moved derived/ aside, at derived.renamed (no derived/ yet) or derived.recreated (an
+// empty one), leaves the healthy vectors.db in the moved-aside directory. Repaired again, with the stage not configured
+// or the endpoint down, the store gets it back byte for byte instead of losing it with the leftovers; repaired again
+// with --vectors, it goes with them.
+test("index repair retried after a kill with derived/ moved aside keeps the healthy vectors.db, byte for byte", async (t) => {
+  const { home, run, other, endpoint, hosts } = await setup(t);
+  assertExit(await run(["index", "embed"]), 0, "index embed");
+  const before = vectorsDigest(home);
+  assert.match(before, /^4 rows /);
+  const quiet = other({});
+  endpoint(endpointReplying(() => "refuse"));
+  const asides = () => readdirSync(home).filter((name) => name.startsWith("derived.removing-"));
+  const kill = async (point: string, label: string) => {
+    const child = await runFixture("maintenance-op.ts", [home, "rebuild", "{}"], point);
+    assert.equal(child.code, CRASH_EXIT_CODE, `${label}: the repair died at ${point}: ${child.stdout}${child.stderr}`);
+    const [aside, ...more] = asides();
+    assert.deepEqual(more, [], `${label}: one moved-aside directory`);
+    assert.equal(existsSync(join(home, aside ?? "", "vectors.db")), true, `${label}: the vectors were moved aside`);
+    assert.equal(existsSync(join(home, "derived")), point === "derived.recreated", `${label}: derived/`);
+    assert.equal(existsSync(join(home, "derived", "vectors.db")), false, `${label}: none in derived/`);
+    // The killed repair's request file would hold the store for 30 seconds more.
+    ageRequestFiles(home);
+  };
+  for (const point of ["derived.renamed", "derived.recreated"]) {
+    for (const [stage, again] of [
+      ["the stage not configured", quiet.run],
+      ["the endpoint down", run],
+    ] as const) {
+      const label = `${point}, ${stage}`;
+      await kill(point, label);
+      assertExit(await again(["index", "repair"]), 0, `${label}: index repair again`);
+      assert.equal(vectorsDigest(home), before, `${label}: the healthy vectors.db came back whole`);
+      assert.deepEqual(asides(), [], `${label}: no moved-aside directory is left`);
+    }
+  }
+  for (const point of ["derived.renamed", "derived.recreated"]) {
+    await kill(point, `${point}, --vectors`);
+    assertExit(await quiet.run(["index", "repair", "--vectors"]), 0, `${point}: index repair --vectors again`);
+    assert.equal(vectorsDigest(home), "absent", `${point}: --vectors let the moved-aside vectors go`);
+    assert.deepEqual(asides(), [], `${point}: no moved-aside directory is left`);
+    endpoint(embedFetch({ concepts: CONCEPTS }));
+    assertExit(await run(["index", "embed"]), 0, `${point}: index embed`);
+    assert.equal(vectorsDigest(home), before);
+    endpoint(endpointReplying(() => "refuse"));
   }
   hosts.assertAll();
 });

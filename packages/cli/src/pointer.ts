@@ -221,17 +221,21 @@ function pairPointer(
 
 /**
  * A file path with at least one directory and an extension starting with a letter, as a prompt names one: a relative
- * path, or one from `/` or `~/`, not inside a word, a path or a URL (the character before is none of these), and
- * ending before a `:line`, a sentence's period or the like.
+ * path, or one from `/`, `~/` or a Windows drive (C:\ or C:/), its directories separated by `/` or a Windows `\`, not
+ * inside a word, a path or a URL (the character before is none of these), and ending before a `:line`, a sentence's
+ * period or the like.
  */
 const FILE_PATH =
-  /(?<![\p{L}\p{N}._~/:-])(?:~\/|\/)?(?:[\p{L}\p{N}._-]+\/)+[\p{L}\p{N}._-]+\.[A-Za-z][A-Za-z0-9]{0,7}(?![\p{L}\p{N}_/-])/gu;
+  /(?<![\p{L}\p{N}._~/\\:-])(?:~\/|[A-Za-z]:[\\/]|[\\/])?(?:[\p{L}\p{N}._-]+[\\/])+[\p{L}\p{N}._-]+\.[A-Za-z][A-Za-z0-9]{0,7}(?![\p{L}\p{N}_/\\-])/gu;
 
-/** The file paths the visible prefix of a prompt names, each once in order, without a leading `./`. Pure. */
+/**
+ * The file paths the visible prefix of a prompt names, each once in order, with `/` for each `\` (as a search's file
+ * reads one) and without a leading `./`. Pure.
+ */
 function filePaths(visible: string): string[] {
   const paths = new Set<string>();
   for (const [path] of visible.matchAll(FILE_PATH)) {
-    const shown = path.replace(/^(?:\.\/)+/u, "");
+    const shown = path.replaceAll("\\", "/").replace(/^(?:\.\/)+/u, "");
     if (shown.includes("/")) paths.add(shown);
   }
   return [...paths];
