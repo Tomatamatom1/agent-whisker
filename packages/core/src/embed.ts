@@ -1,74 +1,57 @@
-// The semantic stage's endpoint: which settings switch it on, one embeddings request and its answer, the vector of a
-// search's queries, and the probe doctor runs. Everything that talks to the endpoint is here and nothing here touches
-// the store: vectors.ts keeps what comes back, vector-sync.ts decides what to ask for, search.ts fuses the result.
-// Requests use Host.fetch and send only text an eligible tier allows (embedSettings), never a key: a local server needs
-// none, and a keyed cloud endpoint is outside this stage. Reasons name an address only through displayUrl and never
-// repeat a response body.
+// Everything that talks to the embedding endpoint; nothing here touches the store. Requests send only text an eligible
+// tier allows, never a key: a local server needs none, and a keyed cloud endpoint is outside this stage. Reasons name
+// an address only through displayUrl and never repeat a response body.
 import { CHUNK_MAX_BYTES } from "./chunk.ts";
 import { displayUrl, type Failure, isLoopback, OFF_WORDS, ON_WORDS, postJson, withDeadline } from "./endpoint.ts";
 import type { Host } from "./host.ts";
 import { isPlainObject } from "./validation.ts";
 import { KERNEL_MAX_DIMS } from "./vector-kernel.ts";
 
-/** Environment keys of the semantic stage. URL and model must both be set; nothing else switches it on. */
 export const EMBED_ENV = {
   /** Full request URL of an OpenAI-compatible embeddings endpoint, e.g. http://127.0.0.1:11434/v1/embeddings. */
   url: "AGENT_WHISKER_EMBED_URL",
-  /** Model name sent with each request; also names the vectors, so another name embeds the library again. */
+  /** Also names the vectors, so another name embeds the library again. */
   model: "AGENT_WHISKER_EMBED_MODEL",
-  /** on, 1, true or yes: personal documents are embedded too, only when the URL is a loopback address. */
+  /** Personal documents are embedded too, only when the URL is a loopback address. */
   local: "AGENT_WHISKER_EMBED_LOCAL",
-  /** The text sent for a query, with {text} where the query goes. Unset or blank: the query as it is. */
   queryTemplate: "AGENT_WHISKER_EMBED_QUERY_TEMPLATE",
-  /**
-   * The text sent for a chunk, with {text} where the chunk goes and, optionally, {title} for its heading line. Unset or
-   * blank: "{title}\n{text}". The vectors remember it: another template embeds the library again.
-   */
+  /** The vectors remember it: another template embeds the library again. */
   passageTemplate: "AGENT_WHISKER_EMBED_PASSAGE_TEMPLATE",
 } as const;
 
-/** What is sent for a query when no template is set: the query itself. */
 export const DEFAULT_QUERY_TEMPLATE = "{text}";
 
-/** What is sent for a chunk when no template is set: its heading line, a newline, then its text. */
 export const DEFAULT_PASSAGE_TEMPLATE = "{title}\n{text}";
 
-/** The longest template the stage accepts, in characters. */
 const TEMPLATE_MAX_CHARS = 512;
 
 const TEXT_SLOT = "{text}";
 const TITLE_SLOT = "{title}";
 
-/** Deadline of the request that embeds a search's queries: a local server may still be loading the model. */
+/** A local server may still be loading the model. */
 const EMBED_QUERY_TIMEOUT_MS = 4_000;
 
-/** Deadline of each request that embeds document text while vectors are made. */
 export const EMBED_BATCH_TIMEOUT_MS = 120_000;
 
-/** Most texts one request carries. Sizes the answer bound below. */
 export const EMBED_MAX_INPUTS = 64;
 
 /**
- * Bytes of one answer's body read at most; a longer body is read no further and the request fails. The largest valid
- * answer is EMBED_MAX_INPUTS vectors of KERNEL_MAX_DIMS numbers, and a number printed in full is at most 24 bytes
- * (-1.2345678901234567e-07,), so 6.3 MB; 8 MiB leaves room for the envelope and a server that echoes the input.
+ * The largest valid answer is EMBED_MAX_INPUTS vectors of KERNEL_MAX_DIMS numbers, and a number printed in full is at
+ * most 24 bytes (-1.2345678901234567e-07,), so 6.3 MB; 8 MiB leaves room for the envelope and a server that echoes the
+ * input.
  */
 const ANSWER_MAX_BYTES = 8 * 1024 * 1024;
 
-/** The longest text of a search the stage embeds, in UTF-8 bytes: the question's limit (rerank.ts). */
+/** The question's limit in rerank.ts. */
 const TEXT_MAX_BYTES = 4096;
 
-/** The longest model name the stage accepts, in characters. */
 const MODEL_MAX_CHARS = 256;
 
 type Env = Host["env"];
 
 /**
- * What the environment asks for. maxTier is the highest tier whose text may be sent: sensitive text never is.
- * not-configured: none of the URL, the model and the two templates is set. refused: something is set and wrong (one of
- * the URL and the model missing, which a template set alone is too; an address that is not http or https, a switch
- * that is neither on nor off, a template templateProblem refuses, personal text asked for at an address that is not
- * loopback), so nothing is sent, and reason says what to change.
+ * maxTier is the highest tier whose text may be sent: sensitive text never is. A template set alone, without URL and
+ * model, is refused rather than not-configured.
  */
 export type EmbedSettings =
   | { state: "not-configured" }
@@ -78,16 +61,12 @@ export type EmbedSettings =
       url: string;
       model: string;
       maxTier: "open" | "personal";
-      /** The text sent for a query, with {text} where it goes (DEFAULT_QUERY_TEMPLATE when none is set). */
       queryTemplate: string;
-      /** The text sent for a chunk, with {text} and optionally {title} (DEFAULT_PASSAGE_TEMPLATE when none is set). */
       passageTemplate: string;
     };
 
-/** The settings of a stage that is on: what everything that talks to the endpoint takes once its caller has read them. */
 export type EmbedOn = Extract<EmbedSettings, { state: "on" }>;
 
-/** The stage's settings from env (EMBED_ENV). Pure; reads no file and sends nothing. */
 export function embedSettings(env: Env): EmbedSettings {
   const url = (env[EMBED_ENV.url] ?? "").trim();
   const model = (env[EMBED_ENV.model] ?? "").trim();
@@ -141,16 +120,13 @@ export function embedSettings(env: Env): EmbedSettings {
   };
 }
 
-/** Whether text holds a control character (below U+0020, or DEL). */
 function hasControlCharacter(text: string): boolean {
   return [...text].some((c) => (c.codePointAt(0) ?? 0) < 32 || c === "\u007f");
 }
 
 /**
- * Why template cannot be a query or passage template, worded to follow the variable's name; null when it can: at most
- * TEMPLATE_MAX_CHARS characters, {text} exactly once, {title} at most once and not in a query template (a query has no
- * heading). Every other character, braces included, is literal. A control character is refused only where a person
- * gives the template (embedSettings), not here: the default passage template holds a newline. Pure.
+ * Worded to follow the variable's name. Every character but the two slots, braces included, is literal. Control
+ * characters are refused only in embedSettings, not here: the default passage template holds a newline.
  */
 export function templateProblem(template: string, kind: "query" | "passage"): string | null {
   if ([...template].length > TEMPLATE_MAX_CHARS) return `must be at most ${TEMPLATE_MAX_CHARS} characters`;
@@ -163,9 +139,8 @@ export function templateProblem(template: string, kind: "query" | "passage"): st
 }
 
 /**
- * The text a template makes: template with {text} replaced by parts.text and {title} by parts.title (nothing when there
- * is none). The template is split at its placeholders and the pieces joined, so no replace runs over text that came
- * from a document or a query: {title}, {text} or $& inside a chunk stay as they are. Pure.
+ * Split and joined rather than replaced, so no replace runs over text from a document or a query: {title}, {text} or
+ * $& inside a chunk stay as they are.
  */
 export function fillTemplate(template: string, parts: { title?: string; text: string }): string {
   return template
@@ -175,20 +150,12 @@ export function fillTemplate(template: string, parts: { title?: string; text: st
 }
 
 /**
- * One request's outcome: the vectors, one per text in the text's order, each L2-normalized, all of length dims; or
- * why not. status is the HTTP status the endpoint answered when it was not 200; it is absent when the endpoint gave
- * no usable answer (unreachable, too slow, stopped, too large, malformed). A failure never throws.
+ * Vectors are L2-normalized, in the texts' order. status is absent when the endpoint gave no usable answer
+ * (unreachable, too slow, stopped, too large, malformed).
  */
 type EmbedResult = { ok: true; vectors: Float32Array[]; dims: number } | { ok: false; reason: string; status?: number };
 
-/**
- * One request for texts.length vectors: POST { model, input: texts } to target.url, no key, and read the answer's
- * { data: [{ index, embedding }] } within deadlineMs and the optional stop signal. An answer is refused (malformed)
- * when its count differs from the request's, an index repeats or is missing, its vectors differ in length or hold
- * more than KERNEL_MAX_DIMS numbers, a number is not finite, or a vector is all zeros. Texts are at most EMBED_MAX_INPUTS.
- * The deadline is raced with the request, so a fetch that ignores its signal still ends. Never rejects for an endpoint's
- * failure; throws only for a caller's mistake (no texts, too many).
- */
+/** Never rejects for an endpoint's failure; throws only for a caller's mistake (no texts, too many). */
 export async function embedTexts(
   host: Pick<Host, "fetch">,
   target: { url: string; model: string },
@@ -221,10 +188,6 @@ async function embeddings(
   return vectorsOf(reply.value, texts.length) ?? { ok: false, kind: "malformed" };
 }
 
-/**
- * The normalized vectors of an answer in request order, or null when it is not exactly one finite, nonzero vector per
- * text of one length of at most KERNEL_MAX_DIMS, each named once by its index. Pure.
- */
 function vectorsOf(answer: unknown, count: number): { ok: true; vectors: Float32Array[]; dims: number } | null {
   if (!isPlainObject(answer) || !Array.isArray(answer.data) || answer.data.length !== count) return null;
   const vectors: (Float32Array | undefined)[] = Array.from({ length: count }, () => undefined);
@@ -255,8 +218,8 @@ function vectorsOf(answer: unknown, count: number): { ok: true; vectors: Float32
 }
 
 /**
- * Describe a failure using only status and error codes. Raw errors may contain URLs or headers. The 401, 403 and 404
- * guidance stays distinct because the key, the address and the model are different fixes.
+ * Only status and error codes: raw errors may contain URLs or headers. 401/403 and 404 stay distinct because the key,
+ * the address and the model are different fixes.
  */
 function describeFailure(outcome: Failure, deadlineMs: number): string {
   switch (outcome.kind) {
@@ -282,20 +245,12 @@ function describeFailure(outcome: Failure, deadlineMs: number): string {
   }
 }
 
-/**
- * What a search carries into the store: the query vector, the model that made it and the passage template the stored
- * vectors must have been made with (the one in force, which the scan compares with vectors.db's), or why there is none.
- */
+/** passage is the template in force, which the scan compares with vectors.db's. */
 export type QuerySemantic = { model: string; passage: string; vector: Float32Array } | { skipped: string };
 
 /**
- * Embed the search's texts (its queries, and its question when it has one: blank, repeated, malformed and over-long
- * ones left out, each through the query template) in one request and return the normalized mean of their vectors, as
- * one list's query, with the model and the passage template in force. The limit on a text's length is checked on the
- * text itself, before the template. undefined when the stage is not configured or the call switched it off
- * (query.semantic false): the search then has no semantic field and is exactly the lexical one. A configured stage that
- * cannot answer is { skipped: reason }, which the search reports. The request has Host.embedTimeouts.queryMs or
- * EMBED_QUERY_TIMEOUT_MS. Never rejects.
+ * The normalized mean of the vectors of the search's queries and question, in one request. undefined when the stage is
+ * not configured or switched off: the search is then exactly the lexical one. Never rejects.
  */
 export async function prepareSemantic(
   host: Pick<Host, "env" | "fetch" | "embedTimeouts">,
@@ -327,22 +282,15 @@ export async function prepareSemantic(
 }
 
 /**
- * doctor's probe of a stage that is on: one short text embedded under the query deadline, then, once that is answered,
- * one made-up text as long as a chunk may be (CHUNK_SIZED_TEXT through the passage template, with a short title). ok
- * with the short text's time, the display address, the model and the vector's length, and chunkRefused, the reason,
- * when the endpoint answered the long text with a status other than 200 (it will embed long chunks only from their
- * first part); failed with the reason, address and model when the short text got no vector. The long text's other
- * failures (too slow for the query deadline, say) are not reported: the short text showed the endpoint works, and a
- * sync waits longer. Never rejects.
+ * doctor's probe: a short text, then one as long as a chunk may be. chunkRefused means the endpoint will embed long
+ * chunks only from their first part. The long text's other failures (too slow for the query deadline, say) are not
+ * reported: the short text showed the endpoint works, and a sync waits longer.
  */
 export type EmbedProbe =
   | { state: "ok"; ms: number; url: string; model: string; dims: number; chunkRefused?: string }
   | { state: "failed"; reason: string; url: string; model: string };
 
-/**
- * A made-up text of CHUNK_MAX_BYTES bytes of Chinese, cut on a character boundary: as long as a chunk may be, and in
- * the script that takes the most tokens for its bytes.
- */
+/** Chinese, the script that takes the most tokens for its bytes. */
 const CHUNK_SIZED_TEXT = (() => {
   const sentence = "检索服务把每篇文档切成块，再把每块文字送去生成向量，以便按意思找到相近的段落。";
   const chars = [...sentence.repeat(Math.ceil(CHUNK_MAX_BYTES / Buffer.byteLength(sentence)))];

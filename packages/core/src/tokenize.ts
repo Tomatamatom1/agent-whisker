@@ -67,25 +67,20 @@ export function tokenizeForIndex(text: string): { terms: string; pairs: string }
 
 type Run = { cjk: boolean; text: string; substantive?: boolean };
 
-/**
- * Segment mixed text into Jieba query words and non-CJK blocks, preserving technical identifiers as typed.
- * With tagCjk, each CJK word also says whether it can name a topic (substantiveReading).
- */
+/** Preserves technical identifiers as typed. */
 export function queryRuns(text: string, { tagCjk = false } = {}): Run[] {
   return splitQuery(text, undefined, tagCjk);
 }
 
 /**
- * Parts of speech that name no topic: pronouns, adverbs, conjunctions, particles, prepositions, numerals and measures,
- * set phrases, time and position words, interjections and modal particles. Verbs, nouns and adjectives stay open: the
- * dictionary tags many technical nouns as verbs (缓存, 配置, 并发) or as names (索引, 张量).
+ * Parts of speech that name no topic. Verbs, nouns and adjectives stay open: the dictionary tags many technical nouns
+ * as verbs (缓存, 配置, 并发) or as names (索引, 张量).
  */
 const CLOSED_CLASS = /^(?:[rdcupmqltfyohk]|e$)/u;
 
 /**
- * Whether a multi-character CJK word can name a topic. A dictionary word can unless its part of speech is closed.
  * A word the dictionary lacks is either a new term (熄屏, 会话库) or one the HMM fused from a function character and
- * what follows it (我过, 这版, 又些): it can unless its first character alone is a closed-class word.
+ * what follows it (我过, 这版, 又些): it names a topic unless its first character alone is a closed-class word.
  */
 function substantiveReading(word: string, pos: string): boolean {
   if (SINGLE.test(word)) return false;
@@ -150,7 +145,6 @@ function matchOf(word: string, cjk: boolean): string {
   return forms.length > 1 ? `(${match})` : match;
 }
 
-/** One complete, quoted FTS5 query word. */
 export type QueryWord = { word: string; match: string; units: number };
 
 export function queryWords(query: string): QueryWord[] {

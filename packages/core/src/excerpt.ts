@@ -1,21 +1,13 @@
-// Where a text holds the most distinct words of a search's queries: the one rule session excerpts and library
-// excerpts share, so both open where a reader can judge the match. Pure; counts code points, so a window never splits
-// a character.
+// Session and library excerpts share this rule, so both open where a reader can judge the match. Counts code points,
+// so a window never splits a character.
 
-/**
- * The code-point index in text of the query word that opens the stretch of span code points holding the most distinct
- * query words, the earliest such stretch; 0 when text holds none (densestWord). Pure.
- */
 export function densestStart(text: string, queries: readonly string[], span: number): number {
   return densestWord(text, queries, span)?.at ?? 0;
 }
 
 /**
- * The query word that opens the stretch of span code points holding the most distinct query words, the earliest such
- * stretch: its code-point index in text and its length in code points of text; null when text holds none. Query words
- * are the queries' NFKC lowercase words split at whitespace, punctuation and symbols, matched case-insensitively with
- * each character lowercased on its own; only when none occurs, the first two characters of words longer than two, for
- * partial CJK matches. Pure; time grows with the text and the number of occurrences.
+ * The query word that opens the earliest stretch of span code points holding the most distinct query words. Only when
+ * no word occurs, falls back to the first two characters of longer words, for partial CJK matches.
  */
 export function densestWord(
   text: string,
@@ -67,7 +59,6 @@ export function densestWord(
   if (found.length === 0)
     found = occurrences(words.filter((w) => [...w].length > 2).map((w) => [...w].slice(0, 2).join("")));
   if (found.length === 0) return null;
-  // A sliding window over the occurrences, counting the distinct words inside it.
   let best = 0;
   let bestCount = 0;
   const inWindow = new Map<number, number>();

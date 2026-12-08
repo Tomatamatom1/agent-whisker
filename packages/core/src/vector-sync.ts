@@ -1,43 +1,31 @@
-// The loop of the semantic stage: plan what the index holds and vectors.db lacks, embed it through the endpoint, apply
-// what came back, and ask again. The store stays synchronous and is never held across a network wait: every store step
-// is one call to withStore, which opens the store, does one synchronous step and closes it, so the CLI and the service
-// release their shared lock while the endpoint works. Idempotent: it converges to the same vectors however often it is
-// stopped and run again, and two processes that sync at once embed the same documents twice and write the same rows.
+// The store is never held across a network wait: each store step is one withStore call, so the CLI and the service
+// release their shared lock while the endpoint works. Idempotent: two processes that sync at once embed the same
+// documents twice and write the same rows.
 import { EMBED_BATCH_TIMEOUT_MS, type EmbedOn, embedTexts, fillTemplate } from "./embed.ts";
 import type { Host } from "./host.ts";
 import type { Store } from "./store.ts";
 import { type EmbeddedDocument, eligibleKey, type VectorWork, vectorFit } from "./vectors.ts";
 
-/** Texts one request carries while vectors are made. */
 export const REQUEST_TEXTS = 16;
 
 /** Requests in flight at once: measured on llama-server with Metal, 75 chunks/s with one and 116 with four. */
 const REQUESTS_AT_ONCE = 4;
 
 /**
- * Failures of the endpoint in a row, across batches, before the sync stops: it is down or too slow for this to go on.
- * The same number of batches in a row that finish no document (a document too long for the endpoint to take whole in
- * one try, say, while it fails every other request) stops it too, so it never goes round for ever.
+ * Also the number of batches in a row that finish no document before the sync stops (a document too long for the
+ * endpoint while it fails every other request, say), so it never goes round for ever.
  */
 export const FAILURES_IN_A_ROW = 3;
 
-/** How many times a text the endpoint does not answer alone is sent again at half its length. */
 export const HALVINGS = 3;
 
 /**
- * The statuses with which an endpoint refuses an input itself (too long, say): a text refused so at every length fails
- * its document for good. Any other status that is not 200 (a 500 from a server whose batch is smaller than the text,
- * a 404 for a wrong address) never does: a server that answers 500 to everything must not turn a library into failed
- * rows.
+ * A text refused so at every length fails its document for good. Any other status (a 500 from a server whose batch is
+ * smaller than the text, a 404 for a wrong address) never does: a server that answers 500 to everything must not turn a
+ * library into failed rows.
  */
 const REFUSED_FOR_GOOD: ReadonlySet<number> = new Set([400, 413, 422]);
 
-/**
- * What a sync did: done (nothing pending), paused (the budget or the signal ended it with work left) or failed (the
- * endpoint failed FAILURES_IN_A_ROW times in a row; reason is its last failure), with the model, what this call
- * embedded, how many of those documents were embedded from shortened text, how many it recorded as failed, what is
- * pending when it returned, and its duration.
- */
 export type VectorSyncResult = {
   state: "done" | "paused" | "failed";
   reason?: string;
@@ -50,23 +38,10 @@ export type VectorSyncResult = {
 };
 
 /**
- * Embed what the index holds and vectors.db lacks, under settings, which the caller has read (embedSettings) and found
- * on. withStore opens the store for one synchronous step and closes it; no handle is held while the endpoint works.
- * Stops when nothing is pending, when budgetMs has passed (checked between plans, so a batch under way finishes and a
- * plan is read before it is dropped), when signal aborts (a request under way is abandoned, and what was embedded of
- * whole documents is kept), or when the endpoint fails three times in a row. A plan asks for about 256 chunks; its
- * texts go out in requests of 16, four at a time. retry is passed to the first plan only, which then makes the failed
- * and shortened documents pending again: passed to every plan, it would try a document that fails each time for ever.
- *
- * Refusals: a request of several texts answered with any status but 200 is sent again one text at a time, which alone
- * is no failure of the endpoint. A text answered alone with any status but 200 is sent again at half its length (cut on
- * a character boundary), at most three times; a shorter text answered gives the chunk's vector, and its document is
- * kept marked shortened. When the last half is not answered either: with 400, 413 or 422 the document is recorded as
- * failed with the endpoint's reason, so it is not tried on every round (it is tried again when its key, the model or
- * the passage template changes, or with retry); with any other status the endpoint has failed once and the document
- * stays pending, its other texts unsent. No usable answer (unreachable, too slow, malformed) is a failure of the
- * endpoint, and the documents it left incomplete stay pending. Never rejects for an endpoint's failure; a store step's
- * error propagates.
+ * budgetMs is checked between plans, so a batch under way finishes. On abort, a request under way is abandoned and
+ * whole documents embedded so far are kept. retry goes to the first plan only: passed to every plan, it would try a
+ * document that fails each time for ever. A request of several texts refused with any status is sent again one text
+ * at a time, which alone is no failure of the endpoint. Never rejects for an endpoint's failure.
  */
 export async function syncVectors(
   host: Pick<Host, "fetch" | "now" | "embedTimeouts">,
@@ -159,19 +134,16 @@ export async function syncVectors(
   }
 }
 
-/** The documents of a batch that came out whole, or failed for good, those deferred, and whether failures ended it. */
 type Batch = { documents: EmbeddedDocument[]; deferred: string[]; halted: boolean };
 
-/** The endpoint's failures in a row, kept across batches, and the last one's reason. */
+/** Kept across batches. */
 type Streak = { failures: number; reason: string };
 
-/** One text of a batch: its document's position in the batch, its position in the document, and the text. */
 type Job = { slot: number; at: number; text: string };
 
 /**
- * A document of a batch: its vectors as they come back, whether any of its texts was cut before the endpoint answered
- * it, and how it ended early: null while its texts may still come back; failed, refused for good with the endpoint's
- * reason (a failed row); pending, a text of it got no vector at any length, so it is left for a later sync (no row).
+ * end: failed becomes a failed row; pending (a text got no vector at any length) writes no row and leaves the
+ * document for a later sync.
  */
 type Slot = {
   doc: VectorWork;
@@ -180,12 +152,7 @@ type Slot = {
   end: null | "pending" | { failed: string };
 };
 
-/**
- * Embed the texts of work in requests of REQUEST_TEXTS, REQUESTS_AT_ONCE at a time, by the rules syncVectors states. A
- * document with every vector comes back with them, marked shortened when any was made from a cut text; one refused for
- * good comes back failed; one left incomplete (a stop, the endpoint's failures, a text it would not answer at any
- * length) is left out of the batch, so it stays pending. Never rejects.
- */
+/** A document left incomplete is left out of the batch, so it stays pending. Never rejects. */
 async function embedBatch(
   host: Pick<Host, "fetch" | "embedTimeouts">,
   target: { url: string; model: string },
@@ -226,7 +193,6 @@ async function embedBatch(
   };
   const alive = (job: Job): boolean => slots[job.slot]?.end === null;
 
-  /** One text alone, sent again at half its length while the endpoint answers it with a status other than 200. */
   const single = async (job: Job): Promise<void> => {
     let text = job.text;
     for (let cuts = 0; ; cuts++) {

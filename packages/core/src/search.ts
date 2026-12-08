@@ -1,6 +1,4 @@
-// Fuses full-text candidates, verifies visible versions against state, then reads text by pinned blob hash.
-// The index proposes candidates; state authorizes their return. Model reranking is handled separately.
-// widenHits later widens chosen passages to their page or neighbouring chunks from the same pinned blobs.
+// The index proposes candidates; state authorizes their return, and text is read by the blob hashes state pinned.
 
 import { lstatSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
@@ -38,195 +36,99 @@ import { eligibleKey, keyOf, scanVectors, type VectorKey } from "./vectors.ts";
 
 export { RRF_K } from "./ranking.ts";
 
-// ---------------------------------------------------------------------------
-// Constants and types
-// ---------------------------------------------------------------------------
-
-/**
- * Maximum subqueries of a library search. buildMatch enforces the 1024-byte UTF-8 limit per query. The CLI and the MCP
- * server state it before calling (a usage error, the schema's maxItems).
- */
+/** The CLI and the MCP schema (maxItems) state this limit too. */
 export const SEARCH_MAX_QUERIES = 8;
 
-/** Result limit range and passage-mode default. The maximum is the MCP schema's too. */
+/** The MCP schema's maximum too. */
 export const SEARCH_MAX_LIMIT = 50;
 const SEARCH_DEFAULT_LIMIT = 8;
 
-/**
- * Maximum chunks from the index per subquery, independent of the result limit.
- * This caps the fused candidate pool at 400, and at 450 with the semantic list, which is one list of this depth.
- */
+/** Caps the fused candidate pool at 400, and at 450 with the semantic list. */
 export const SEARCH_PER_QUERY = 50;
 
 /**
- * The same for a deep search (SearchQuery.deep): each subquery is read four times as far before fusing, so a passage
- * that ranks past 50 for each subquery and well for several can still reach the candidates. On the owner's library
- * this found the passage that answers among the 50 candidates for 98 of 110 questions instead of 93, at about 30 ms
- * more a search, and put two fewer among the first eight: hence only on request.
+ * On the owner's library a deep read found the answering passage among the 50 candidates for 98 of 110 questions
+ * instead of 93, at about 30 ms more a search, and put two fewer among the first eight: hence only on request.
  */
 const SEARCH_PER_QUERY_DEEP = 200;
 
-/**
- * Passage search examines the leading candidate window for duplicate locations,
- * then backfills if slots remain. Reranking uses the same fixed candidate cap.
- */
+/** Reranking uses the same fixed candidate cap. */
 export const SEARCH_CANDIDATES = 50;
 
-/** Maximum alternate locations per passage. Extra copies remain deduplicated. */
 const SEARCH_MAX_ALSO = 3;
 
-/**
- * BM25 weights for body terms, body pairs, heading terms, and heading pairs.
- * Heading columns carry twice the weight. Evaluations import these values
- * so they can record the actual settings without duplicating them.
- */
+/** Body terms, body pairs, heading terms, heading pairs. Evaluations import these to record the settings. */
 export const BM25_WEIGHTS: readonly [number, number, number, number] = [1.0, 1.0, 2.0, 2.0];
 
-/**
- * Search arguments: visibility, subqueries, result cap, kinds, folder, and optional
- * document grouping. Extra fields are InvalidArgument.
- */
 export type SearchQuery = {
-  /** One to eight distinct scopes visible to the caller, validated as in catalog. */
   scopes: readonly string[];
-  /** Maximum visible tier: open, personal, or sensitive. */
   maxTier: Tier;
-  /**
-   * One to eight wording variants, searched independently and then fused.
-   * Require well-formed Unicode and at most 1024 UTF-8 bytes each.
-   * A blank or punctuation-only query may have no rank list.
-   */
+  /** Searched independently and then fused. A blank or punctuation-only query has no rank list. */
   queries: readonly string[];
-  /** Result cap from 1 to 50, default 8 for passages and 20 for documents. */
+  /** Default 8 for passages and 20 for documents. */
   limit?: number;
-  /** Optional distinct kinds (one to four): note, paper, web, or skill. */
   docKinds?: readonly DocKind[];
-  /**
-   * Optional folder, in the catalog's forms and under its matching rules (checkFolder in library-filters.ts): only
-   * documents whose source lies under it, at any depth. A folder that holds nothing gives no hits.
-   */
+  /** Matched as the catalog matches folders (checkFolder), at any depth. */
   folder?: string;
-  /**
-   * Fuse all query candidates; document mode retains each document's first chunk
-   * and candidate chunk count. Passage mode is the default.
-   */
   group?: "document";
-  /** Passage evaluation only: reserve 0 to 50 slots per query for its exclusive hits. Default 0. */
+  /** Passage evaluation only: reserve slots per query for its exclusive hits. */
   evalReservePerQuery?: number;
-  /**
-   * Read each subquery SEARCH_PER_QUERY_DEEP chunks deep instead of SEARCH_PER_QUERY before fusing: for a caller that
-   * asks for more results than the default. Default false.
-   */
   deep?: boolean;
-  /**
-   * Catch up the index first, as store.syncIndex does (default true). false skips that: the index is searched as it
-   * stands, neither updated nor rebuilt, and stale says whether it was behind the verified state.
-   */
+  /** false searches the index as it stands; stale then says whether it was behind the verified state. */
   syncIndex?: boolean;
-  /**
-   * The query vector prepareSemantic made (embed.ts), or why it made none. Present, the search adds one rank list of
-   * the chunks nearest that vector to the lexical lists it fuses, and says in SearchResult.semantic whether that
-   * applied. Absent: lexical only, the result has no semantic field, and every byte of it is what it was without the stage.
-   */
+  /** Absent: lexical only, and every byte of the result is what it was without the semantic stage. */
   semantic?: QuerySemantic;
 };
 
-/**
- * One chunk of extracted text. scope, docId, and ordinal identify it. The
- * version and display metadata come from the verified state snapshot,
- * because the index may be older.
- */
+/** The version and display metadata come from the verified state snapshot, because the index may be older. */
 export type SearchHit = {
-  /** Document ID, d<tier-letter>_…. */
   docId: string;
-  /** Verified current version, as 64 lowercase hex characters. */
   version: string;
-  /** Scope that owns the document. */
   scope: string;
-  /** Document's own tier, no higher than the requesting view. */
   tier: Tier;
-  /** Document kind: note, paper, web, or skill. */
   docKind: DocKind;
-  /** Document title. */
   title: string;
-  /** The document's label: where its file is (relative to home or a project root, absolute elsewhere), or its title. */
+  /** Where the file is (relative to home or a project root, absolute elsewhere), or the title. */
   source: string;
-  /**
-   * Zero-based chunk ordinal in the document version, as chunkDocument numbers the version's text and outline.
-   * Pass it as readSection's chunk to read the chunk again or step to its neighbours.
-   */
+  /** As chunkDocument numbers the version; readSection's chunk. */
   ordinal: number;
-  /**
-   * Index in the version's outline of the section the chunk belongs to (pass it as readSection's section), or -1
-   * before the first heading and for text without sections.
-   */
+  /** Outline index for readSection, or -1 before the first heading and for text without sections. */
   section: number;
-  /**
-   * Half-open UTF-8 byte range on character boundaries. Pass start and end
-   * unchanged to readSection.
-   */
+  /** Half-open UTF-8 byte range on character boundaries. */
   start: number;
   end: number;
-  /**
-   * Heading path from outermost to innermost. Empty before the first heading
-   * or for text with no sections.
-   */
   headings: string[];
-  /** Text decoded from the chunk's exact byte range. */
   text: string;
-  /** Sum of 1 / (60 + rank) across subqueries and the semantic list. Higher is better; at most 9/61. */
+  /** Sum of 1 / (60 + rank) across subqueries and the semantic list; at most 9/61. */
   score: number;
-  /** Zero-based indexes of subqueries that contributed to fusion. Empty for a hit only the semantic list found. */
+  /** Empty for a hit only the semantic list found. */
   matchedQueries: number[];
-  /** Number of distinct candidate chunks in this document in document mode. */
+  /** Document mode: distinct candidate chunks in this document. */
   chunks?: number;
-  /** Set only when the normalized full title matches a complete subquery. */
+  /** The normalized full title matches a complete subquery. */
   titleMatch?: true;
-  /** Set when the semantic list contributed to this hit's score. */
   semantic?: true;
-  /**
-   * Inclusive first and last physical PDF pages, starting at 1. Omitted for
-   * non-PDF documents. Pass a page number to readSection to read the whole page.
-   */
+  /** Physical PDF pages, inclusive and starting at 1. */
   pages?: PageSpan;
-  /**
-   * Other documents with byte-identical passage text, in retrieval order and
-   * capped at SEARCH_MAX_ALSO. Omit repeated chunks within the same document
-   * and omit the field when there are no copies.
-   */
+  /** Other documents with byte-identical passage text, in retrieval order. */
   also?: SearchAlso[];
 };
 
-/** Another document containing the same passage text. */
 type SearchAlso = { docId: string; source: string };
 
 /**
- * Search output. hits contains the leading matches after verification and
- * text deduplication. stale means the result is valid but may be incomplete
- * because the index is incompatible or behind the checked state.
- *
- * dropped counts unreadable candidates. In passage mode they occupy slots
- * without backfill; in document mode unreadable fused candidates still count
- * outside the result limit. Rejected state candidates and duplicate copies
- * are not drops.
+ * stale: valid but maybe incomplete, because the index is incompatible or behind the checked state.
+ * dropped counts unreadable candidates. In passage mode they occupy slots without backfill; in document mode they
+ * count even outside the limit. Rejected state candidates and duplicate copies are not drops.
  */
 export type SearchResult = { hits: SearchHit[]; stale: boolean; dropped: number; semantic?: SemanticReport };
 
-/**
- * What became of the semantic list, present only when the query carried SearchQuery.semantic: applied with the number
- * of chunks the scan ranked, or not applied with why (no vectors yet, another model, a skipped query vector, the index
- * behind, an unusable vectors.db). A search that did not apply it is the lexical search.
- */
 export type SemanticReport = { applied: true; candidates: number } | { applied: false; reason: string };
 
 // Keep the internal slot list off the public result and let it expire with that result.
 const unreadableSlots = new WeakMap<SearchResult, readonly number[]>();
 
-/**
- * Apply a validated limit to the same snapshot without locking or I/O.
- * Unreadable passages still occupy slots. For document results without a
- * slot list, truncate by document count.
- */
+/** Re-limit the same snapshot without I/O; unreadable passages still occupy slots. */
 export function limitSearchResult(result: SearchResult, limit: number): SearchResult {
   const slots = unreadableSlots.get(result);
   const dropped = slots === undefined ? result.dropped : slots.filter((slot) => slot < limit).length;
@@ -238,30 +140,10 @@ export function limitSearchResult(result: SearchResult, limit: number): SearchRe
   };
 }
 
-// ---------------------------------------------------------------------------
-// store.search
-// ---------------------------------------------------------------------------
-
 /**
- * Search the store and return SearchResult. Validate query before any database
- * access. Catch up the index if possible, unless query.syncIndex is false, read
- * compatible candidate ranks in one index snapshot, fuse, then verify visible
- * versions and hashes in one state snapshot. Read text by those hashes outside
- * the state transaction; deduplicate identical text and backfill passage slots
- * without replacing drops.
- *
- * The result is valid at the state snapshot, not against changes committed
- * after it. stale means the index was unusable, was built from another journal
- * than the verified state, or its completed cursor was older than that state.
- *
- * Pass ctx from StoreHandle.run with no active journal or state transaction.
- * Throw InvalidArgument for bad input, Busy for lock timeouts opening the
- * index or reading state (not during sync), Corrupt for a damaged index,
- * StorageFailed for an index or a hit's blob that cannot be read, StoreTooNew
- * for an index.db or state.db that a newer agent-whisker wrote, or
- * InternalError for a missing state cursor. Other sync and observer errors
- * propagate. Catch-up may write the
- * projection and index, never the journal or blobs.
+ * The result is valid at the state snapshot, not against changes committed after it. Pass ctx from StoreHandle.run
+ * with no active journal or state transaction. Busy from the sync is swallowed; Busy opening the index or reading
+ * state is thrown. Catch-up may write the projection and index, never the journal or blobs.
  */
 export function storeSearch(ctx: CallContext, query: SearchQuery): SearchResult {
   // Translate shared validation errors from InvalidEvent to InvalidArgument.
@@ -302,11 +184,7 @@ export function storeSearch(ctx: CallContext, query: SearchQuery): SearchResult 
   return result;
 }
 
-/**
- * The SearchResult.semantic of a search: none when the query carried no semantic field; the reason a skipped query
- * vector came with; applied with the number of ranked chunks; or why the scan did not apply. read is the scan's own
- * answer, null when it did not run because the index was not usable (readIndex gave no lists) or the query had no vector.
- */
+/** read is null when the scan did not run: the index was not usable or the query had no vector. */
 function semanticReport(
   asked: QuerySemantic | undefined,
   read: SemanticRead | null | undefined,
@@ -317,10 +195,6 @@ function semanticReport(
     return { applied: false, reason: "the index is not usable, so no vectors were scanned" };
   return read.applied ? { applied: true, candidates: read.candidates.length } : read;
 }
-
-// ---------------------------------------------------------------------------
-// Query validation
-// ---------------------------------------------------------------------------
 
 const SEARCH_FIELDS: ReadonlySet<string> = new Set([
   "scopes",
@@ -336,7 +210,7 @@ const SEARCH_FIELDS: ReadonlySet<string> = new Set([
   "semantic",
 ]);
 
-/** Validated options with defaults and one MATCH expression or null per original query. */
+/** matches holds one MATCH expression, or null, per original query. */
 type CheckedSearch = {
   titles: string[];
   scopes: string[];
@@ -347,17 +221,11 @@ type CheckedSearch = {
   folder: string | undefined;
   group: "document" | undefined;
   evalReservePerQuery: number;
-  /** Chunks read from the index per subquery: SEARCH_PER_QUERY, or SEARCH_PER_QUERY_DEEP for a deep search. */
   perQuery: number;
   syncIndex: boolean;
   semantic: QuerySemantic | undefined;
 };
 
-/**
- * Validate SearchQuery and return a defaulted copy with compiled queries.
- * Throw InvalidArgument for bad types, unsupported keys or values, malformed
- * strings, or evalReservePerQuery combined with group. Pure; no database access.
- */
 function checkSearchQuery(query: unknown): CheckedSearch {
   const fields = checkQueryObject(query, SEARCH_FIELDS, "search");
   const scopes = checkScopes(fields.scopes);
@@ -400,11 +268,6 @@ function checkSearchQuery(query: unknown): CheckedSearch {
   };
 }
 
-/**
- * Validate SearchQuery.semantic: absent, { skipped: reason }, or { model, passage, vector } with a nonempty model name,
- * a nonempty passage template and a Float32Array of 1 to KERNEL_MAX_DIMS finite numbers. Returns the checked value;
- * throws InvalidArgument otherwise.
- */
 function checkSemantic(value: unknown): QuerySemantic | undefined {
   if (value === undefined) return undefined;
   if (!isPlainObject(value)) throw invalidArgument("semantic must be an object");
@@ -425,23 +288,13 @@ function checkSemantic(value: unknown): QuerySemantic | undefined {
   return { model, passage, vector };
 }
 
-/**
- * Return limit or its default. Throw InvalidArgument unless supplied values
- * are integers in range. Reranking shares validation before fetching a
- * larger candidate window.
- */
 export function checkSearchLimit(value: unknown): number {
   return checkLimit(value === undefined ? SEARCH_DEFAULT_LIMIT : value, SEARCH_MAX_LIMIT);
 }
 
-// ---------------------------------------------------------------------------
-// Index catch-up
-// ---------------------------------------------------------------------------
-
 /**
- * Try normal index sync. Ignore Busy and check the actual index and state
- * cursors later. Propagate other failures so corruption cannot look like
- * an ordinary empty result.
+ * Busy is ignored because staleness is judged later from the actual cursors. Other failures propagate so that
+ * corruption cannot look like an ordinary empty result.
  */
 function catchUpIndex(ctx: CallContext): void {
   try {
@@ -452,11 +305,6 @@ function catchUpIndex(ctx: CallContext): void {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Index candidates
-// ---------------------------------------------------------------------------
-
-/** A chunk's indexed location, plus its document version and blob hashes. */
 type Candidate = {
   chunkId: number;
   scope: string;
@@ -471,15 +319,9 @@ type Candidate = {
 };
 
 /**
- * The rank lists of a usable index, run by readIndex inside its read snapshot (which checks the index first and
- * leaves the lists out when it is not usable): one list per query in query order, empty for a query without tokens,
- * so that list positions stay query indexes. Bind the MATCH expression, scopes, tiers, optional kinds and folder, and
- * per-query limit; only placeholder counts enter SQL text.
- *
- * Use all/get on read paths: they do not return last_insert_rowid, which may
- * exceed Number's safe range after FTS5 writes. Chunk IDs and offsets are safe.
- * db is index.db inside readIndex's snapshot; windows is onWindows of the call. SQLite errors propagate (readIndex
- * maps them through indexError).
+ * One list per query, empty for a query without tokens, so that list positions stay query indexes. Only placeholder
+ * counts enter SQL text. Use all/get here: run() returns last_insert_rowid, which may exceed Number's safe range after
+ * FTS5 writes. Chunk IDs and offsets are safe.
  */
 function readCandidates(db: DatabaseSync, q: CheckedSearch, windows: boolean): Candidate[][] {
   const { sql, filters } = candidateSql(q, windows);
@@ -489,13 +331,7 @@ function readCandidates(db: DatabaseSync, q: CheckedSearch, windows: boolean): C
   return lists;
 }
 
-/**
- * The per-query candidate statement and its parameters after the MATCH expression, in order: scopes, tiers, kinds,
- * folder, and the per-query limit. Filter eligible scopes, tiers, kinds and folder before applying LIMIT, so an
- * ineligible earlier match cannot suppress a valid later one. The folder is matched against docs.source, the label
- * the index was built with (folderCondition). Sort by score then chunk ID. BM25 weights body and heading terms and
- * pairs; lower is better. Pure.
- */
+/** Filter before LIMIT, so an ineligible earlier match cannot suppress a valid later one. bm25: lower is better. */
 function candidateSql(q: CheckedSearch, windows: boolean): { sql: string; filters: (string | number)[] } {
   const { sql: eligible, params } = eligibleDocuments("c.scope", q, windows);
   const sql = `SELECT c.chunk_id, c.scope, c.doc_id, c.ordinal, c.start_byte, c.end_byte, c.section,
@@ -512,10 +348,8 @@ function candidateSql(q: CheckedSearch, windows: boolean): { sql: string; filter
 }
 
 /**
- * The condition on a docs row d (and scopeColumn, the scope column of d or of a chunk joined to it) that makes it
- * eligible for q: its scopes, tiers up to the maximum, optional kinds and folder, with their parameters in order. The
- * lexical lists and the semantic scan both take their documents by it, so they cannot disagree on who may be found.
- * The folder is matched against docs.source, the label the index was built with (folderCondition). Pure.
+ * The lexical lists and the semantic scan both take their documents by this, so they cannot disagree on who may be
+ * found. The folder is matched against docs.source, the label the index was built with.
  */
 function eligibleDocuments(
   scopeColumn: "c.scope" | "d.scope",
@@ -547,16 +381,11 @@ function candidateOf(row: Record<string, unknown>): Candidate {
   };
 }
 
-/** The semantic scan's answer, inside the index snapshot: the chunks nearest the query vector as candidates, or why not. */
 type SemanticRead = { applied: true; candidates: Candidate[] } | { applied: false; reason: string };
 
 /**
- * The semantic rank list, run by readIndex's snapshot beside the lexical ones: score the vectors of the documents the
- * search may see (the same eligibility as the lexical lists, indexed documents only) against the query vector, keep
- * the best q.perQuery chunks, and map each to its Candidate through chunks and docs in this same snapshot, so that the
- * verification that follows treats them as it treats a lexical candidate. A chunk the index no longer holds is left
- * out. Not applied, with the reason, when the vectors cannot be used (scanVectors); writes nothing and never creates
- * vectors.db.
+ * Maps the nearest chunks to Candidates in the same index snapshot, so that verification treats them as lexical
+ * candidates. A chunk the index no longer holds is left out. Writes nothing and never creates vectors.db.
  */
 function readSemantic(
   db: DatabaseSync,
@@ -589,22 +418,9 @@ function readSemantic(
   return { applied: true, candidates };
 }
 
-// ---------------------------------------------------------------------------
-// Reciprocal rank fusion
-// ---------------------------------------------------------------------------
-
-/** An index candidate and its fused score. */
 type Fused = { candidate: Candidate; score: number; matchedQueries: number[]; titleMatch?: true; semantic?: true };
 
-/**
- * Fuse each chunk's 1 / (60 + rank) contributions, using one-based ranks.
- * Repeated subqueries contribute separately. The semantic list, when there is one, contributes as a lexical list does,
- * but is no subquery: it adds nothing to matchedQueries, and marks the chunks it ranked. Return a new array of at
- * most 450 candidates, highest score first, with ties by scope, doc ID, and ordinal.
- *
- * Sort the ranks before adding: floating-point addition is order-dependent,
- * and equal rank multisets must produce exactly equal scores. Pure.
- */
+/** Repeated subqueries contribute separately. The semantic list contributes as a lexical list does but is no subquery. */
 function fuse(lists: readonly Candidate[][], semantic: readonly Candidate[] = []): Fused[] {
   const ranks = new Map<number, { candidate: Candidate; ranks: number[]; matchedQueries: number[]; semantic?: true }>();
   for (const [queryIndex, list] of lists.entries()) {
@@ -635,10 +451,7 @@ function fuse(lists: readonly Candidate[][], semantic: readonly Candidate[] = []
   return fused.sort(compareFused);
 }
 
-/**
- * Sort by descending score, then ascending scope, doc ID, and ordinal.
- * The IDs are ASCII, so JS string order matches SQLite byte order.
- */
+/** The IDs are ASCII, so JS string order matches SQLite byte order. */
 function compareFused(a: Fused, b: Fused): number {
   if (a.score !== b.score) return b.score - a.score;
   const x = a.candidate;
@@ -648,14 +461,6 @@ function compareFused(a: Fused, b: Fused): number {
   return x.ordinal - y.ordinal;
 }
 
-// ---------------------------------------------------------------------------
-// Candidate verification
-// ---------------------------------------------------------------------------
-
-/**
- * Document in the requesting state view with its current text and outline
- * hashes and extractor.
- */
 type StateDoc = {
   tier: Tier;
   docKind: DocKind;
@@ -668,31 +473,19 @@ type StateDoc = {
   extractor: string | null;
 };
 
-/** Verified candidate with fused score and pinned display metadata and hashes. */
 type Kept = Fused & { doc: StateDoc & { textHash: string; outlineHash: string } };
 
 type TitleFallback = Omit<Kept, "candidate"> & {
   candidate: Omit<Candidate, "ordinal" | "start" | "end" | "section">;
 };
 
-/** Verified candidates, the state cursor and its journal, and title matches awaiting their first chunk. */
+/** titleFallbacks are title matches still awaiting their first chunk, read after commit. */
 type Checked = { cursor: IndexSnapshot; journalId: string; kept: Kept[]; titleFallbacks: TitleFallback[] };
 
 /**
- * Use one caught-up state transaction for the cursor and all candidates.
- * Keep verified candidates in fused order for deduplication and backfill.
- * Cache lookups by document. Require a visible, nondeleted current version,
- * matching version and both hashes, and any requested kind and folder. Checking
- * hashes also rejects an older blob pair that reused the same version ID.
- *
- * Recheck allowed scopes, kinds and folder as well as SQL filtering: a kind or a
- * label (source) can change without a new version, and a behind index still
- * filtered by the old ones. The tier view already enforces tier visibility.
- * Rejected candidates do not count as dropped. Document mode's title lookup
- * applies scopes, kinds and folder in its SQL, before its row limit. Pin
- * title-match versions and hashes and read their blobs after commit.
- * Catching up writes state.db. Throw Busy on lock timeout or InternalError
- * if the projection left no cursor.
+ * Checking both hashes also rejects an older blob pair that reused the same version ID. Scopes, kinds and folder are
+ * rechecked after the SQL filter: a kind or a label (source) can change without a new version, and a behind index
+ * still filtered by the old ones. Catching up writes state.db.
  */
 function checkAgainstState(ctx: CallContext, q: CheckedSearch, fused: readonly Fused[]): Checked {
   return readState(ctx, (state) => {
@@ -729,8 +522,7 @@ function checkAgainstState(ctx: CallContext, q: CheckedSearch, fused: readonly F
       });
     }
     if (q.group === "document" && q.titles.some(Boolean)) {
-      // Prefer ordered title matches within the candidate cap. Only non-ASCII
-      // queries need the extra compatibility and case checks.
+      // Only non-ASCII queries need the extra compatibility and case checks.
       const patterns = q.titles.filter(Boolean).map((title) => `%${title.split(" ").join("%")}%`);
       const likeSql = patterns.map(() => "lower(title) LIKE ?").join(" OR ");
       const includeNonAscii = q.titles.some((title) => /[^ -~]/u.test(title));
@@ -764,8 +556,6 @@ function checkAgainstState(ctx: CallContext, q: CheckedSearch, fused: readonly F
         }
         const doc = lookup(scope, docId);
         if (!doc?.currentVersion || !doc.textHash || !doc.outlineHash) continue;
-        // Even without an FTS candidate, use the current version's first chunk and
-        // read it later using hashes from this snapshot.
         const textHash = doc.textHash;
         const outlineHash = doc.outlineHash;
         titleFallbacks.push({
@@ -803,10 +593,6 @@ function reservePerQuery(kept: readonly Kept[], queryCount: number, slots: numbe
   return [...kept.filter((item) => pool.has(item)), ...kept.filter((item) => !pool.has(item))];
 }
 
-/**
- * Read the first nonblank chunk of a title match by pinned hash after commit.
- * Skip unreadable documents and documents without such a chunk.
- */
 function readTitleFallbacks(ctx: CallContext, fallbacks: readonly TitleFallback[]): Kept[] {
   const { blobs } = ctx.paths;
   const host = ctx.observers?.host;
@@ -822,12 +608,7 @@ function readTitleFallbacks(ctx: CallContext, fallbacks: readonly TitleFallback[
   });
 }
 
-/**
- * Read one document in the requested view by scope and ID in the projection
- * transaction. Return null if absent, or null version fields if the version
- * is absent. LEFT JOIN preserves the document row so verification can reject
- * a missing version explicitly.
- */
+/** LEFT JOIN keeps the document row so verification can reject a missing version explicitly. */
 function documentLookup(state: DatabaseSync, maxTier: Tier): (scope: string, docId: string) => StateDoc | null {
   const statement = state.prepare(
     `SELECT d.tier, d.doc_kind, d.title, d.source, d.deleted, d.current_version, v.text_hash, v.outline_hash, v.extractor
@@ -853,31 +634,10 @@ function documentLookup(state: DatabaseSync, maxTier: Tier): (scope: string, doc
   };
 }
 
-// ---------------------------------------------------------------------------
-// Text, deduplication, and excerpts
-// ---------------------------------------------------------------------------
-
 /**
- * Read each verified chunk and its outline using the hashes pinned in state.
- * Do not look up the version again: that could mix snapshots. Decode the
- * exact UTF-8 byte interval, compute headings and page ranges, and copy
- * the heading path for each result.
- *
- * Cache blob reads, outline parses, and heading paths within this search,
- * including failures. The process-wide cache can reuse verified blob content
- * and derived data while its file stamp matches.
- *
- * Count expected blob, decoding, outline, or range errors as dropped chunks.
- * Propagate unexpected I/O and internal failures rather than hiding them as
- * missing hits. Valid UTF-8 decoded without dropping the BOM allows string
- * equality to stand in for byte equality. Collapse duplicate text, recording
- * distinct alternate documents in also. Read failures cannot count as copies.
- *
- * Passage hits and drops occupy slots; copies do not. Scan the leading
- * candidate window for alternate locations and continue beyond it if slots
- * remain. Document mode reads the entire fused set, counting drops outside
- * the cap too. Demote references and skip verified heading-only chunks.
- * Read-only blob I/O; no database access.
+ * Read by the hashes pinned in state, never by looking the version up again: that could mix snapshots. Valid UTF-8
+ * decoded without dropping the BOM lets string equality stand in for byte equality when collapsing duplicates.
+ * Passage hits and drops occupy slots; copies do not. Document mode reads the entire fused set.
  */
 function readHits(
   blobs: string,
@@ -892,10 +652,6 @@ function readHits(
   const headings = new Map<string, string[] | null>();
   const pdfTitleMatches = new Map<string, boolean>();
   const titleQueries = new Set(titles.filter(Boolean));
-  /**
-   * Text maps to the retained chunk and document IDs already counted as copies,
-   * including its own document.
-   */
   const seen = new Map<string, { hit: SearchHit; docs: Set<string> }>();
   const hits: SearchHit[] = [];
   const droppedSlots: number[] = [];
@@ -1006,8 +762,7 @@ function readHits(
   }
   const versions = new Map<string, SearchHit>();
   for (const hit of [...documents.values()].sort((a, b) => Number(!!b.titleMatch) - Number(!!a.titleMatch))) {
-    // Version hashes the source, text, outline, and extractor. Equal versions
-    // identify byte-identical whole-document copies.
+    // Version hashes the source, text, outline, and extractor, so equal versions are whole-document copies.
     const first = versions.get(hit.version);
     if (first === undefined) versions.set(hit.version, hit);
     else {
@@ -1018,17 +773,10 @@ function readHits(
   return { hits: [...versions.values()].slice(0, limit), dropped, droppedSlots };
 }
 
-/**
- * Check only the first 20 nonblank lines to avoid mistaking body or abstract
- * text for a title. Join at most four lines to support wrapped titles.
- */
+/** A deeper look would mistake body or abstract text for a title; wrapped titles span up to four lines. */
 const PDF_TITLE_MAX_LINES = 20;
 const PDF_TITLE_MAX_WRAP = 4;
 
-/**
- * Check the first PDF page only for existing candidates. Supplemental
- * retrieval uses stored titles and needs no new index format.
- */
 function matchesPdfFirstPageTitle(text: Uint8Array, pageEnd: number, queries: ReadonlySet<string>): boolean {
   if (queries.size === 0) return false;
   const lines = decodeStrict(text.subarray(0, pageEnd))
@@ -1052,37 +800,23 @@ function isReferenceHeading(title: string): boolean {
   );
 }
 
-/**
- * Skip only when the outline and full chunk confirm that it contains just
- * the heading. Keep short body text.
- */
 function isOnlyHeading(body: string, title: string): boolean {
   const line = body.trim();
   return !/[\r\n]/u.test(line) && line.replace(/^#{1,6}\s+/u, "").replace(/\s+#+$/u, "") === title.trim();
 }
 
-/** Bound the blob cache by estimated bytes and by item count to limit overhead for small files. */
+/** The entry count bounds overhead for many small files. */
 const BLOB_CACHE_BYTES = 64 * 1024 * 1024;
 const BLOB_CACHE_ENTRIES = 128;
 
-/**
- * Cached verified bytes keyed by store directory and hash, with the file stamp
- * from before the read. Lazily cache outline and page breaks and charge their
- * estimated bytes toward cost.
- */
+/** stamp is taken before the read. Keyed by store directory too, to isolate stores. */
 type CachedBlob = { key: string; stamp: string; bytes: Uint8Array; outline?: Outline; breaks?: number[]; cost: number };
 
 // Use Map insertion order for LRU: reinsert on hit and evict from the oldest end.
 const blobCache = new Map<string, CachedBlob>();
 let blobCacheBytes = 0;
 
-/**
- * Read or reuse a verified, content-addressed blob. Check file identity, size,
- * mtime, and ctime before reuse. If missing, replaced, or changed, read again
- * through readBlob so normal errors and observers still apply. Include the blob
- * directory in the key to isolate stores. Do not cache failures. Propagate
- * read errors and evict old cache entries as needed.
- */
+/** A changed or missing file is read again through readBlob, so normal errors and observers still apply. */
 function cachedBlob(blobs: string, hash: string, host?: Pick<Host, "storeIO">): CachedBlob {
   const key = `${blobs}\u0000${hash}`;
   const stamp = fileStamp(blobs, hash);
@@ -1105,10 +839,6 @@ function cachedBlob(blobs: string, hash: string, host?: Pick<Host, "storeIO">): 
   return entry;
 }
 
-/**
- * Return the cached outline, or strictly decode and parse it on first use.
- * Account for its bytes. Throw NotUtf8 or InvalidEvent without caching the failure.
- */
 function cachedOutline(entry: CachedBlob): Outline {
   if (entry.outline === undefined) {
     entry.outline = parseOutline(decodeStrict(entry.bytes));
@@ -1117,7 +847,6 @@ function cachedOutline(entry: CachedBlob): Outline {
   return entry.outline;
 }
 
-/** Compute and cache the PDF's page-break offsets on first use. */
 function cachedBreaks(entry: CachedBlob): number[] {
   if (entry.breaks === undefined) {
     entry.breaks = pageBreaks(entry.bytes);
@@ -1126,7 +855,6 @@ function cachedBreaks(entry: CachedBlob): number[] {
   return entry.breaks;
 }
 
-/** Charge extra bytes to this entry. If still cached, update the total and evict as needed. */
 function charge(entry: CachedBlob, extra: number): void {
   entry.cost += extra;
   if (blobCache.get(entry.key) !== entry) return;
@@ -1134,7 +862,6 @@ function charge(entry: CachedBlob, extra: number): void {
   evictBlobs();
 }
 
-/** Evict least-recently used entries until both byte and item limits are met. */
 function evictBlobs(): void {
   for (const [key, entry] of blobCache) {
     if (blobCacheBytes <= BLOB_CACHE_BYTES && blobCache.size <= BLOB_CACHE_ENTRIES) return;
@@ -1143,10 +870,7 @@ function evictBlobs(): void {
   }
 }
 
-/**
- * Read the blob's file identity and times. Return null on lstat failure or
- * a nonregular file so readBlob can report the usual error.
- */
+/** null on lstat failure or a nonregular file, so readBlob reports the usual error. */
 function fileStamp(blobs: string, hash: string): string | null {
   try {
     const stats = lstatSync(blobPath(blobs, hash), { bigint: true, throwIfNoEntry: false });
@@ -1156,25 +880,17 @@ function fileStamp(blobs: string, hash: string): string | null {
   }
 }
 
-/** Notify onBlobRead, then read and hash-check the blob. */
 function readBlob(blobs: string, hash: string, host?: Pick<Host, "storeIO">): Uint8Array {
   host?.storeIO?.onBlobRead?.(hash);
   return getBlob(blobs, hash);
 }
 
-/**
- * Strictly decode the half-open byte range. Throw NotACharBoundary for an
- * invalid range or split character, or NotUtf8 for invalid bytes.
- */
 function sliceText(text: Uint8Array, start: number, end: number): string {
   checkCharRange(text, start, end);
   return decodeStrict(text.subarray(start, end));
 }
 
-/**
- * Compute once per key and cache null for expected read errors so this search
- * does not retry. Propagate unexpected errors.
- */
+/** Caches null for expected read errors, so this search does not retry them. */
 function remember<T>(cache: Map<string, T | null>, key: string, compute: () => T): T | null {
   const known = cache.get(key);
   if (known !== undefined) return known;
@@ -1183,10 +899,7 @@ function remember<T>(cache: Map<string, T | null>, key: string, compute: () => T
   return value;
 }
 
-/**
- * Run fn; turn expected StoreErrors (the content cannot be used) into null and propagate other errors, StorageFailed
- * among them: a blob the file system will not give is the store's failure, not a missing hit.
- */
+/** StorageFailed propagates: a blob the file system will not give is the store's failure, not a missing hit. */
 function attempt<T>(fn: () => T): T | null {
   try {
     return fn();
@@ -1196,62 +909,31 @@ function attempt<T>(fn: () => T): T | null {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Widening leading passages
-// ---------------------------------------------------------------------------
-
 /**
- * Largest range, in UTF-8 bytes, a single hit is widened to: three maximal chunks. Widening to the physical pages a
- * hit spans is used only when those pages fit, and widening to neighbouring chunks keeps only the neighbours that fit
- * (chunkWindow), so a widened hit never exceeds it in any document, whatever blank stretches lie between chunks. A
- * page is preferred because tables and formulas fit in it, but it must not cost more than the neighbour fallback.
- * Tied to the chunk size rather than to one library's page sizes so it carries to other libraries and follows a
- * change of CHUNK_MAX_BYTES. Joining overlapping widened hits of one document can exceed it, but never exceeds the
- * sum of the ranges joined.
+ * A page is preferred because tables and formulas fit in it, but it must not cost more than the neighbour-chunk
+ * fallback. Tied to the chunk size rather than to one library's page sizes so it carries to other libraries. Joining
+ * overlapping widened hits of one document can exceed it, but never the sum of the ranges joined.
  */
 export const WIDEN_MAX_BYTES = 3 * CHUNK_MAX_BYTES;
 
 /**
- * The text returned for a widened passage, or a pointer to the passage that carries it.
- *
- * A carrier says how it was widened (by: "page" to the physical PDF pages its chunk spans, "chunks" to its chunk
- * plus the neighbouring chunks that fit), the half-open byte range its text covers (character boundaries, always
- * containing the hit's own range, and joined with the ranges of later hits that point to it), the first and last
- * ordinals of the chunks overlapping that range, its physical pages for PDFs, and the decoded text.
- *
- * A pointer carries `in`: the index, in the list of hits, of the carrier whose text contains this entry's whole
- * matched range. by is present when this hit was widened itself and its range joined the carrier's; it is absent for
- * a later hit or location that was not widened but lies inside an earlier carrier's text.
+ * A carrier's range always contains the hit's own range, joined with those of later hits that point to it.
+ * A pointer's `in` is the index of the carrier whose text contains this hit's whole range; by is absent when this
+ * hit was not widened itself but lies inside an earlier carrier's text.
  */
 export type HitContext =
   | { by: "page" | "chunks"; start: number; end: number; chunks: [number, number]; pages?: PageSpan; text: string }
   | { by?: "page" | "chunks"; in: number };
 
-/** Blobs a passage hit was read from, so widenHits can read the same pinned version after the search returned. */
 type HitSource = { blobs: string; textHash: string; outlineHash: string; paged: boolean; host?: Pick<Host, "storeIO"> };
 
-// Keyed by the hit object storeSearch returned. A caller that copies hits loses the entry, and widenHits returns the
-// copy unwidened (startLibrarySearch documents this; a test pins it).
+// Keyed by the hit object storeSearch returned: a copied hit comes back unwidened.
 const hitSources = new WeakMap<SearchHit, HitSource>();
 
 /**
- * Widen passage hits returned by storeSearch, in the order given (the caller passes the leading hits it will show).
- *
- * Each hit is widened to the physical pages its chunk spans when the document is a PDF conversion and that range is
- * at most WIDEN_MAX_BYTES, otherwise to its chunk plus one chunk on each side, leaving out a neighbour whose span
- * would exceed WIDEN_MAX_BYTES (chunkWindow). Chunk boundaries come from chunkDocument over the hit version's own
- * text and outline, the rule the indexer uses, and the hit's chunk is found by ordinal and range. Widened ranges of
- * the same document that overlap or share an endpoint are joined: the earliest hit of the group carries the text,
- * the others point to it. A carrier whose final range equals its own matched range gets no context.
- *
- * Returns one entry per hit: a HitContext, or undefined for a hit that was not returned by storeSearch in passage
- * mode, whose blobs cannot be read or parsed, whose chunk is not in the recomputed chunk list, or whose range did not
- * grow. Never changes or reorders the hits. Reads blobs by the hashes pinned during the search, through the process
- * blob cache; it needs no store handle or lock, because blobs are content-addressed and never removed. Widening is
- * an addition to hits whose text was already read, so a blob that cannot be used (missing, corrupt, not UTF-8, an
- * outline that does not fit) or a system error from the file access (EACCES, EIO) leaves that hit unwidened instead
- * of failing the search; any other error propagates, such as a bug in this path or a failed assertion in a
- * Host.storeIO observer.
+ * Undefined for a hit not returned by storeSearch in passage mode, or one that could not be widened. Needs no store
+ * handle or lock: blobs are content-addressed and never removed. Widening only adds to hits already read, so an
+ * unusable blob or a file-system error leaves that hit unwidened instead of failing the search.
  */
 export function widenHits(hits: readonly SearchHit[]): (HitContext | undefined)[] {
   const loaded = new Map<string, WidenSource | null>();
@@ -1313,11 +995,6 @@ export function widenHits(hits: readonly SearchHit[]): (HitContext | undefined)[
   return contexts;
 }
 
-/**
- * StoreError codes that mean a hit's pinned blobs cannot be used for widening: the blob is missing or does not match
- * its hash, the stored text is not UTF-8, the stored outline does not parse or does not fit the text, or the file
- * system refused the blob (StorageFailed, such as EACCES from open or EIO from read).
- */
 const UNUSABLE_BLOB_CODES: ReadonlySet<string> = new Set([
   "MissingBlob",
   "CorruptBlob",
@@ -1327,11 +1004,8 @@ const UNUSABLE_BLOB_CODES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Run work that only adds to results already read; return null when it fails because the store's data cannot be used
- * (a StoreError with an UNUSABLE_BLOB_CODES code) or because the operating system refused a file access an observer
- * made (a system error, which carries a numeric errno and the name of the failed syscall).
- * Everything else propagates: Node's own argument and assertion errors (ERR_INVALID_ARG_TYPE, ERR_OUT_OF_RANGE,
- * ERR_ASSERTION) also carry a string code but no syscall, and they mean a bug in this path or in an observer.
+ * Node's own argument and assertion errors (ERR_INVALID_ARG_TYPE, ERR_ASSERTION) also carry a string code but no
+ * syscall: they mean a bug in this path or in an observer, and propagate.
  */
 function besideTheSearch<T>(fn: () => T): T | null {
   try {
@@ -1343,21 +1017,16 @@ function besideTheSearch<T>(fn: () => T): T | null {
   }
 }
 
-/** Whether error is a system error from libuv (file access): it has a numeric errno and a syscall name. */
+/** A libuv system error has a numeric errno and a syscall name. */
 function isSystemError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
   const { errno, syscall } = error as NodeJS.ErrnoException;
   return typeof errno === "number" && typeof syscall === "string";
 }
 
-/** A hit version's text, recomputed chunk list, and page breaks (null for documents without pages). */
 type WidenSource = { bytes: Uint8Array; chunks: Chunk[]; breaks: number[] | null };
 
-/**
- * Read a hit's pinned text and outline through the blob cache and chunk them. Throws the StoreErrors of the blob
- * read, strict decoding, outline parsing and chunkDocument's outline check, system errors of the read, and whatever
- * Host.storeIO.onBlobRead throws.
- */
+/** Chunks with chunkDocument, the rule the indexer uses, so ordinals match the hit's. */
 function widenSource(source: HitSource): WidenSource {
   const text = cachedBlob(source.blobs, source.textHash, source.host);
   const outline = cachedOutline(cachedBlob(source.blobs, source.outlineHash, source.host));
@@ -1368,12 +1037,7 @@ function widenSource(source: HitSource): WidenSource {
   };
 }
 
-/**
- * The widened range of one hit, before joining: its pages when they fit WIDEN_MAX_BYTES, else its chunk and the
- * neighbours chunkWindow keeps within WIDEN_MAX_BYTES. The page range is joined with the hit's own range, because a
- * chunk may begin with the previous page's form feed. Page boundaries come only from pages.ts. Returns null when the
- * page range does not fit and the chunk is not in chunks. Pure.
- */
+/** The page range is joined with the hit's own range, because a chunk may begin with the previous page's form feed. */
 function widenRange(
   doc: WidenSource,
   hit: Pick<SearchHit, "ordinal" | "start" | "end">,

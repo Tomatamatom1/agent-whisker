@@ -1,11 +1,6 @@
-// Keeps the document vectors of the semantic stage in derived/vectors.db and scans them: what to embed next (plan),
-// what was embedded (apply), what is held (status) and which chunks lie nearest a query vector (scan). It never calls
-// the endpoint: embed.ts does that, vector-sync.ts joins the two, search.ts fuses the scan with the lexical lists.
-// A row stands for an indexed document only while its key (text_hash, outline_hash, title, source, chunks) equals the
-// index.db docs row's and meta holds the code's revisions, the model and the passage template the text was made with.
-// Nothing else is trusted, so a lexical rebuild keeps every vector, and a changed document, a renamed file, another
-// chunker, another model or another passage template loses exactly the vectors that are wrong. Every function here is
-// synchronous, and none holds a store handle across a network wait.
+// A row stands for an indexed document only while its key equals the index.db docs row's and meta names the code's
+// revisions, the model and the passage template. Nothing else is trusted, so a lexical rebuild keeps every vector, and
+// a changed document, a renamed file, another chunker, model or template loses exactly the vectors that are wrong.
 import type { DatabaseSync } from "node:sqlite";
 import { getBlob } from "./blobs.ts";
 import { CHUNKER_REV, chunkDocument, headingPath } from "./chunk.ts";
@@ -28,28 +23,21 @@ import { INDEX_SCHEMA, type Schema, VECTORS_SCHEMA } from "./schema.ts";
 import { KERNEL_MAX_DIMS, scoreRows, setKernelQuery } from "./vector-kernel.ts";
 
 /**
- * Revision of what a vector is made of: the embedded text of a chunk (the passage template filled with its heading
- * lines joined with " / " and its stored text, not the index view; by default the heading line, a newline, the text)
- * and the quantization (L2-normalized, then q[j] = round(x[j] * 127 / max|x|) as signed bytes, with the inverse norm of
- * q as a float32). A change to either raises it, which drops every vector at the next plan. meta also holds
- * CHUNKER_REV, so a new chunker does the same. e2 also records meta's dims as the vectors' exact length, where e1 could
- * leave the width a vector is padded to (32 for vectors of 31 numbers), so a file of e1 is made again.
+ * Revision of the embedded text of a chunk and of the quantization; raising it drops every vector at the next plan.
+ * e2 records meta's dims as the vectors' exact length, where e1 could leave the padded width (32 for vectors of 31
+ * numbers), so a file of e1 is made again.
  */
 export const EMBED_REV = "e2";
 
-/** Chunks a plan asks for by default: about 256, taken as whole documents (a plan holds at least one). */
 export const PLAN_CHUNKS = 256;
 
-/** Everything the embedded text of a document was built from, and what a stored row must equal to stand for it. */
 export type VectorKey = { textHash: string; outlineHash: string; title: string; source: string; chunks: number };
 
-/** One document to embed: its key as index.db holds it, and the text of each chunk in ordinal order. */
 export type VectorWork = { scope: string; docId: string; key: VectorKey; texts: string[] };
 
 /**
- * What vectors.db holds. present is false for no file, and for a file no plan has touched (it names no model yet), which
- * holds nothing; dims is 0 from the first plan to the first vector. passage is the template the vectors were made with:
- * DEFAULT_PASSAGE_TEMPLATE for a file with no passage row, which every file made before templates existed is.
+ * present is false also for a file no plan has touched. dims is 0 from the first plan to the first vector. A file with
+ * no passage row (made before templates existed) reads as DEFAULT_PASSAGE_TEMPLATE.
  */
 export type VectorStatus =
   | { present: false }
@@ -58,29 +46,20 @@ export type VectorStatus =
       model: string;
       passage: string;
       dims: number;
-      /** meta names the code's revisions, both of them. */
       current: boolean;
-      /** Rows with status embedded, and their chunks. */
       documents: number;
       chunks: number;
-      /** Rows with status embedded whose text was cut before the endpoint answered it (SHORTENED). */
       shortened: number;
-      /** Rows with status failed. */
       failed: number;
     };
 
-/**
- * The note of an embedded row a chunk of which was embedded from its first part, because the endpoint would not answer
- * its whole text: a failed row's note is its reason, an embedded row's is this or NULL.
- */
+/** A failed row's note is its reason; an embedded row's is this or NULL. */
 const SHORTENED = "shortened";
 
-/** The vectors.db error for a failure of the file: a StoreError as is, SQLite's mapped, Corrupt naming the repair. */
 function vectorsError(error: unknown): unknown {
   return withRepairHint(derivedDbError(error, "vectors.db"));
 }
 
-/** The key of a document in VectorQuery.eligible, and in the maps of a plan: its scope and id, apart. */
 export const eligibleKey = (scope: string, docId: string): string => `${scope}\u0000${docId}`;
 
 const sameKey = (a: VectorKey, b: VectorKey): boolean =>
@@ -91,17 +70,14 @@ const sameKey = (a: VectorKey, b: VectorKey): boolean =>
   a.chunks === b.chunks;
 
 /**
- * The bytes a stored vector of length numbers takes: length rounded up to a multiple of 16, which the kernel reads in.
- * meta's dims is the length itself, so a vector of another length is told apart even when it pads to the same width.
+ * The kernel reads 16 bytes at a time. meta's dims is the length itself, so a vector of another length is told apart
+ * even when it pads to the same width.
  */
 function paddedDims(length: number): number {
   return Math.ceil(length / 16) * 16;
 }
 
-/**
- * x as signed bytes of length width (the tail zero): q[j] = round(x[j] * 127 / max|x|), and the float32 inverse of q's
- * norm, so that dot(query, q) * inv orders chunks as cosine does. null for a vector of zeros. x.length <= width.
- */
+/** inv is the inverse of q's norm, so that dot(query, q) * inv orders chunks as cosine does. */
 function quantize(x: Float32Array, width: number): { q: Int8Array; inv: number } | null {
   let max = 0;
   for (const value of x) max = Math.max(max, Math.abs(value));
@@ -116,7 +92,6 @@ function quantize(x: Float32Array, width: number): { q: Int8Array; inv: number }
   return { q, inv: Math.fround(1 / Math.sqrt(sum)) };
 }
 
-/** The meta rows of vectors.db. */
 function readMeta(db: DatabaseSync): Map<string, string> {
   return new Map(
     db
@@ -126,51 +101,35 @@ function readMeta(db: DatabaseSync): Map<string, string> {
   );
 }
 
-/** Whether meta names the code's revisions, both of them. */
 function revisionsCurrent(meta: ReadonlyMap<string, string>): boolean {
   return meta.get("embed_rev") === EMBED_REV && meta.get("chunker_rev") === CHUNKER_REV;
 }
 
-/** The passage template meta names: the default for a file with no passage row, made before templates existed. */
+/** An absent passage row (a file made before templates existed) is the default template, so its vectors stay valid. */
 function passageOf(meta: ReadonlyMap<string, string>): string {
   return meta.get("passage") ?? DEFAULT_PASSAGE_TEMPLATE;
 }
 
-/** What a vectors.db was made with, as VectorStatus gives it: all that vectorFit asks of it. */
 type Made = Pick<Extract<VectorStatus, { present: true }>, "model" | "passage" | "current">;
 
-/** What meta names the vectors were made with; model is "" for a file no plan has touched. */
 function madeOf(meta: ReadonlyMap<string, string>): Made {
   return { model: meta.get("model") ?? "", passage: passageOf(meta), current: revisionsCurrent(meta) };
 }
 
-/**
- * How stored vectors stand to the settings wanted: fits (the model, the passage template and the code's revisions are
- * those wanted), or the first of other-model, other-passage and other-revisions that does not hold, in that order. The
- * one place the question is decided: a plan, an apply and a scan act on it, and the command line words it.
- */
+/** The one place this is decided: a plan, an apply and a scan act on it, and the command line words it. */
 export type VectorFit = "fits" | "other-model" | "other-passage" | "other-revisions";
 
-/** How vectors made as made (a VectorStatus that is present, or meta's own) stand to wanted: a VectorFit. Pure. */
 export function vectorFit(made: Made, wanted: { model: string; passage: string }): VectorFit {
   if (made.model !== wanted.model) return "other-model";
   if (made.passage !== wanted.passage) return "other-passage";
   return made.current ? "fits" : "other-revisions";
 }
 
-/**
- * Whether meta names model, passage and both of the code's revisions: what a plan makes it, and apply and scan require.
- * An absent passage row is the default template, so the vectors of a store made before templates stay valid.
- */
 function alignedWith(meta: ReadonlyMap<string, string>, model: string, passage: string): boolean {
   return vectorFit(madeOf(meta), { model, passage }) === "fits";
 }
 
-/**
- * store.vectorStatus(): read-only, and never creates the file, as indexStatus never creates index.db: the handle's open
- * vectors.db connection if it has one, otherwise a read-only peek (absent, empty or older: { present: false }) closed
- * afterwards. One read snapshot. Throws StoreTooNew, Corrupt (naming the repair), StorageFailed or Busy.
- */
+/** Never creates the file, as indexStatus never creates index.db. */
 export function storeVectorStatus(ctx: CallContext): VectorStatus {
   try {
     return (
@@ -204,11 +163,7 @@ export function storeVectorStatus(ctx: CallContext): VectorStatus {
   }
 }
 
-/**
- * What read makes of a database in one read snapshot, after the file's version is checked: on the handle's open
- * connection (opened) when it has one, otherwise on a read-only peek of the file, which is closed afterwards; null when
- * the file is absent, empty or older, which a peek never creates. Errors propagate as they are, for the caller to word.
- */
+/** null when the file is absent, empty or older; a peek never creates it. Errors propagate for the caller to word. */
 function readPeeked<T extends object>(
   opened: DatabaseSync | null,
   peek: () => DatabaseSync | null,
@@ -227,29 +182,17 @@ function readPeeked<T extends object>(
   }
 }
 
-/** readPeeked on vectors.db. */
 function readVectorsDb<T extends object>(ctx: CallContext, read: (db: DatabaseSync) => T): T | null {
   return readPeeked(ctx.openedVectors(), () => peekVectorsDb(ctx.paths.vectors), VECTORS_SCHEMA, read);
 }
 
-/** A stored row without its vectors: what a plan compares with index.db. */
 type StoredRow = { scope: string; docId: string; key: VectorKey };
 
 /**
- * One planning step, synchronous: bring meta to (model, passage, EMBED_REV, CHUNKER_REV), deleting every row when any
- * differs; delete the rows whose document is no longer indexed, is past maxTier, has no chunks or no longer matches its
- * key, each only if it still has the key the plan read (the rowid alone could be another writer's new row); then return
- * the next documents to embed, whole documents only, about maxChunks chunks (default 256; at least one document), with
- * the text of each chunk: the passage template filled with its heading line and its text. retry first deletes the
- * failed rows and the embedded rows marked shortened, so their documents are pending again. A document
- * whose blobs cannot be read or chunked into the count index.db holds is recorded as failed (it is tried again when its
- * key changes) and left out. pending counts every document and chunk still to embed after this call's deletions, this
- * batch included.
- *
- * Reads index.db in one read snapshot and requires it usable, as readIndex does: an unusable index gives no work and
- * deletes nothing, since what it holds cannot be told. Opens or creates vectors.db. Throws InvalidArgument for bad
- * options (a passage that is not a passage template included), and what the two files and the blobs throw:
- * StoreTooNew, Corrupt, StorageFailed, Busy.
+ * A stale row is deleted only if it still has the key the plan read: the rowid alone could be another writer's new
+ * row. A document whose blobs cannot be read or chunked into the count index.db holds is recorded as failed (tried
+ * again when its key changes). An unusable index gives no work and deletes nothing, since what it holds cannot be told.
+ * pending counts what is still to embed after this call's deletions, this batch included.
  */
 export function storePlanVectors(
   ctx: CallContext,
@@ -316,14 +259,8 @@ export function storePlanVectors(
 }
 
 /**
- * store.vectorPending(): what a plan for model, passage and maxTier would still embed, counted without writing anything
- * and without creating vectors.db or index.db. It is the plan's own comparison (compareWithIndex) of the indexed
- * documents of the tiers up to maxTier with the stored rows' keys, run read-only on the handle's open connections or
- * read-only peeks. Every stored row counts as missing when vectors.db is absent or empty, or was made for another
- * model, passage template or revision of the code (a plan deletes them all); a failed row counts as done, as in a plan.
- * A document whose blobs a plan finds unreadable is counted here, since only reading them tells; index.db is read as it
- * stands, so documents a sync would add are not counted, and an absent or empty index has none. Throws InvalidArgument
- * for bad options, StoreTooNew, Corrupt (naming the repair), StorageFailed or Busy.
+ * What a plan would still embed, counted without writing or creating either file. A document whose blobs a plan finds
+ * unreadable is counted here, since only reading them tells; documents a sync would add to index.db are not.
  */
 export function storeVectorPending(
   ctx: CallContext,
@@ -348,11 +285,7 @@ export function storeVectorPending(
   }
 }
 
-/**
- * The stored rows a plan for model and passage would keep: all of them when vectors.db holds vectors made for that
- * model, passage template and the code's revisions, none otherwise, or when the file is absent. Reads through the
- * handle's open connection or a read-only peek, which is closed afterwards; never creates the file.
- */
+/** All rows or none: a plan for another model, template or revision deletes them all. */
 function storedUnder(ctx: CallContext, model: string, passage: string): Map<string, StoredRow> {
   try {
     return (
@@ -371,10 +304,7 @@ function checkPassage(passage: unknown): asserts passage is string {
   if (problem !== null) throw invalidArgument(`a passage template ${problem}`);
 }
 
-/**
- * Bring meta to model, passage and the code's revisions, deleting every row first when any of them differs. The
- * default passage template has no row, which is how a file made before templates existed already reads.
- */
+/** The default passage template gets no row, which is how a file made before templates existed already reads. */
 function alignMeta(db: DatabaseSync, model: string, passage: string): void {
   if (withReadSnapshot(db, () => alignedWith(readMeta(db), model, passage))) return;
   withImmediateTransaction(
@@ -393,7 +323,6 @@ function alignMeta(db: DatabaseSync, model: string, passage: string): void {
   );
 }
 
-/** Delete the failed rows and the embedded rows marked shortened, so that the next comparison finds them pending. */
 function forgetUnfinished(db: DatabaseSync): void {
   withImmediateTransaction(
     db,
@@ -407,7 +336,6 @@ function forgetUnfinished(db: DatabaseSync): void {
   );
 }
 
-/** Every row's scope, id and key, without the vectors, in one read snapshot. */
 function readStored(db: DatabaseSync): Map<string, StoredRow> {
   return withReadSnapshot(db, () => {
     requireCurrentVersion(db, VECTORS_SCHEMA);
@@ -415,7 +343,7 @@ function readStored(db: DatabaseSync): Map<string, StoredRow> {
   });
 }
 
-/** Every row's scope, id and key, without the vectors, inside a read snapshot the caller holds. */
+/** Inside a read snapshot the caller holds. */
 function storedRows(db: DatabaseSync): Map<string, StoredRow> {
   const rows = db
     .prepare("SELECT scope, doc_id, text_hash, outline_hash, title, source, chunks FROM doc_vectors")
@@ -428,7 +356,7 @@ function storedRows(db: DatabaseSync): Map<string, StoredRow> {
   );
 }
 
-/** The key of a docs row (index.db) or a doc_vectors row (vectors.db): they name its five fields alike. */
+/** index.db's docs and vectors.db's doc_vectors name the five fields alike. */
 export function keyOf(row: Record<string, unknown>): VectorKey {
   return {
     textHash: String(row.text_hash),
@@ -439,15 +367,9 @@ export function keyOf(row: Record<string, unknown>): VectorKey {
   };
 }
 
-/** A document the plan will embed. */
 type Wanted = { scope: string; docId: string; key: VectorKey };
 
-/**
- * Inside the index snapshot: walk the indexed documents of the allowed tiers once, in key order, against the stored
- * rows. A document whose row matches is done; one without a row or with a row of another key is pending (and its row,
- * if any, is dropped). Rows no matching document claims are dropped too. The first documents pending that fit maxChunks
- * become wanted. Documents without chunks have nothing to embed and are neither pending nor kept.
- */
+/** Runs inside the index snapshot. */
 function compareWithIndex(
   index: DatabaseSync,
   stored: ReadonlyMap<string, StoredRow>,
@@ -487,10 +409,7 @@ function compareWithIndex(
   return { drop, wanted, pending };
 }
 
-/**
- * The embedded text of one chunk (EMBED_REV): the passage template filled with the chunk's heading lines joined with
- * " / " and its stored text. The default template makes the heading line, a newline, then the text.
- */
+/** Changing this text needs a new EMBED_REV. */
 function embeddedText(
   passage: string,
   title: string,
@@ -501,11 +420,7 @@ function embeddedText(
   return fillTemplate(passage, { title: headingText(title, source, headings).split("\n").join(" / "), text: body });
 }
 
-/**
- * The text of every chunk of a document, chunked as the index chunked it (chunkDocument over the blobs the key names),
- * or why that cannot be done: a blob that is missing, damaged or not UTF-8, an outline that does not fit, or a chunk
- * count other than the key's. A StorageFailed of a blob is the store's failure and propagates.
- */
+/** Chunked as the index chunked it. A StorageFailed of a blob is the store's failure and propagates. */
 function chunkTexts(blobs: string, doc: Wanted, passage: string): { texts: string[] } | { note: string } {
   try {
     const bytes = getBlob(blobs, doc.key.textHash);
@@ -535,23 +450,15 @@ function chunkTexts(blobs: string, doc: Wanted, passage: string): { texts: strin
   }
 }
 
-/**
- * What apply keeps of one document: its vectors, one per chunk, and whether any of them was made from the first part of
- * its chunk's text (shortened); or why none could be made.
- */
 export type EmbeddedDocument = { scope: string; docId: string; key: VectorKey } & (
   | { vectors: readonly Float32Array[]; shortened: boolean }
   | { failed: string }
 );
 
 /**
- * Keep the vectors of documents just embedded. A document is written only if meta still names model, passage and the
- * code's revisions and index.db still holds the document under the same key; otherwise it is skipped and counted in
- * stale. A document that comes with a failure, or whose vectors do not have the length the stored ones have (the model
- * changed under its name), is written as failed with the reason: written counts rows with vectors (chunks, their
- * chunks; shortened, those of them marked SHORTENED), failed the rows without.
- * Idempotent: applying the same result twice leaves one row per document. vectors must hold one vector per chunk of its
- * key, all of one length of at most KERNEL_MAX_DIMS, which is a caller's mistake otherwise (InvalidArgument).
+ * A document is written only if meta still fits and index.db still holds it under the same key; otherwise it counts
+ * as stale. Vectors of another length than the stored ones (the model changed under its name) are written as failed.
+ * Idempotent.
  */
 export function storeApplyVectors(
   ctx: CallContext,
@@ -629,10 +536,7 @@ function checkEmbedded(doc: EmbeddedDocument): void {
   }
 }
 
-/**
- * The blob of a document: its quantized vectors in ordinal order, each paddedDims(dims) signed bytes, then one float32
- * inverse norm per chunk, little-endian. null when a vector does not have exactly dims numbers, or is all zeros.
- */
+/** The layout scoreRows reads. */
 function vectorBlob(vectors: readonly Float32Array[], dims: number): Uint8Array | null {
   const width = paddedDims(dims);
   const blob = new Uint8Array(vectors.length * (width + 4));
@@ -646,7 +550,6 @@ function vectorBlob(vectors: readonly Float32Array[], dims: number): Uint8Array 
   return blob;
 }
 
-/** Write one document's row, replacing any: vectors, marked SHORTENED or not, or a failure with its reason. */
 function writeRow(
   db: DatabaseSync,
   doc: { scope: string; docId: string; key: VectorKey },
@@ -670,11 +573,7 @@ function writeRow(
   );
 }
 
-/**
- * A scan's question: the vector of the model and the passage template the stored vectors must have been made with, how
- * many chunks to keep, and the documents it may take them from, by scope and id, each with the key index.db holds for
- * it (a row of another key is a vector of other text, so it is left out).
- */
+/** eligible holds the key index.db has for each document: a row of another key is a vector of other text. */
 type VectorQuery = {
   model: string;
   passage: string;
@@ -683,12 +582,11 @@ type VectorQuery = {
   eligible: ReadonlyMap<string, VectorKey>;
 };
 
-/** A chunk the scan kept, with its score: the dot product of the quantized vectors times the chunk's inverse norm. */
 type ScannedChunk = { scope: string; docId: string; ordinal: number; score: number };
 
 type VectorScan = { applied: true; chunks: ScannedChunk[] } | { applied: false; reason: string };
 
-/** Higher score first, then scope, document id and ordinal ascending. The ids are ASCII, so this is SQLite's order. */
+/** The ids are ASCII, so this is SQLite's order. */
 function compareScanned(a: ScannedChunk, b: ScannedChunk): number {
   if (a.score !== b.score) return b.score - a.score;
   if (a.scope !== b.scope) return a.scope < b.scope ? -1 : 1;
@@ -697,12 +595,8 @@ function compareScanned(a: ScannedChunk, b: ScannedChunk): number {
 }
 
 /**
- * Score every chunk of the eligible documents against the query and keep the best limit, in order. Reads vectors.db
- * through the handle's open connection or a read-only peek, never creating it, in one read snapshot, a row at a time:
- * no vectors are cached in the process. Not applied, with the reason, when the file is absent or empty, belongs to
- * another model, was made with another passage template, was made by other revisions of the code, holds vectors of
- * another length than the query's, or cannot be used (newer than this code, damaged, locked): a search then goes on
- * with its lexical lists. Another error propagates.
+ * Reads a row at a time: no vectors are cached in the process. Not applied, with the reason, when the vectors do not
+ * fit the query or the file cannot be used (newer, damaged, locked): a search then goes on with its lexical lists.
  */
 export function scanVectors(ctx: CallContext, query: VectorQuery): VectorScan {
   try {
@@ -714,7 +608,6 @@ export function scanVectors(ctx: CallContext, query: VectorQuery): VectorScan {
 
 const NO_VECTORS = "no vectors yet (agent-whisker index embed makes them)";
 
-/** A scan that cannot go on: the reason of a StoreError of vectors.db, or the error itself when it is something else. */
 function unusable(error: unknown): VectorScan {
   const mapped = vectorsError(error);
   if (mapped instanceof StoreError) return { applied: false, reason: mapped.message };
@@ -776,10 +669,7 @@ function scan(db: DatabaseSync, query: VectorQuery): VectorScan {
   return { applied: true, chunks: kept.result() };
 }
 
-/**
- * The best limit chunks seen, by compareScanned. Offers below the score of the limit-th best seen so far cannot reach
- * the end result and are not kept; the list is cut back to limit whenever it holds four times that.
- */
+/** Cut back to limit whenever it holds four times that, rather than kept as a heap. */
 class Best {
   readonly #limit: number;
   #items: ScannedChunk[] = [];

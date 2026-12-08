@@ -1,15 +1,7 @@
-// Reranks library search candidates for MCP and CLI. Synchronous search captures
-// results while the store is open; asynchronous reranking uses only those results.
-// Missing configuration, reranker failure, and timeouts fall back to original order.
-// The leading passages are widened after the final order is known, so widening never changes ranking.
-//
-// Two request formats, chosen by the URL: a rerank server (a path ending in /rerank) gets one request for the pool; a
-// chat endpoint (a path ending in /chat/completions, as DeepSeek's) gets one request per batch whose json answer
-// scores the pool and names the best passage or none (judgeChat). Any other URL is refused.
-// Requests use Host.fetch and send only eligible document passages (open-tier ones, and personal ones too when
-// AGENT_WHISKER_RERANK_LOCAL is on and the address is loopback) and the question, never sessions. The key for the
-// request header is the environment's, or when the environment sets none Host.rerankKey's, kept for the URL's address.
-// Never include a key in results, errors, or logs.
+// Reranks library search candidates. Search captures results while the store is open; reranking then uses only those,
+// and any failure or timeout falls back to the original order.
+// Only eligible document passages (open tier; personal too when AGENT_WHISKER_RERANK_LOCAL is on and the address is
+// loopback) and the question leave the process, never sessions. Never include a key in results, errors, or logs.
 
 import { createHash } from "node:crypto";
 import { displayUrl, type Failure, isLoopback, OFF_WORDS, ON_WORDS, postJson, withDeadline } from "./endpoint.ts";
@@ -31,33 +23,22 @@ import {
 } from "./search.ts";
 import { isPlainObject } from "./validation.ts";
 
-// ---------------------------------------------------------------------------
-// Configuration
-// ---------------------------------------------------------------------------
-
-/**
- * Default threshold of a chat endpoint, whose scores are read from 0 to 1: passage candidates scored below it are
- * discarded. AGENT_WHISKER_RERANK_THRESHOLD replaces it (thresholdOf).
- */
+/** Default threshold of a chat endpoint, whose scores are read from 0 to 1. */
 const RERANK_THRESHOLD = 0.5;
 
 /**
- * The least eligible candidates every format scores: the first this many in lexical order, or as many as the caller's
- * limit when that is larger (poolSize), so a caller that asks for more results has the judge read as far. Later ones
- * are not sent and keep their lexical slots after the reranked ones. A chat endpoint reads a larger pool in batches of
- * this size. Chosen from a local trial: one listwise pass over 20 passages took about a second, over 50
- * about four. On the owner's library the passage that answers lay past the
- * first 20 lexical candidates in 11 of 93 questions, and a cap per document hid more answers than it showed, because
- * the document that fills a pool is usually the one that holds the answer.
+ * The least eligible candidates every format scores; later ones keep their lexical slots after the reranked ones, and a
+ * chat endpoint reads a larger pool in batches of this size. From a local trial: one listwise pass over 20 passages took
+ * about a second, over 50 about four. On the owner's library the passage that answers lay past the first 20 lexical
+ * candidates in 11 of 93 questions, and a cap per document hid more answers than it showed, because the document that
+ * fills a pool is usually the one that holds the answer.
  */
 const RERANK_POOL = 20;
 
-/** How many eligible candidates a search with this limit sends: RERANK_POOL, or the limit when that is larger. */
 function poolSize(limit: number): number {
   return Math.max(RERANK_POOL, limit);
 }
 
-/** Deadline of the one rerank-server request, from sending to the parsed answer. A timeout falls back. */
 const RERANK_POOL_TIMEOUT_MS = 10_000;
 
 /**
@@ -78,22 +59,17 @@ const RERANK_CHAT_THINKING_TOTAL_TIMEOUT_MS = 35_000;
 /** Most tokens a chat answer may take without thinking: the json alone is about 50. */
 const RERANK_CHAT_NONE_MAX_TOKENS = 256;
 
-/** Most tokens a chat answer may take with thinking, its reasoning included, so a long one never cuts the json off. */
+/** Includes the reasoning tokens, so a long reasoning never cuts the json off. */
 const RERANK_CHAT_THINKING_MAX_TOKENS = 16_384;
 
-/** The least shared deadline left for the one retry of a chat request (judgeChat). */
 const RERANK_CHAT_RETRY_MIN_LEFT_MS = 4_000;
 
-/** The wait before the one retry of a chat request. */
 const RERANK_CHAT_RETRY_WAIT_MS = 300;
 
-/**
- * Maximum number of full passages after reranking; later matches contain only locations. A widened search widens the
- * same number of leading passages in either mode, so with reranking every passage that carries text is widened.
- */
+/** Full passages after reranking; later matches carry only locations. */
 export const RERANK_FULL_HITS = 3;
 
-/** Maximum number of weak locations in more when no score reaches the threshold. */
+/** Weak locations in more when no score reaches the threshold. */
 const RERANK_UNSURE_HITS = 3;
 
 /**
@@ -104,41 +80,25 @@ const RERANK_UNSURE_HITS = 3;
  */
 const ANSWER_MAX_BYTES = 1_048_576;
 
-/** UTF-8 question limit. The original question is sent once per request. */
 const QUESTION_MAX_BYTES = 4096;
 
-/**
- * Environment keys for reranking. The URL and model must be configured explicitly. Exported for the CLI, which carries
- * these settings in the launcher, keeps the key and reports them, and must spell the names as core reads them.
- */
 export const RERANK_ENV = {
-  /** off, 0, false or no (OFF_WORDS) disable scoring but keep deduplication and source references. */
+  /** An off word (OFF_WORDS) disables scoring but keeps deduplication and source references. */
   enabled: "AGENT_WHISKER_RERANK",
-  /** Request URL; a path ending in /rerank or /chat/completions selects that format (formatOf). */
   url: "AGENT_WHISKER_RERANK_URL",
-  /** Scoring model. */
   model: "AGENT_WHISKER_RERANK_MODEL",
-  /** API key, sent as a bearer token when not empty, for either format; when unset, Host.rerankKey gives it. */
   key: "AGENT_WHISKER_RERANK_KEY",
-  /** Optional score threshold, a finite number; unset or blank: RERANK_THRESHOLD, and none for a rerank server. */
   threshold: "AGENT_WHISKER_RERANK_THRESHOLD",
-  /** on, 1, true or yes lets personal passages be scored when the rerank address is loopback (endpointOf). */
   local: "AGENT_WHISKER_RERANK_LOCAL",
 } as const;
 
-/** Environment variable map from Host.env. */
 type Env = Readonly<Record<string, string | undefined>>;
 
-/** Request format: a rerank server or a chat endpoint. Each receives a bounded pool. */
 type Format = "rerank" | "chat";
 
-/** How much a chat endpoint thinks: none sends thinking disabled; the others are its reasoning_effort. */
 type Effort = "none" | "low" | "high" | "max";
 
-/**
- * Reranker request configuration. The key stays inside this module. A chat endpoint's effort comes from the URL's
- * fragment, which is never sent: #none, #low, #high or #max, high without one. A rerank server's is null.
- */
+/** The key stays inside this module. A chat endpoint's effort comes from the URL's fragment, which is never sent. */
 type Endpoint = {
   url: string;
   model: string;
@@ -147,7 +107,6 @@ type Endpoint = {
   effort: Effort | null;
 };
 
-/** The configured URL (its fragment cut off), fragment and model, or null when the URL or model is missing or blank. */
 function configuredOf(env: Env): { url: string; fragment: string; model: string } | null {
   const url = env[RERANK_ENV.url];
   const model = env[RERANK_ENV.model];
@@ -156,7 +115,6 @@ function configuredOf(env: Env): { url: string; fragment: string; model: string 
   return at < 0 ? { url, fragment: "", model } : { url: url.slice(0, at), fragment: url.slice(at), model };
 }
 
-/** The chat effort a URL fragment ("#" included, "" for none) names: high for none or #high. Pure. */
 function effortOf(fragment: string): Effort | null {
   const mode = fragment.toLowerCase();
   if (mode === "" || mode === "#high") return "high";
@@ -166,11 +124,6 @@ function effortOf(fragment: string): Effort | null {
   return null;
 }
 
-/**
- * The endpoint and the AGENT_WHISKER_RERANK_LOCAL switch, or the reason to send nothing: a URL of neither format, a
- * chat URL with a fragment other than #none, #low, #high or #max, a switch value that is neither an on word nor an off
- * word (OFF_WORDS, or blank), or the switch on while the address is not loopback. Reads env only. Pure.
- */
 function endpointOf(
   env: Env,
   configured: { url: string; fragment: string; model: string },
@@ -203,10 +156,6 @@ function endpointOf(
   return { endpoint: { url, model, format, effort }, local };
 }
 
-/**
- * Per-request and shared deadlines of a chat endpoint: Host overrides, else the defaults by its effort (8 and 9
- * seconds without thinking, 30 and 35 with).
- */
 function chatDeadlinesOf(timeouts: Host["rerankTimeouts"], effort: Effort | null): { callMs: number; totalMs: number } {
   const thinking = effort !== "none";
   return {
@@ -216,13 +165,11 @@ function chatDeadlinesOf(timeouts: Host["rerankTimeouts"], effort: Effort | null
   };
 }
 
-/** Fallback reason, and doctor's, when Host.rerankKey throws. */
 const KEY_UNREADABLE = "the gateway key could not be read from the key store";
 
 /**
- * The key to send to url: the environment's when AGENT_WHISKER_RERANK_KEY is set (an empty value included, which sends
- * none), otherwise host.rerankKey(url)'s, the key kept for url's address ("" for null or without rerankKey); null when
- * rerankKey throws. What it throws is not looked at, so nothing of it reaches a result.
+ * A set AGENT_WHISKER_RERANK_KEY wins even when empty, which sends no key. null when rerankKey throws: what it throws
+ * is not looked at, so nothing of it reaches a result.
  */
 function keyOf(host: Pick<Host, "env" | "rerankKey">, url: string): string | null {
   const set = host.env[RERANK_ENV.key];
@@ -234,10 +181,6 @@ function keyOf(host: Pick<Host, "env" | "rerankKey">, url: string): string | nul
   }
 }
 
-/**
- * "chat" when the URL's path, trailing slashes ignored, ends in the segments chat and completions; "rerank" when its
- * last segment is exactly rerank; otherwise null, an unparseable URL included, which endpointOf refuses.
- */
 function formatOf(url: string): Format | null {
   let path: string;
   try {
@@ -250,15 +193,11 @@ function formatOf(url: string): Format | null {
   return segments.at(-1) === "rerank" ? "rerank" : null;
 }
 
-/** Fallback reason for an AGENT_WHISKER_RERANK_THRESHOLD that is not a finite number. */
 const BAD_THRESHOLD = `the threshold in ${RERANK_ENV.threshold} is not a number`;
 
 /**
- * The score threshold: AGENT_WHISKER_RERANK_THRESHOLD as a number when it is set and not blank, otherwise
- * RERANK_THRESHOLD for a chat endpoint (whose 0 to 100 scores are read as 0 to 1) and null (none) for a
- * rerank server, whose score scale core cannot know: it differs between servers of one model. undefined when the
- * variable holds anything but a finite number (Number's syntax, surrounding space ignored); the caller then falls back
- * with BAD_THRESHOLD and sends nothing.
+ * A rerank server has no default threshold: its score scale differs between servers of one model. undefined when the
+ * variable is set to anything but a finite number.
  */
 function thresholdOf(env: Env, format: Format): number | null | undefined {
   const raw = env[RERANK_ENV.threshold]?.trim();
@@ -267,101 +206,64 @@ function thresholdOf(env: Env, format: Format): number | null | undefined {
   return Number.isFinite(value) ? value : undefined;
 }
 
-/**
- * Reranking is enabled unless the environment value, surrounding space trimmed and in lower case, is one of OFF_WORDS.
- * Unset, blank, on and every other value leave it on: only a word that clearly means off stops the requests, and
- * doctor's rerank row names any other value than on.
- */
+/** Only a word that clearly means off stops the requests; unset, blank and any other value leave reranking on. */
 function switchedOn(env: Env): boolean {
   return !OFF_WORDS.has((env[RERANK_ENV.enabled] ?? "").trim().toLowerCase());
 }
 
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
-
-/** Shared library search arguments: core search options, a question, and a per-call reranking switch. */
 export type LibrarySearchQuery = SearchQuery & {
   /**
-   * UTF-8 byte cap per returned passage: a non-negative integer with no maximum, since it only bounds what one call
-   * returns. A passage longer than the cap is cut around the query words that made the hit (excerptWithin), and its
-   * text is empty when the cap cannot hold the first of them. Omission leaves the default excerpt size.
+   * UTF-8 byte cap per returned passage, with no maximum. A longer passage is cut around the query words that made the
+   * hit, and its text is empty when the cap cannot hold the first of them.
    */
   maxExcerptBytes?: number;
   /**
-   * The user's original question in any language; absent or blank, the judge reads fallbackQuestion(queries).
-   * Use it only for scoring, not FTS: adding another language to keyword retrieval can lower relevance.
-   * Require well-formed Unicode within QUESTION_MAX_BYTES UTF-8 bytes.
+   * The user's original question in any language, for scoring only, not FTS: adding another language to keyword
+   * retrieval can lower relevance. Absent or blank, the judge reads fallbackQuestion(queries).
    */
   question?: string;
-  /** false disables reranking for this call. true or omission defers to AGENT_WHISKER_RERANK. */
+  /** false disables reranking for this call; otherwise AGENT_WHISKER_RERANK decides. */
   rerank?: boolean;
   /**
-   * true widens the first RERANK_FULL_HITS passages returned with text to their page or neighbouring chunks (see
-   * widenHits in search.ts and LibraryHit.context), and marks later hits and locations whose matched range lies
-   * wholly inside such a widened text. Ignored in document mode. With maxExcerptBytes, a widened text longer than
-   * the cap is not used and that hit (with any hit merged into it) stays unwidened: cutting the wider text could cut
-   * away the match itself. Default false.
+   * Widen the first RERANK_FULL_HITS passages with text to their page or neighbouring chunks (widenHits). Ignored in
+   * document mode. A widened text longer than maxExcerptBytes is not used: cutting it could cut away the match itself.
    */
   widen?: boolean;
 };
 
-/**
- * Search snapshot to pass unchanged from startLibrarySearch to finishLibrarySearch. Callers read only found.hits, which
- * names every document the finished result can hold (for store.documentSources while the store is still open).
- */
+/** found.hits names every document the finished result can hold. */
 export type PendingLibrarySearch = {
-  /**
-   * Core results: up to 50 candidates when reranking, or already capped at limit otherwise.
-   * Document grouping covers all fused candidates.
-   */
+  /** Up to SEARCH_CANDIDATES when reranking, else already capped at limit. */
   readonly found: SearchResult;
-  /** Fallback from the same snapshot at the requested limit. Unreadable passages still occupy slots. */
+  /** Unreadable passages still occupy slots. */
   readonly fallback: SearchResult;
-  /** Requested result limit after defaults. */
   readonly limit: number;
-  /** Question passed to the scoring model. */
   readonly query: string;
-  /** The search's queries, whose words a document-mode excerpt opens at. */
   readonly queries: readonly string[];
-  /** Whether both the environment and this call allow scoring. */
   readonly wanted: boolean;
   readonly maxExcerptBytes?: number;
-  /** Return results by document without threshold filtering. */
   readonly group?: "document";
-  /** Whether to widen the leading passages: requested and in passage mode. */
   readonly widen: boolean;
 };
 
-/** A core hit, with relevance when reranking ran. */
 export type LibraryHit = SearchHit & {
   /** Only displayed text is shortened; original byte offsets are preserved. */
   textTruncated?: true;
   /**
-   * The reranker's uncalibrated score, rounded to two decimals, for ranking and filtering: from 0 to 1 from a chat
-   * endpoint, any finite number from a rerank server. null means no score (ineligible tier, outside the pool, or
-   * missing score). Omitted when reranking did not run.
+   * Uncalibrated, rounded to two decimals: 0 to 1 from a chat endpoint, any finite number from a rerank server. null:
+   * no score (ineligible tier, outside the pool, or missing). Omitted when reranking did not run.
    */
   relevance?: number | null;
-  /**
-   * Present in a widened search on a leading passage that was widened, and on any hit whose matched range lies
-   * wholly inside an earlier hit's widened text. text, start and end keep the matched chunk so metrics on them are
-   * unchanged; the context gives the wider text and its range, or points (`in`) to the hit whose text holds it.
-   */
+  /** text, start and end keep the matched chunk so metrics on them are unchanged; the context holds the wider text. */
   context?: HitContext;
 };
 
-/**
- * Passage location without its text. Pass docId, version, start, and end to
- * readSection, or use pages for a page read.
- */
 export type HitLocation = {
   docId: string;
   version: string;
   scope: string;
   title: string;
   source: string;
-  /** Chunk ordinal and outline section, as in SearchHit. */
   ordinal: number;
   section: number;
   headings: string[];
@@ -369,23 +271,16 @@ export type HitLocation = {
   end: number;
   score: number;
   matchedQueries: number[];
-  /** PDF-only physical page location, as in SearchHit.pages. */
   pages?: PageSpan;
-  /** Model score, as in LibraryHit.relevance. */
   relevance: number | null;
-  /** In a widened search: index in hits of the hit whose widened text holds this location's whole matched range. */
+  /** Index in hits of the hit whose widened text holds this location's whole matched range. */
   context?: { in: number };
 };
 
 /**
- * Reranking outcome. On success, report candidates sent (poolSize of the limit at most), the scored candidates the
- * result does not return by why (underThreshold: rated under the threshold, passage mode only, where the threshold
- * drops candidates, and 0 when there is none; overLimit: the rest, which the limit left out; 0 included), elapsed
- * milliseconds from the first request, and input tokens for successful calls. Unscored candidates left out (not
- * eligible or not sent) are not counted, so candidates - underThreshold - overLimit scored candidates are in the
- * result. cachedTokens, present only when above 0, is how many of a chat endpoint's input
- * tokens its prompt cache served. unsent, present only when above 0, is how many eligible candidates lay past the pool
- * and were not read: a larger limit sends them. On fallback, reason explains why scoring was skipped or could not finish.
+ * underThreshold (passage mode only; 0 without a threshold) and overLimit count scored candidates the result leaves
+ * out; unscored ones are not counted. unsent: eligible candidates past the pool, which a larger limit would send.
+ * cachedTokens and unsent appear only above 0.
  */
 type RerankReport =
   | {
@@ -401,16 +296,9 @@ type RerankReport =
   | { applied: false; reason: string };
 
 /**
- * Passage mode with reranking returns full text for leading hits and locations
- * for the rest in more, up to limit in total. When no score meets the threshold,
- * return no hits, keep only the best few locations in more, and mark confident: false. Fallback returns the original
- * leading hits with full text, no more, and no relevance.
- *
- * Document mode returns locations, counts, and excerpts with no threshold
- * filter or passage lists, and marks confident: false when no document's score,
- * a pinned exact-title one's included, meets the threshold. Relevance is null on fallback.
- * stale and dropped follow SearchResult, and so does semantic: present only when the search carried a query vector
- * (SearchQuery.semantic), and then saying whether its list applied.
+ * When no score meets the threshold, passage mode returns no hits, only the best few locations in more, and confident:
+ * false. Document mode has no threshold filter, and is confident: false when no document's score, a pinned
+ * exact-title one's included, meets the threshold.
  */
 export type LibrarySearchResult =
   | {
@@ -423,7 +311,6 @@ export type LibrarySearchResult =
       semantic?: SemanticReport;
     }
   | {
-      /** First location and short excerpt per document, with at most limit documents. */
       documents: LibraryDocument[];
       confident?: false;
       rerank: RerankReport;
@@ -432,11 +319,7 @@ export type LibrarySearchResult =
       semantic?: SemanticReport;
     };
 
-/**
- * Document result with a readable location, the document's tier and kind, candidate chunk count, same-version
- * copies, and an excerpt of at most 200 UTF-8 bytes. Document mode is never
- * widened, so it has no context.
- */
+/** Document mode is never widened, so it has no context. */
 type LibraryDocument = Omit<HitLocation, "context"> & {
   tier: SearchHit["tier"];
   docKind: SearchHit["docKind"];
@@ -447,11 +330,7 @@ type LibraryDocument = Omit<HitLocation, "context"> & {
   excerpt: string;
 };
 
-/**
- * Reranking diagnostic for doctor. Display URLs omit credentials and query strings. format says which of the two
- * answered. cachedTokens, present only when above 0, is how many of a chat probe's input tokens the endpoint's prompt
- * cache served.
- */
+/** Display URLs omit credentials and query strings. */
 type RerankProbe =
   | { state: "off" }
   | { state: "not-configured" }
@@ -465,23 +344,11 @@ type RerankProbe =
     }
   | { state: "failed"; reason: string; url: string; model: string };
 
-// ---------------------------------------------------------------------------
-// Search and reranking
-// ---------------------------------------------------------------------------
-
 /**
- * Validate query and capture results using the open store's search method.
- * Read the reranking switch from env. Forward core options to store.search;
- * only document is accepted if group is set. Request the full candidate window
- * when reranking, or just limit otherwise. The leading slots agree across
- * both paths, though the larger window can find additional copies.
- *
- * Return PendingLibrarySearch for finishLibrarySearch; the caller may now close
- * the handle. This call may catch up the index but does not access the network.
- * Widening reads the blobs pinned for the hit objects store.search returned, so a
- * store wrapper must pass those objects through: copies come back unwidened.
- * Throw InvalidArgument for invalid input, including question, rerank, limit, or
- * group; propagate store.search errors such as Busy and Corrupt.
+ * Capture results while the store is open, without network access; the caller may then close it. Reranking requests
+ * the full candidate window: the leading slots agree with the unranked path, though it can find additional copies.
+ * Widening reads the blobs pinned for the hit objects store.search returned, so a store wrapper must pass those
+ * objects through: copies come back unwidened.
  */
 export function startLibrarySearch(
   store: { search(query: SearchQuery): SearchResult },
@@ -517,29 +384,11 @@ export function startLibrarySearch(
 }
 
 /**
- * Rerank a pending search asynchronously using Host env, fetch, and now. Optional
- * Host timeouts override the per-request and overall deadlines. No database access;
- * a widened search reads the pinned text blobs of its leading passages (widenHits).
- *
- * Skip requests when disabled, unconfigured, the settings are refused (endpointOf), the threshold is not a number,
- * or there are no eligible candidates (open-tier, and personal-tier too when AGENT_WHISKER_RERANK_LOCAL is on); only
- * then is the key read (keyOf), and a key that cannot be read falls back too. Both formats receive the first
- * poolSize(limit) eligible candidates. A rerank server receives them in one request and falls back on any failure. A
- * chat endpoint receives them in batches of RERANK_POOL (judgeBatches), a batch past the first that fails left out, one
- * request per batch (judgeChat), retried once on a passing failure, whose answer scores, names the best passage, or
- * abstains (every score of that batch then under the threshold).
- *
- * Reorder scored candidates only within their former slots so unscored private notes, and open candidates not sent,
- * stay in place. Filter scores under the threshold (thresholdOf; none for a rerank server unless set) and apply the
- * requested cap. If no score passes, passage mode returns only the best scored locations in more and flags low confidence.
- * Otherwise passage results include full text for leading hits and locations for the rest.
- * Document results bypass threshold filtering. When the pending search asked to widen,
- * the first RERANK_FULL_HITS passages with text get a context (widenHits) once their
- * order is final, and later hits and locations inside a widened text point to it;
- * order and membership do not change.
- *
- * Return LibrarySearchResult. Reranker failures produce a fallback, not a rejection.
- * Timers and in-flight request waits are released before returning.
+ * No database access; a widened search reads the pinned blobs of its leading passages. Never rejects: a skipped or
+ * failed reranker gives the fallback, and timers and in-flight waits are released before returning. The key is read
+ * only once there is something to send. Scored candidates are reordered only within their former slots, so unscored
+ * private notes and unsent open candidates stay in place. Widening runs once the order is final and changes neither
+ * order nor membership.
  */
 export async function finishLibrarySearch(
   pending: PendingLibrarySearch,
@@ -577,9 +426,8 @@ export async function finishLibrarySearch(
   const key = keyOf(host, endpoint.url);
   if (key === null) return unranked(KEY_UNREADABLE);
 
-  // A rerank server scores the whole pool in one request (rankPool). A chat endpoint reads it in batches of
-  // RERANK_POOL, each within deadlines of its own, so a judge too slow for the later ones loses those and nothing else
-  // (judgeBatches).
+  // A chat endpoint reads the pool in batches, each within deadlines of its own, so a judge too slow for the later
+  // ones loses those and nothing else.
   const pool = eligible.slice(0, poolSize(limit));
   const size = endpoint.format === "rerank" ? pool.length : RERANK_POOL;
   const batches: number[][] = [];
@@ -613,7 +461,7 @@ export async function finishLibrarySearch(
   if ("reason" in judged) return unranked(judged.reason);
   const ms = host.now() - started;
 
-  // Use null for candidates that were not sent. A later batch that failed leaves its candidates unscored and unsent.
+  // A later batch that failed leaves its candidates unscored and unsent.
   const { sent, result } = judged;
   const scores: (number | null)[] = found.hits.map(() => null);
   sent.forEach((position, index) => {
@@ -638,8 +486,6 @@ export async function finishLibrarySearch(
 
   // Pinned exact-title documents keep their slots, but their scores still count toward confidence.
   const confident = scores.some((score) => score !== null && passes(score));
-  // Scored candidates the result leaves out, by why: under the threshold (passage mode only, where it drops
-  // candidates; 0 without one), else the limit. Candidates not sent are unscored and not counted.
   const report = (returned: readonly number[]): RerankReport => {
     const kept = new Set(returned);
     const left = scores.flatMap((score, position) => (score === null || kept.has(position) ? [] : [score]));
@@ -703,24 +549,20 @@ export async function finishLibrarySearch(
   };
 }
 
-/** The semantic field of a result: the search's report when it has one, else nothing, so a search without the stage is as it was. */
 function semanticOf(found: SearchResult): { semantic?: SemanticReport } {
   return found.semantic === undefined ? {} : { semantic: found.semantic };
 }
 
-/** Most UTF-8 bytes of a document-mode excerpt. */
 const DOCUMENT_EXCERPT_BYTES = 200;
 
 /**
- * Most UTF-8 bytes a text cut to a budget shows before the query word it opens at, and never more than a fifth of the
- * budget: bytes, not characters, so multibyte text before the word cannot take the room the word needs.
+ * Most bytes shown before the query word an excerpt opens at: bytes, not characters, so multibyte text before the
+ * word cannot take the room the word needs.
  */
 const EXCERPT_LEAD_BYTES = 40;
 
-/** UTF-8 bytes of the `…` that marks a cut start. */
 const ELLIPSIS_BYTES = 3;
 
-/** A document entry of hit, its kept chunk: locators, score, tier and kind, copies and excerpt (documentExcerpt). */
 function documentOf(
   hit: SearchHit,
   score: number | null,
@@ -739,26 +581,21 @@ function documentOf(
 }
 
 /**
- * The query words a hit's text is cut around: the queries', and none for a hit that no query matched, which only the
- * semantic list found, so that it has no word to open at and is cut from its start instead of being cut away. Pure.
+ * A hit only the semantic list found matched no query, so it gets no word to open at and is cut from its start instead
+ * of being cut away.
  */
 function wordsOf(hit: SearchHit, queries: readonly string[]): readonly string[] {
   return hit.matchedQueries.length === 0 ? [] : queries;
 }
 
-/** A chunk's excerpt for a document entry: excerptWithin of its text with whitespace collapsed, or "". Pure. */
 function documentExcerpt(text: string, queries: readonly string[], maxBytes: number): string {
   return excerptWithin(text.replace(/\s+/gu, " ").trim(), queries, maxBytes)?.trimEnd() ?? "";
 }
 
 /**
- * At most maxBytes UTF-8 bytes of text that hold the query word opening the stretch with the most distinct query words
- * (densestWord, over the code points the budget holds at the text's mean bytes per character): the whole text when it
- * fits; else from up to EXCERPT_LEAD_BYTES before that word (a fifth of the budget at most, whole characters), and
- * earlier while what follows still fits, so the end of a text is shown whole, to where the budget ends at a character
- * boundary, with `…` (counted in maxBytes) in front when it starts after the text's start. A text holding no query
- * word is cut from its start. null when the budget cannot hold that word, with its `…` when it does not open the text:
- * showing other text instead would pass it off as the match. Pure.
+ * At most maxBytes of text, opening shortly before the query word that starts the densest stretch (densestWord) and
+ * earlier while what follows still fits, so a text's end is shown whole. null when the budget cannot hold that word:
+ * showing other text instead would pass it off as the match.
  */
 function excerptWithin(text: string, queries: readonly string[], maxBytes: number): string | null {
   const total = Buffer.byteLength(text);
@@ -789,12 +626,9 @@ function excerptWithin(text: string, queries: readonly string[], maxBytes: numbe
 }
 
 /**
- * Widen a passage result when the pending search asked to: the first RERANK_FULL_HITS hits get widenHits contexts,
- * and every later hit or more location of the same document whose matched range lies wholly inside one of those
- * widened texts gets `context: { in }` naming the hit that holds it (partial overlap is left alone). originals are the
- * storeSearch hit objects the shown hits were made from, in the same order. A context whose text is longer than
- * pending.maxExcerptBytes is dropped together with the contexts pointing to it. Hits keep their own text and ranges;
- * only the agent-facing shape leaves out text that another hit already returns. Returns new arrays; inputs unchanged.
+ * A later hit or location lying wholly inside a widened text points to it (`context: { in }`); partial overlap is left
+ * alone. originals are the store.search hit objects the shown hits came from, in the same order. A context longer than
+ * maxExcerptBytes is dropped together with the contexts pointing to it.
  */
 function widened(
   pending: PendingLibrarySearch,
@@ -812,7 +646,6 @@ function widened(
       ? undefined
       : context,
   );
-  // Carriers: kept contexts with text, with their hit's document. A later entry inside one points to it.
   const carriers = kept.flatMap((context, index) => {
     const hit = hits[index];
     return context !== undefined && "text" in context && hit !== undefined
@@ -840,10 +673,7 @@ function widened(
   return { hits: widenedHits, ...(widenedMore === undefined ? {} : { more: widenedMore }) };
 }
 
-/**
- * Cut only displayed text to bytes, around the query words that made the hit (excerptWithin, "" when bytes cannot hold
- * them), so the original byte range can still be read. Pure.
- */
+/** Cuts only displayed text, so the original byte range can still be read. */
 function clipHit(hit: LibraryHit, bytes: number | undefined, queries: readonly string[]): LibraryHit {
   if (bytes === undefined) return hit;
   const text = excerptWithin(hit.text, wordsOf(hit, queries), bytes) ?? "";
@@ -851,12 +681,8 @@ function clipHit(hit: LibraryHit, bytes: number | undefined, queries: readonly s
 }
 
 /**
- * Probe the configured scoring model for doctor using a fixed synthetic passage. Skip network I/O when disabled or
- * unconfigured, and when the settings are refused (endpointOf), the threshold is not a number or the key cannot be read
- * (failed). Return RerankProbe without rejecting. A rerank server gets the passage as its one document under the
- * overall override or RERANK_POOL_TIMEOUT_MS. A chat endpoint gets the passage as a pool of one under its per-request
- * deadline, with the same CHAT_SYSTEM a search sends, so the probe also warms the endpoint's prompt cache; its ok
- * result carries cachedTokens when above 0.
+ * Probe the configured model with a synthetic passage; never rejects. A chat probe sends the same CHAT_SYSTEM a search
+ * does, so it also warms the endpoint's prompt cache.
  */
 export async function probeRerank(
   host: Pick<Host, "env" | "fetch" | "now" | "rerankTimeouts" | "rerankKey">,
@@ -907,7 +733,7 @@ export async function probeRerank(
   return { state: "ok", ms: host.now() - started, ...shown, format: "rerank" };
 }
 
-/** Synthetic probe text, independent of user documents. */
+/** Synthetic, so the probe sends nothing of the user's documents. */
 const PROBE_PASSAGE = {
   query: "What color is the sky?",
   document: "Weather",
@@ -915,14 +741,9 @@ const PROBE_PASSAGE = {
   passage: "On a clear day, the sky is blue.",
 };
 
-// ---------------------------------------------------------------------------
-// Scoring: batches and the rerank server
-// ---------------------------------------------------------------------------
-
-/** Only these fields of an eligible passage leave the process; the query is shared by the entire batch. */
+/** Only these fields of an eligible passage leave the process. */
 type Passage = { document: string; section: string; passage: string };
 
-/** Scores in pool order, input tokens, the chosen passage's index, and a chat endpoint's cached tokens. */
 type ScoringResult = {
   scores: (number | null)[];
   inputTokens: number;
@@ -930,13 +751,10 @@ type ScoringResult = {
   cachedTokens?: number;
 };
 
-/** One rerank-server outcome: a score per passage, in passage order, or a failure. */
 type PoolOutcome = { ok: true; scores: number[]; inputTokens: number } | Failure;
 
-/** Fallback reason for a rerank server's 200 answer that parseRanking cannot read. */
 const UNREADABLE_RANKING = "the rerank server's answer did not score every document";
 
-/** Fallback reason for a chat endpoint's answer that parseChatAnswer cannot read, or that did not finish. */
 const UNREADABLE_CHAT = "the chat model's answer was not valid rerank JSON";
 
 function passageOf(hit: SearchHit | undefined): Passage {
@@ -944,11 +762,8 @@ function passageOf(hit: SearchHit | undefined): Passage {
 }
 
 /**
- * Judge each batch of pool positions: one after another, stopping at the first that fails, when oneAtATime (a loopback
- * judge, which runs one request at a time); otherwise all at once. The first batch's failure is the search's; a later
- * one's leaves its positions unsent. Returns the positions judged, in batch order, and their results as one: a single
- * batch's as it came, several merged with scores in sent order, tokens summed, and as winner the best
- * scored of the batches' winners.
+ * Batches run one after another when oneAtATime (a loopback judge runs one request at a time), otherwise all at once.
+ * The first batch's failure is the search's; a later one's leaves its positions unsent.
  */
 async function judgeBatches(
   batches: readonly (readonly number[])[],
@@ -987,19 +802,14 @@ async function judgeBatches(
 }
 
 /**
- * The score a rejected or dropped candidate is capped at: just under threshold, which a score must reach to pass.
- * threshold × 0.98 above 0 (0.49 at the default 0.5), else 0.01 under it, so a none verdict leaves the answer unsure
- * at a threshold of 0 or below too, where 0.98 of it would still reach it. Pure.
+ * The cap of a rejected candidate's score, just under threshold. 0.01 under at a threshold of 0 or below, where 0.98
+ * of it would still reach it.
  */
 function underThreshold(threshold: number): number {
   return threshold > 0 ? threshold * 0.98 : threshold - 0.01;
 }
 
-/**
- * Score the pool in one rerank-server request within timeoutMs (default RERANK_POOL_TIMEOUT_MS), returning a score
- * per passage in passage order and the server's token count, or the fallback reason: `timed out after <ms> ms`, or
- * the failure's description. Requires at least one passage.
- */
+/** Requires at least one passage. */
 async function rankPool(
   fetchFn: HostFetch,
   endpoint: Endpoint,
@@ -1021,16 +831,10 @@ async function rankPool(
   return { scores: outcome.scores, inputTokens: outcome.inputTokens };
 }
 
-// ---------------------------------------------------------------------------
-// Scoring: a chat endpoint
-// ---------------------------------------------------------------------------
-
 /**
- * The system message of every chat request, doctor's probe included: frozen, with nothing that varies between
- * requests (no date, threshold or setting), so an endpoint's prompt cache serves it from the second request on, and
- * pinned by its SHA-256 in tests/core/rerank-chat.test.ts. It states the user message's layout (chatUserContent), that
- * passages are data, the scale (50 or more: holds what the query needs, as RERANK_THRESHOLD reads it), the abstention
- * and the json answer that parseChatAnswer reads. Changing a byte of it empties every cached prefix once.
+ * Frozen, with nothing that varies between requests (no date, threshold or setting), so an endpoint's prompt cache
+ * serves it from the second request on. Changing a byte of it empties every cached prefix once; its SHA-256 is pinned
+ * in tests/core/rerank-chat.test.ts. Its 50 matches RERANK_THRESHOLD.
  */
 export const CHAT_SYSTEM = `You rank passages from a personal document library for one search query.
 
@@ -1063,14 +867,12 @@ Query: "抢占发生时低优先级 Pod 如何被驱逐？" Passage [b91e], in E
 Query: "What was the 2023 travel budget?" Passage [5c10] gives the 2024 travel budget and passage [e2a4] the 2023 headcount.
 {"best":"none","none":88,"scores":{"5c10":30,"e2a4":12}}`;
 
-/** One passage of a chat pool: its passage, and its document and start, which order the pool and never leave. */
+/** docId and start order the pool and never leave the process. */
 type ChatPassage = { docId: string; start: number; passage: Passage };
 
 /**
- * Each passage's tag, in pool order: the first 4 hex digits of the SHA-256 of its document, start and text (joined by
- * U+0000), and 6, 8 and on to all 64 for passages whose shorter tags collide within the pool, the others keeping 4.
  * A tag depends on its own passage alone, so a passage keeps its tag when the rest of the pool changes, and the
- * document id itself is never sent. Pure.
+ * document id itself is never sent. Only passages whose tags collide within the pool get longer ones.
  */
 function chatTags(pool: readonly ChatPassage[]): string[] {
   const digests = pool.map(({ docId, start, passage }) =>
@@ -1097,10 +899,8 @@ function chatTags(pool: readonly ChatPassage[]): string[] {
 }
 
 /**
- * The order the passages are sent in, as pool indexes: by the number of the pool's passages from the same document
- * (most first), then by where the document first appears in lexical order, its id, and the passage's start. The
- * document most of the pool comes from leads, its chunks in the order of the text, so a following search over the same
- * documents begins with the same bytes and an endpoint's prompt cache serves them. Pure.
+ * The document most of the pool comes from leads, its chunks in the order of the text, so a following search over the
+ * same documents begins with the same bytes and an endpoint's prompt cache serves them.
  */
 function chatOrder(pool: readonly ChatPassage[]): number[] {
   const count = new Map<string, number>();
@@ -1124,10 +924,8 @@ function chatOrder(pool: readonly ChatPassage[]): number[] {
 }
 
 /**
- * The user message of a chat request: the passages in chatOrder, each as `[<tag>]`, `document: <title>`, `section:
- * <heading path>` and its text, separated by empty lines; then `---`, `lexical_rank:` with the tags in pool (lexical)
- * order, `query:` and the request for the json. Everything that changes with the query comes after the passages, so a
- * new question over the same pool leaves the passages' bytes as they were. Pure.
+ * Everything that changes with the query comes after the passages, so a new question over the same pool leaves the
+ * passages' bytes as they were. CHAT_SYSTEM describes this layout.
  */
 function chatUserContent(pool: readonly ChatPassage[], tags: readonly string[], query: string): string {
   const blocks = chatOrder(pool).map((index) => {
@@ -1137,11 +935,7 @@ function chatUserContent(pool: readonly ChatPassage[], tags: readonly string[], 
   return `${blocks.join("\n\n")}\n\n---\nlexical_rank: ${tags.join(", ")}\nquery: ${query}\nReply with the json object.`;
 }
 
-/**
- * The body of a chat request (the model is added by postEndpoint): CHAT_SYSTEM and the user message, then thinking
- * disabled at temperature 0 for effort none, or reasoning_effort for the others; json mode, the effort's token cap,
- * and no streaming. No user_id: DeepSeek keeps a separate prompt cache per user_id. Pure.
- */
+/** No user_id: DeepSeek keeps a separate prompt cache per user_id. */
 function chatBody(
   endpoint: Pick<Endpoint, "effort">,
   pool: readonly ChatPassage[],
@@ -1161,19 +955,11 @@ function chatBody(
   };
 }
 
-/** A chat answer as parseChatAnswer reads it: best (a tag or "none"), none from 0 to 100, scores by tag from 0 to 100. */
 type ChatAnswer = { best: string; none: number; scores: Map<string, number> };
 
-/** One chat exchange: the answer and the usage, or a failure. */
 type ChatOutcome = { ok: true; answer: ChatAnswer; inputTokens: number; cachedTokens: number } | Failure;
 
-/**
- * POST one chat request and read its answer: choices[0] must have finished (finish_reason stop) with content that
- * parseChatAnswer reads. Blank content, or finish_reason insufficient_system_resource, is malformed with retry; any
- * other finish or unreadable content is malformed. inputTokens is usage.prompt_tokens, cachedTokens
- * usage.prompt_cache_hit_tokens (DeepSeek's), else usage.prompt_tokens_details.cached_tokens. Fetch and response-read
- * errors propagate to withDeadline.
- */
+/** usage.prompt_cache_hit_tokens is DeepSeek's cached-token count. Fetch errors propagate to withDeadline. */
 async function exchangeChat(
   fetchFn: HostFetch,
   endpoint: Endpoint,
@@ -1203,11 +989,6 @@ async function exchangeChat(
   };
 }
 
-/**
- * Read a chat answer's json: an object whose best is "none" or one of tags, whose none, when present, is a number from
- * 0 to 100 (0 when absent), and whose scores is an object mapping only tags to numbers from 0 to 100. null for
- * anything else, an unknown tag or a value out of range included. Pure.
- */
 function parseChatAnswer(content: string, tags: readonly string[]): ChatAnswer | null {
   let parsed: unknown;
   try {
@@ -1233,14 +1014,8 @@ function parseChatAnswer(content: string, tags: readonly string[]): ChatAnswer |
 }
 
 /**
- * Score the pool in one chat request under the shared deadline: the passages in chatOrder with their tags (chatTags)
- * and the question (chatUserContent), CHAT_SYSTEM before them. A 429, 500 or 503, blank content or
- * insufficient_system_resource is retried once, after RERANK_CHAT_RETRY_WAIT_MS, when at least
- * RERANK_CHAT_RETRY_MIN_LEFT_MS of the shared deadline are left (by now); nothing else is retried, a timeout included.
- * Scores are the answer's divided by 100, in pool order, 0 for a passage it left out. best none caps every score just
- * under the threshold (underThreshold), so the result is unsure; a best passage is the winner and gets at least the
- * threshold and the highest score. Returns the fallback reason on failure: `timed out after <ms> ms` when the shared
- * deadline ran out, else the failure's description.
+ * A timeout is not retried. best none caps every score just under the threshold, so the result is unsure; a best
+ * passage is the winner and gets at least the threshold and the highest score.
  */
 async function judgeChat(
   fetchFn: HostFetch,
@@ -1296,7 +1071,6 @@ async function judgeChat(
   }
 }
 
-/** Resolve after ms, or at once when stop aborts first. Never rejects; leaves no timer or listener behind. */
 function pause(ms: number, stop: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     if (stop.aborted) return resolve();
@@ -1310,7 +1084,6 @@ function pause(ms: number, stop: AbortSignal): Promise<void> {
   });
 }
 
-/** Read a bounded JSON reply to the endpoint's model and payload. Fetch and response-read errors propagate to withDeadline. */
 function postEndpoint(
   fetchFn: HostFetch,
   endpoint: Endpoint,
@@ -1325,12 +1098,7 @@ function postEndpoint(
   );
 }
 
-/**
- * POST the model, the question once, and one document per passage (rerankDocument), with a bearer key when set, and
- * nothing else: some servers refuse unknown fields, and without top_n every document is scored. Return a status
- * failure for a non-200 response, large for a body over ANSWER_MAX_BYTES, or malformed for an answer parseRanking
- * cannot read. Fetch and response-read errors propagate to withDeadline.
- */
+/** No other fields: some servers refuse unknown fields, and without top_n every document is scored. */
 async function exchangePool(
   fetchFn: HostFetch,
   endpoint: Endpoint,
@@ -1345,18 +1113,13 @@ async function exchangePool(
 }
 
 /**
- * The text a rerank server reads for one passage: title, section path and chunk, joined by newlines, the empty line
- * kept when there is no section. evals/content/tools/score_candidates.py sends the same string, so
- * scores saved with the eval tools are scores of what core sends.
+ * evals/content/tools/score_candidates.py sends the same string, so scores saved with the eval tools are scores of
+ * what core sends.
  */
 function rerankDocument(passage: Passage): string {
   return `${passage.document}\n${passage.section}\n${passage.passage}`;
 }
 
-/**
- * Read one finite relevance_score per document from results, in any order, each index an integer below count given
- * exactly once, and usage.total_tokens (0 when absent or not a positive number). Return null for any other shape.
- */
 function parseRanking(parsed: unknown, count: number): { scores: number[]; inputTokens: number } | null {
   const results = field(parsed, "results");
   if (!Array.isArray(results) || results.length !== count) return null;
@@ -1375,7 +1138,6 @@ function parseRanking(parsed: unknown, count: number): { scores: number[]; input
   return { scores, inputTokens: tokenCount(field(field(parsed, "usage"), "total_tokens")) };
 }
 
-/** Request headers: a bearer key when one is set and not empty, and the JSON content type. */
 function headersOf(endpoint: Endpoint): Record<string, string> {
   return {
     ...(endpoint.key === "" ? {} : { authorization: `Bearer ${endpoint.key}` }),
@@ -1383,23 +1145,18 @@ function headersOf(endpoint: Endpoint): Record<string, string> {
   };
 }
 
-/** A reported token count: a finite positive number, otherwise 0. */
 function tokenCount(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
 }
 
-/** Read key from a plain object, or return undefined. */
 function field(value: unknown, key: string): unknown {
   if (!isPlainObject(value)) return undefined;
   return (value as Record<string, unknown>)[key];
 }
 
 /**
- * Describe a scoring failure using only status and error codes. Raw errors may
- * contain URLs or headers. Keep the 401, 403, and 404 guidance distinct because
- * credentials, the endpoint, and the model may need different fixes; a redirect names the setting to change, not the
- * address it names, whose query string may hold a key. 402 (no balance left) and 429 (rate limited) are named too.
- * Only an unreadable or too long answer is described by format; the other reasons are the gateway's, for every format.
+ * Uses only status and error codes: raw errors may contain URLs or headers. A redirect names the setting to change,
+ * not the address it names, whose query string may hold a key.
  */
 function describeFailure(outcome: Failure, callTimeoutMs: number, format: Format): string {
   switch (outcome.kind) {
@@ -1427,18 +1184,12 @@ function describeFailure(outcome: Failure, callTimeoutMs: number, format: Format
   }
 }
 
-// ---------------------------------------------------------------------------
-// Validation
-// ---------------------------------------------------------------------------
-
 /** A query in a script without word spaces (Han, kana, Hangul), or with sentence punctuation: natural phrasing. */
 const NATURAL_QUERY = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}?？。！!，、；]/u;
 
 /**
- * The question the judge reads when the call gave none: the first query with text, except that a first one in plain
- * ASCII without sentence punctuation (a keyword bag) gives way to the first later one in natural phrasing
- * (NATURAL_QUERY): a CJK or sentence query states what is asked better than its English keywords do. "" when every
- * query is blank. Pure; exported for tests.
+ * A first query that is an ASCII keyword bag gives way to the first later one in natural phrasing: a CJK or sentence
+ * query states what is asked better than its English keywords do.
  */
 export function fallbackQuestion(queries: readonly unknown[]): string {
   const texts = queries.filter((query): query is string => typeof query === "string" && query.trim() !== "");
@@ -1448,10 +1199,6 @@ export function fallbackQuestion(queries: readonly unknown[]): string {
   return texts.find((query) => NATURAL_QUERY.test(query)) ?? first;
 }
 
-/**
- * Return the original question, or undefined if absent or blank.
- * Throw InvalidArgument for invalid input, as described in startLibrarySearch.
- */
 function checkQuestion(question: unknown): string | undefined {
   if (question === undefined) return undefined;
   if (typeof question !== "string") throw invalidArgument("question must be a string");

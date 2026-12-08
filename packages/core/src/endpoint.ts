@@ -1,27 +1,20 @@
-// What every outbound HTTP endpoint of core shares, whether it reranks (rerank.ts), extracts (clairic.ts) or embeds
-// (embed.ts): which addresses are loopback, how an address is shown, how a bounded answer body is read, how a request
-// is posted and held to a deadline, and how a failed request is named. A leaf module, so that none of those imports
+// What rerank.ts, clairic.ts and embed.ts share for outbound HTTP. A leaf module, so that none of those imports
 // another for these.
 import type { HostFetch } from "./host.ts";
 import { isPlainObject } from "./validation.ts";
 
-/** The words of an on-off setting that switch it on, compared trimmed and in lower case. */
+/** Compared trimmed and in lower case. */
 export const ON_WORDS: ReadonlySet<string> = new Set(["on", "1", "true", "yes"]);
 
-/** The words of an on-off setting that switch it off, compared trimmed and in lower case. */
 export const OFF_WORDS: ReadonlySet<string> = new Set(["off", "0", "false", "no"]);
 
-/** Whether url parses and its host is localhost, in 127.0.0.0/8 or [::1]. Pure. */
 export function isLoopback(url: string): boolean {
   if (!URL.canParse(url)) return false;
   const { hostname } = new URL(url);
   return hostname === "localhost" || hostname === "[::1]" || /^127\.\d+\.\d+\.\d+$/u.test(hostname);
 }
 
-/**
- * Keep only scheme, host, port, and path for display. Credentials and query
- * strings may contain secrets. Never echo an unparseable URL.
- */
+/** Credentials and query strings may contain secrets. Never echo an unparseable URL. */
 export function displayUrl(url: string): string {
   try {
     const parsed = new URL(url);
@@ -32,9 +25,8 @@ export function displayUrl(url: string): string {
 }
 
 /**
- * A 200 answer's body as text, decoded as Response.text() decodes it (a leading BOM dropped, invalid UTF-8
- * replaced), or null once it is longer than maxBytes: leaving the loop there cancels the rest of the stream.
- * A stream error rejects, for the caller's deadline to report.
+ * Decodes as Response.text() does, or null once over maxBytes: leaving the loop there cancels the rest of the
+ * stream.
  */
 export async function answerText(body: ReadableStream<Uint8Array> | null, maxBytes: number): Promise<string | null> {
   if (body === null) return "";
@@ -49,10 +41,6 @@ export async function answerText(body: ReadableStream<Uint8Array> | null, maxByt
   return text + decoder.decode();
 }
 
-/**
- * Extract a network error code from cause.code, code, or the error name.
- * Allow only short alphanumeric or underscore codes; otherwise use unknown.
- */
 function errorCode(error: unknown): string {
   const cause = error instanceof Error ? error.cause : undefined;
   const name = error instanceof Error ? error.name : undefined;
@@ -64,9 +52,8 @@ function errorCode(error: unknown): string {
 }
 
 /**
- * A failed exchange: a network, status, timeout, response-format, response-size, or cancellation failure. retry marks
- * a malformed chat answer worth one more request: blank content (a known slip of json mode) or a finish_reason of
- * insufficient_system_resource.
+ * retry marks a malformed chat answer worth one more request: blank content (a known slip of json mode) or a
+ * finish_reason of insufficient_system_resource.
  */
 export type Failure =
   | { ok: false; kind: "unreachable"; code: string }
@@ -75,9 +62,8 @@ export type Failure =
   | { ok: false; kind: "timeout" | "large" | "stopped" };
 
 /**
- * Run one exchange with a deadline and an optional shared stop signal; return its outcome, or a Failure instead of
- * rejecting. Race the abort because a fetch implementation may ignore its signal. Promise.race handles a later
- * rejection from the losing promise. Clear the timer, detach the stop listener, and abort the request before returning.
+ * Never rejects. Races the abort because a fetch implementation may ignore its signal; Promise.race handles a later
+ * rejection from the losing promise.
  */
 export async function withDeadline<T extends { ok: true }>(
   send: (signal: AbortSignal) => Promise<T | Failure>,
@@ -110,11 +96,7 @@ export async function withDeadline<T extends { ok: true }>(
   }
 }
 
-/**
- * POST body as JSON to request.url with request.headers and read a bounded JSON reply: a status failure for any answer
- * but 200, large for a body over request.maxBytes, malformed for one that is not JSON. Fetch and response-read errors
- * propagate to withDeadline.
- */
+/** Fetch and response-read errors propagate to withDeadline. */
 export async function postJson(
   fetchFn: HostFetch,
   request: { url: string; headers: Readonly<Record<string, string>>; maxBytes: number },

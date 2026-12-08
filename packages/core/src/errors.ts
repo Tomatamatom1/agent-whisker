@@ -1,25 +1,8 @@
-// Core's two error types: StoreError (callers branch on code) and InternalError (a core bug).
-//
-// ERROR_CODES lists every code core throws, each with its meaning, the three converter codes and the exclusion code
-// (NotAvailable, ConvertFailed, NoTextLayer, Excluded) among them.
-//
-// Usage in other modules:
-// - Throw StoreError for specified errors; the ErrorCode string union catches misspelled codes.
-// - Codes tell callers what to do: invalid journal input is InvalidEvent; invalid read-only query
-//   arguments are InvalidArgument (wrap query validation in asArgumentCheck). Follow this distinction
-//   in new functions rather than reusing an unrelated code. Build these two with invalidArgument and invalidEvent,
-//   so that each throw site names its code.
-// - Throw InternalError for violated core invariants, such as projecting after appending in the same
-//   write transaction or passing an unknown crash point. Callers must not treat these bugs as expected errors.
-// - The public index.ts exports StoreError, not InternalError.
+// Codes tell callers what to do: invalid journal input is InvalidEvent; invalid read-only query arguments are
+// InvalidArgument (wrap query validation in asArgumentCheck). Keep this distinction in new functions rather than
+// reusing an unrelated code. InternalError is a core bug and is not exported.
 
-/**
- * Every code core throws, each with its meaning: the storage, journal and ingestion codes, followed by three
- * converter codes, the ingest exclusion code and the session-read code.
- *
- * Uses an `as const` array rather than an enum: Node's type stripping does not support enums (AGENTS.md: "erasable syntax only").
- * Tests compare this array against a fixed table, item by item.
- */
+/** An `as const` array rather than an enum: Node's type stripping does not support enums. */
 export const ERROR_CODES = [
   "NotAStore", // Wrong application_id or data-directory layout
   "StoreTooNew", // user_version exceeds the supported version
@@ -46,38 +29,25 @@ export const ERROR_CODES = [
   "NoSuchSession", // Session read: session is absent from the index or its file is gone (find its ID with sessions search first)
 ] as const;
 
-/** One of the specified error codes. */
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
 /**
- * Scalar error details for people and logs, such as `{ file: "journal.db" }` for `Corrupt`.
  * Scalars only so JSON logs can preserve them as-is. Never put document or session text, payloads or key values in
  * details: that content is the user's private data, and details are shown and logged.
  */
 export type ErrorDetails = Readonly<Record<string, string | number | boolean | null>>;
 
-/** Options for constructing a StoreError. */
 type StoreErrorOptions = {
-  /** Underlying error, such as one thrown by node:sqlite; stored as ES2022 `Error.cause`. */
   cause?: unknown;
-  /** Additional details; see ErrorDetails. */
   details?: ErrorDetails;
 };
 
 /**
- * Error core throws to callers. Branch on `code`, not `message`: messages are for people and may change.
- *
- * Parameters:
- * - `code`: a specified error code.
- * - `message`: human-readable explanation. Do not include document or session text, payloads, or key values.
- * - `options.cause`, `options.details`: see StoreErrorOptions.
- *
- * No side effects.
+ * Branch on `code`, not `message`: messages are for people and may change. The message must not include document or
+ * session text, payloads, or key values.
  */
 export class StoreError extends Error {
-  /** Specified error code. */
   readonly code: ErrorCode;
-  /** Additional details; undefined if omitted at construction. */
   readonly details: ErrorDetails | undefined;
 
   constructor(code: ErrorCode, message: string, options: StoreErrorOptions = {}) {
@@ -89,29 +59,19 @@ export class StoreError extends Error {
   }
 }
 
-/**
- * A StoreError of code InvalidArgument (an invalid read-only query argument) with message, and details when given
- * (none otherwise); no cause. Returns the error for the caller to throw, so the code is named at the throw site.
- */
+/** Returned rather than thrown, so each throw site names its code. */
 export function invalidArgument(message: string, details?: ErrorDetails): StoreError {
   return new StoreError("InvalidArgument", message, details === undefined ? {} : { details });
 }
 
-/**
- * A StoreError of code InvalidEvent (invalid journal input, or a foundation check that asArgumentCheck may relabel)
- * with message, and details when given (none otherwise); no cause. Returns the error for the caller to throw.
- */
 export function invalidEvent(message: string, details?: ErrorDetails): StoreError {
   return new StoreError("InvalidEvent", message, details === undefined ? {} : { details });
 }
 
 /**
- * Run query argument validation, rethrowing InvalidEvent as InvalidArgument and other errors unchanged. Return check's result.
- *
- * Scope, tier, document ID, and path validators (checkScope, checkTier, etc. in ids.ts) validate event fields and throw InvalidEvent.
- * search, catalog, readSection, and resolveProject reuse them but write no events. InvalidEvent leaves callers (usually models
- * calling MCP tools) unsure what to fix; this wrapper reports InvalidArgument instead.
- * Preserve message and details, with the original error as cause. check must be pure validation: no database reads or writes of any kind.
+ * Relabels InvalidEvent as InvalidArgument. Read-only queries reuse the event-field validators in ids.ts, and
+ * InvalidEvent would leave their callers (usually models calling MCP tools) unsure what to fix. check must be pure
+ * validation: no database reads or writes.
  */
 export function asArgumentCheck<T>(check: () => T): T {
   try {
@@ -126,10 +86,8 @@ export function asArgumentCheck<T>(check: () => T): T {
 }
 
 /**
- * A core bug: an invariant that only core itself can violate was broken.
- *
- * Deliberately not a StoreError subclass: callers branching on `if (e instanceof StoreError)` must not
- * swallow a bug as a recoverable application error.
+ * A core bug. Deliberately not a StoreError subclass: callers branching on `instanceof StoreError` must not swallow a
+ * bug as a recoverable error.
  */
 export class InternalError extends Error {
   constructor(message: string, options: { cause?: unknown } = {}) {
