@@ -525,10 +525,8 @@ function skillTemp(path: string): boolean {
 }
 
 /**
- * Whether a SKILL.md is the task-state skill install copies, of this checkout or an earlier one: its front matter has
- * the line `name: task-state` and a description that names "the taskstate command". Every version install has written
- * has both (the step came after the skill got its name), and a person's own skill of that name would not document
- * that command; keep the description's words when it changes, or copies of this version are taken for a person's.
+ * Every version install has written has both lines, and a person's own skill of that name would not document that
+ * command; keep the description's words when it changes, or copies of this version are taken for a person's.
  */
 function ownSkill(text: string): boolean {
   const front = /^---\n([\s\S]*?)\n---\n/.exec(text)?.[1]?.split("\n") ?? [];

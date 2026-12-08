@@ -1,7 +1,6 @@
-// The interface's state machine: keys and answers come in, the model changes, and view draws it. view is a pure
-// function of the model (and the clock), so a test can press keys and read the screen without a terminal. Writes
-// never run on a key alone: each opens the confirmation bar, whose `$ …` line is shellQuote of the very argv that y
-// runs (confirmArgv), and each run is kept for the audit printed on exit.
+// view is a pure function of the model (and the clock), so a test can press keys and read the screen without a
+// terminal. Writes never run on a key alone: each opens the confirmation bar, whose `$ …` line is the very argv that y
+// runs.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { embedSettings } from "@agent-whisker/core";
@@ -47,33 +46,24 @@ import {
   wrapped,
 } from "./ui/widgets.ts";
 
-/** Below this size only a notice is drawn: 40 columns, 12 rows. */
 const MIN_COLS = 40;
 const MIN_ROWS = 12;
-/** From this width the pages show a list and its detail side by side. */
 const WIDE_COLS = 100;
-/** How long the search waits after the last key before it runs: 250 ms. */
 const SEARCH_DEBOUNCE_MS = 250;
-/** How long a call waits for the busy frame to be drawn first: one frame and a millisecond. */
+/** One frame and a millisecond, so the busy frame is drawn first. */
 const BUSY_FRAME_MS = 17;
-/** How many lines of a run's log the expectation view shows. */
 const LOG_LINES = 6;
-/** The taskstate verbs this interface runs: reads and handoffs only (tests/architecture.test.ts holds it to these). */
+/** Reads and handoffs only; tests/architecture.test.ts holds it to these. */
 const TASKSTATE_VERBS = ["list", "show", "facts", "where", "hold", "park", "unpark", "close"] as const;
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: colour codes in a log are removed before sanitizing.
 const SGR_CODES = /\x1b\[[0-9;?]*[ -/]*[@-~]/gu;
 
-/** A taskstate argv: one of TASKSTATE_VERBS and its arguments. The only way this interface builds one. */
+/** The only way this interface builds one. */
 export function taskstateArgv(verb: (typeof TASKSTATE_VERBS)[number], ...args: string[]): string[] {
   return [verb, ...args];
 }
 
-/**
- * The sessions of a `sessions search --group session` answer: a listing's sessions (without a query), or with a query
- * each group, its first hit's excerpt, place, role and origin as its matching text, then the sessions found by their
- * title (titled).
- */
 function sessionList(json: unknown): SessionJson[] {
   const answer = json as {
     sessions?: SessionJson[];
@@ -106,13 +96,12 @@ export type AppOptions = {
   page: PageId;
   timers: { setTimeout(fn: () => void, ms: number): unknown; clearTimeout(handle: unknown): void };
   now: () => number;
-  /** Reads a run's log (a test may fake it); default node:fs. */
   readFile?: (path: string) => string;
 };
 
 /**
- * The model paths as the environment sets them: the endpoint's host only, never a key. The embedding endpoint counts
- * only when the stage is on (embedSettings), so a setting it refuses is not shown as configured.
+ * Never a key. The embedding endpoint counts only when the stage is on, so a setting it refuses is not shown as
+ * configured.
  */
 function modelPaths(env: Readonly<Record<string, string | undefined>>): Model["models"] {
   const hostOf = (url: string | undefined, enabled: string | undefined) => {
@@ -133,9 +122,7 @@ function modelPaths(env: Readonly<Record<string, string | undefined>>): Model["m
 
 export class App {
   readonly model: Model;
-  /** Called whenever the model changed and the screen should be drawn again. */
   onChange: () => void = () => {};
-  /** Called on Ctrl+Z. */
   onSuspend: () => void = () => {};
   private pending = 0;
   private searchTimer: unknown = null;
@@ -143,7 +130,6 @@ export class App {
   private readonly timers: AppOptions["timers"];
   private readonly now: () => number;
   private readonly readFile: (path: string) => string;
-  /** taskstate's session ids resolved to agent-whisker's (null: not found). */
   private readonly resolved = new Map<string, string | null>();
   private projectRoot: string | null = null;
 
@@ -215,7 +201,7 @@ export class App {
     };
   }
 
-  /** Ends the session's own timers (a search waiting on its debounce), so nothing runs after the terminal is restored. */
+  /** So nothing runs after the terminal is restored. */
   dispose(): void {
     this.disposed = true;
     if (this.searchTimer !== null) this.timers.clearTimeout(this.searchTimer);
@@ -223,17 +209,12 @@ export class App {
   }
 
   private disposed = false;
-  /** Whether the last frame showed the whole confirmation bar; a bar that did not fit cannot be confirmed. */
+  /** A bar that did not fit cannot be confirmed. */
   private confirmShown = true;
 
-  /** Whether no call is running and no search is waiting: what tests wait for. */
   get idle(): boolean {
     return this.pending === 0 && this.searchTimer === null;
   }
-
-  // ---------------------------------------------------------------------------
-  // Calls
-  // ---------------------------------------------------------------------------
 
   private async call(kind: "cli" | "taskstate", argv: string[], json = true): Promise<CallResult> {
     if (this.disposed) return { ok: false, code: "Closed", message: "the interface has ended", exit: 1 };
@@ -260,7 +241,6 @@ export class App {
     }
   }
 
-  /** The first reads: the store's status, where taskstate keeps its state, then the current page. */
   async start(): Promise<void> {
     await this.loadStatus();
     const where = await this.call("taskstate", taskstateArgv("where"));
@@ -287,7 +267,6 @@ export class App {
     this.model.store = { initialised, project: json.project?.name ?? null, documents };
   }
 
-  /** Reads a page's data again. */
   async load(page: PageId): Promise<void> {
     this.model.stale.delete(page);
     if (page === "tasks") return this.loadTasks();
@@ -336,7 +315,6 @@ export class App {
     this.loadLog();
   }
 
-  /** The latest run's log of the selected expectation, its last lines without colour codes. */
   private loadLog(): void {
     const page = this.model.tasks;
     const run = latestRun(this.model);
@@ -403,7 +381,6 @@ export class App {
     await this.resolveLinks();
   }
 
-  /** Links agent-whisker's sessions to tasks: each task's session ids (taskstate's) resolved through `--session`. */
   private async resolveLinks(): Promise<void> {
     if (this.model.tasks.list === null) {
       const list = await this.call("taskstate", taskstateArgv("list"));
@@ -482,7 +459,6 @@ export class App {
     this.model.sessions.layer = "reader";
   }
 
-  /** Shows a task's session in the reader: Sessions page, reader open on it. */
   private async jumpToSession(native: string): Promise<void> {
     const found = await this.call("cli", [
       "sessions",
@@ -504,7 +480,6 @@ export class App {
     await this.openReader(session);
   }
 
-  /** Shows the task a session is linked to: Tasks page, its detail open. */
   private async jumpToTask(taskId: string): Promise<void> {
     this.model.page = "tasks";
     if (this.model.tasks.list === null) await this.loadTasks();
@@ -515,7 +490,6 @@ export class App {
     await this.loadTaskDetail();
   }
 
-  /** Every page is stale; the current one is read again. The poller calls it when the stamp changed. */
   async refresh(asked = false): Promise<void> {
     for (const page of PAGES) this.model.stale.add(page);
     if (this.model.status?.kind === "paused") this.model.status = null;
@@ -525,11 +499,6 @@ export class App {
       this.model.status = { text: this.model.t("refreshed"), kind: "ok" };
   }
 
-  // ---------------------------------------------------------------------------
-  // Keys
-  // ---------------------------------------------------------------------------
-
-  /** Handles one key. */
   key(key: Key): void {
     const m = this.model;
     if (key.ctrl && key.name === "c") {
@@ -647,7 +616,6 @@ export class App {
     return false;
   }
 
-  /** The width of the pane a detail or reader is drawn in: the right pane on a wide screen, else the screen. */
   private paneWidth(): number {
     const cols = this.model.cols;
     if (cols < WIDE_COLS) return cols;
@@ -655,7 +623,7 @@ export class App {
     return cols - Math.floor(cols * 0.44) - displayWidth(this.model.glyphs.vline, ambiguous);
   }
 
-  /** A scroll position kept within the rows there are, so scrolling back up moves at once after G. */
+  /** So scrolling back up moves at once after G. */
   private clampTop(top: number, rows: number): number {
     const height = Math.max(1, this.model.rows - 5);
     return Math.max(0, Math.min(top, rows - height));
@@ -665,7 +633,6 @@ export class App {
     return Math.max(1, Math.floor((this.model.rows - 6) / 2));
   }
 
-  /** The current page's innermost layer: list, detail, expectation or reader. */
   layer(): string {
     const m = this.model;
     if (m.page === "tasks") return m.tasks.layer;
@@ -834,7 +801,6 @@ export class App {
     }
   }
 
-  /** The directory a document's file lies in, from its label: under home for user, under the project root. */
   private directoryOf(doc: DocJson): string | null {
     const dir = documentParentDir(doc, this.model.homeDir, this.projectRoot);
     if (dir === null) {
@@ -914,17 +880,12 @@ export class App {
     prompt.input = editInput(prompt.input, key);
   }
 
-  // ---------------------------------------------------------------------------
-  // Confirmation and writes
-  // ---------------------------------------------------------------------------
-
   private ask(confirm: Confirm): void {
     this.model.confirm = confirm;
     // Not confirmable until a frame has shown it: a y typed in the same burst as the key that opened it does nothing.
     this.confirmShown = false;
   }
 
-  /** The command line the bar shows for a confirmation: the same argv confirmKey runs. */
   static commandLine(confirm: Confirm): string {
     return `${confirm.runner === "cli" ? "agent-whisker" : "taskstate"} ${shellQuote(confirmArgv(confirm))}`;
   }
@@ -990,10 +951,6 @@ export class App {
       await this.load("library");
     })();
   }
-
-  // ---------------------------------------------------------------------------
-  // The search overlay
-  // ---------------------------------------------------------------------------
 
   private openSearch(): void {
     this.model.search = {
@@ -1109,18 +1066,12 @@ export class App {
     search.sel = Math.min(search.sel, Math.max(0, search.hits.length - 1));
   }
 
-  // ---------------------------------------------------------------------------
-  // View
-  // ---------------------------------------------------------------------------
-
-  /** Changes the size; the next view lays everything out again. */
   resize(cols: number, rows: number): void {
     this.model.cols = cols;
     this.model.rows = rows;
     if (cols < WIDE_COLS) this.model.right = false;
   }
 
-  /** The whole screen as rows, exactly model.rows of them. */
   view(): Row[] {
     const m = this.model;
     const { cols, rows } = m;
@@ -1291,7 +1242,6 @@ export class App {
     return rows;
   }
 
-  /** The hints of the current layer, by priority. */
   hints(): Hint[] {
     const m = this.model;
     const t = m.t;
@@ -1466,7 +1416,6 @@ export class App {
   }
 }
 
-/** rows from top, height of them (top clamped so the last screenful stays full). */
 function scroll(rows: Row[], top: number, height: number): Row[] {
   const start = Math.max(0, Math.min(top, rows.length - height));
   return rows.slice(start, start + height);

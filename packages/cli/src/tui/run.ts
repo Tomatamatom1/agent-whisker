@@ -1,6 +1,3 @@
-// The loop: a terminal session around an App. Keys are decoded and handed to the app; a change asks for a frame,
-// drawn at most once per FRAME_MS (holding j down draws only the last state); a resize or a resume draws everything
-// again; the probe compares store stamps every 2 s (10 s when idle) and reads the page again only when they changed.
 // Every way out restores the terminal before anything is printed, then the writes this session ran are printed to
 // stderr as an audit, so they stay in the scrollback after the alternate screen is gone.
 import { App, type AppOptions } from "./app.ts";
@@ -11,27 +8,22 @@ import { encodeRow, type Frame, flush } from "./term/screen.ts";
 import { AMBIGUOUS_PROBE, ambiguousFromReport, Terminal, type Timers, type TtyLike } from "./term/term.ts";
 import type { Ambiguous } from "./term/width.ts";
 
-/** At most one frame per 16 ms. */
 const FRAME_MS = 16;
-/** How long the ambiguous-width probe waits for the terminal's answer: 200 ms, then one column is assumed. */
+/** Then one column is assumed. */
 const PROBE_MS = 200;
 
 type TuiOptions = Omit<AppOptions, "cols" | "rows" | "ambiguous" | "timers" | "now"> & {
   tty: TtyLike;
   timers: Timers & { setInterval(fn: () => void, ms: number): unknown; clearInterval(handle: unknown): void };
   now: () => number;
-  /** The data directory, whose stamp the probe takes. */
   home: string;
-  /** Writes to stderr (the audit and a fatal error), after the terminal is restored. */
   err: (text: string) => void;
-  /** Called with each frame drawn (tests check invariants on it). */
+  /** Tests check invariants on each frame. */
   onFrame?: (frame: Frame, bytes: string) => void;
-  /** Called once the app exists (tests drive it). */
   onApp?: (app: App) => void;
   page: PageId;
 };
 
-/** Runs the interface until q, Ctrl+C or a signal; resolves to the exit code. */
 export async function runTui(options: TuiOptions): Promise<number> {
   const { tty, timers, now } = options;
   const term = new Terminal(tty, timers, now);
@@ -174,7 +166,6 @@ export async function runTui(options: TuiOptions): Promise<number> {
   return report(options, code, app, failure);
 }
 
-/** After the terminal is restored: the audit of writes, and the error that ended the session, on stderr. */
 function report(options: TuiOptions, code: number, app: App | null, failure: unknown): number {
   if (failure !== null) {
     const message = failure instanceof Error ? failure.message : String(failure);
@@ -192,10 +183,6 @@ function report(options: TuiOptions, code: number, app: App | null, failure: unk
   return code;
 }
 
-/**
- * The terminal's ambiguous width: AGENT_WHISKER_TUI_AMBIGUOUS (wide or narrow) when set; otherwise the probe, waiting
- * PROBE_MS for the cursor position report (one column when none comes).
- */
 async function measureAmbiguous(
   env: Readonly<Record<string, string | undefined>>,
   tty: TtyLike,

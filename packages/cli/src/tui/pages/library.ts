@@ -1,14 +1,9 @@
-// The Library page, by boundary rather than by folder: on top, the flow from the documents to what an agent can see
-// (the MCP gate: visible and hidden) and where it may be processed (the machine boundary: ◎ personal stays on this
-// machine, ◯ open may reach a cloud model); below it, one flat list of documents for the facet chosen (all visible,
-// personal, open, hidden and excluded). Counts come from `catalog --json` and `catalog --removed --json`.
 import type { DocJson, Model } from "../model.ts";
 import type { Row, Span } from "../term/screen.ts";
 import { displayWidth, fit } from "../term/width.ts";
 import { fitRow, type Item, line, listRows, wrapped } from "../ui/widgets.ts";
 import { noteRow, tierGlyph, titleRow } from "./common.ts";
 
-/** The documents of the current facet, in list order. */
 export function facetDocs(model: Model): DocJson[] {
   const page = model.library;
   const docs = page.docs ?? [];
@@ -18,7 +13,6 @@ export function facetDocs(model: Model): DocJson[] {
   return docs;
 }
 
-/** The flow diagram, on one line when it fits width, else on three. */
 function flowRows(model: Model, width: number): Row[] {
   const t = model.t;
   const g = model.glyphs;
@@ -52,7 +46,6 @@ function flowRows(model: Model, width: number): Row[] {
   return rows.map((row) => fitRow(row, width, a));
 }
 
-/** The facet tabs: the chosen one inverse. */
 function facetRow(model: Model, width: number): Row {
   const t = model.t;
   const g = model.glyphs;
@@ -84,7 +77,6 @@ function facetRow(model: Model, width: number): Row {
   return fitRow(spans, width, model.paint.ambiguous);
 }
 
-/** The documents of the facet as list items: glyph, title, and (when there is room) kind and source. */
 function libraryItems(model: Model, width: number): Item[] {
   const a = model.paint.ambiguous;
   const g = model.glyphs;
@@ -109,7 +101,6 @@ function libraryItems(model: Model, width: number): Item[] {
   });
 }
 
-/** The list pane: flow, facets, documents. */
 export function libraryListRows(model: Model, width: number, height: number): Row[] {
   const page = model.library;
   if (page.error !== null) return [noteRow(page.error)];
@@ -125,7 +116,6 @@ export function libraryListRows(model: Model, width: number, height: number): Ro
   ];
 }
 
-/** The selected document's detail. */
 export function libraryDetailRows(model: Model, width: number, focused: boolean): Row[] {
   const doc = facetDocs(model)[model.library.sel];
   if (doc === undefined) return [];

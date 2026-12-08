@@ -1,6 +1,3 @@
-// The Agents page (what `install --dry-run` would do for each agent program, previewed only) and the Models & doctor
-// page (the three model paths, Decide, Extract and Embed, as the environment configures them, the format tools, and
-// doctor's checks once D runs it). On first use both start with a checklist derived from the real state.
 import type { CheckJson, Model } from "../model.ts";
 import type { Row, Style } from "../term/screen.ts";
 import { fitRow, type Item, line, listRows, wrapped } from "../ui/widgets.ts";
@@ -13,7 +10,6 @@ function statusMark(model: Model, status: string): { text: string; style: Style 
   return { text: g.review, style: { fg: "yellow" } };
 }
 
-/** The get-started checklist: data directory, documents, agent programs; [] once all three are done. */
 function startRows(model: Model, width: number): Row[] {
   const store = model.store;
   if (store === null) return [];

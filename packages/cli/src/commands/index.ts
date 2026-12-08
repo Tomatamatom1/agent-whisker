@@ -1,4 +1,3 @@
-// The command table, shared by runCli's help and dispatch; names are unique and sorted.
 // `help` is handled by runCli itself and must not be registered here.
 import type { Command } from "../command.ts";
 import { catalogCommand } from "./catalog.ts";
@@ -23,7 +22,6 @@ import { statusCommand } from "./status.ts";
 import { tuiCommand } from "./tui.ts";
 import { versionCommand } from "./version.ts";
 
-/** Every command, sorted by name. Frozen: nothing can be added at runtime. */
 export const commands: readonly Command[] = Object.freeze([
   catalogCommand,
   doctorCommand,

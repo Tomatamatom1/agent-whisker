@@ -1,6 +1,4 @@
-// The interface's words in English and Simplified Chinese. The language is AGENT_WHISKER_LANG (en or zh-CN), else
-// the first of LC_ALL, LC_MESSAGES and LANG that is set (zh… gives Chinese), else English. Placeholders {0}, {1}, …
-// are filled in order. Every key has both languages; a test holds the two tables to the same keys.
+// A test holds the two tables to the same keys.
 
 export type Lang = "en" | "zh-CN";
 
@@ -329,7 +327,7 @@ const ZH: Record<Key, string> = {
 
 export const TABLES: Record<Lang, Record<Key, string>> = { en: EN, "zh-CN": ZH };
 
-/** The language for env, as the file header says. */
+/** AGENT_WHISKER_LANG, else the first of LC_ALL, LC_MESSAGES and LANG that is set (zh… gives Chinese), else English. */
 export function langFor(env: Readonly<Record<string, string | undefined>>): Lang {
   const given = env.AGENT_WHISKER_LANG;
   if (given === "en" || given === "zh-CN") return given;
@@ -337,7 +335,6 @@ export function langFor(env: Readonly<Record<string, string | undefined>>): Lang
   return /^zh/iu.test(locale) ? "zh-CN" : "en";
 }
 
-/** A translator for lang: t(key, ...values). */
 export function translator(lang: Lang): (key: Key, ...values: (string | number)[]) => string {
   const table = TABLES[lang];
   return (key, ...values) => table[key].replace(/\{(\d+)\}/gu, (_, n) => String(values[Number(n)] ?? ""));

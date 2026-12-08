@@ -1,15 +1,11 @@
-// The Tasks page: taskstate's tasks, and for each expectation three columns read off taskstate's own facts
-// (baseline: a red run of the same command; evidence: a usable passing run; conclusion: the latest verdict). Shapes
-// carry the meaning: ◆ met or passed, ◇ needs review or no red baseline, ⊘ void, ✕ not met, · nothing yet. A claim is
-// shown only as the agent's own words, never as evidence; a gap's proposed check is shown as text and never offered
-// to run. Nothing here decides a verdict: every mark comes from `taskstate show --json` and `list --json`.
+// A claim is shown only as the agent's own words, never as evidence; a gap's proposed check is shown as text and never
+// offered to run. Nothing here decides a verdict: every mark comes from taskstate's own answers.
 import type { ExpectationJson, Model, TaskListItem } from "../model.ts";
 import type { Row, Span, Style } from "../term/screen.ts";
 import { displayWidth, fit } from "../term/width.ts";
 import { fitRow, type Item, line, listRows, wrapped } from "../ui/widgets.ts";
 import { ago, noteRow, tilde, titleRow } from "./common.ts";
 
-/** A mark for the list: one glyph per expectation, from its latest conclusion. */
 function markOf(model: Model, e: TaskListItem["expectations"][number]): Span {
   const g = model.glyphs;
   if (e.verdict === null) return { text: g.none, style: { dim: true } };
@@ -19,7 +15,6 @@ function markOf(model: Model, e: TaskListItem["expectations"][number]): Span {
   return { text: g.review, style: { fg: "yellow" } };
 }
 
-/** The tasks as list items: open and held first, then a parked heading and the parked, then closed. */
 export function taskItems(model: Model, width: number, nowMs: number): Item[] {
   const list = model.tasks.list ?? [];
   const a = model.paint.ambiguous;
@@ -66,7 +61,6 @@ export function taskItems(model: Model, width: number, nowMs: number): Item[] {
   return items;
 }
 
-/** The task list with its summary line above. */
 export function taskListRows(model: Model, width: number, height: number, nowMs: number): Row[] {
   const page = model.tasks;
   if (page.error !== null) return [noteRow(model.t("tasksNoTaskstate", page.error))];
@@ -85,10 +79,7 @@ export function taskListRows(model: Model, width: number, height: number, nowMs:
 
 type Cell = { text: string; style?: Style; note?: string };
 
-/**
- * A cell as spans in width columns: its glyph (the first character) in the cell's colour, the words after it plain,
- * so colour stays a small share of the screen and only repeats what the shape says.
- */
+/** Colour stays a small share of the screen and only repeats what the shape says. */
 function cellSpans(cell: Cell, width: number, model: Model): Span[] {
   const text = fit(cell.text, width, model.paint.ambiguous);
   const glyph = [...text][0] ?? "";
@@ -100,15 +91,11 @@ function cellSpans(cell: Cell, width: number, model: Model): Span[] {
   ];
 }
 
-/**
- * A target path's last name, split at / and at \ (taskstate keeps a Windows target as C:\...\auth.ts); a trailing
- * separator (a folder target) is skipped, and a path with no name at all is kept whole.
- */
+/** taskstate keeps a Windows target as C:\...\auth.ts, so both separators split. */
 function fileName(path: string): string {
   return path.split(/[\\/]/u).filter(Boolean).at(-1) ?? path;
 }
 
-/** The three columns of an expectation, from its facts and conclusion. */
 function columnsOf(model: Model, e: ExpectationJson): { baseline: Cell; evidence: Cell; conclusion: Cell } {
   const g = model.glyphs;
   const t = model.t;
@@ -157,7 +144,6 @@ function columnsOf(model: Model, e: ExpectationJson): { baseline: Cell; evidence
   return { baseline, evidence, conclusion };
 }
 
-/** The selected task's detail: its head, the three-column table, the gaps. */
 export function taskDetailRows(model: Model, width: number, height: number, focused: boolean): Row[] {
   const page = model.tasks;
   const show = page.detail;
@@ -225,7 +211,6 @@ function stateWord(model: Model, state: string): string {
         : model.t("stateOpen");
 }
 
-/** One expectation in full: its runs with their notes, the conclusion, the reasons, the claims, the latest run's log. */
 export function expectationRows(model: Model, width: number): Row[] {
   const show = model.tasks.detail;
   const e = show?.expectations[model.tasks.detailSel];
@@ -306,7 +291,6 @@ export function expectationRows(model: Model, width: number): Row[] {
   return rows;
 }
 
-/** The latest run of the selected expectation, whose log the expectation view shows. */
 export function latestRun(model: Model): string | null {
   const e = model.tasks.detail?.expectations[model.tasks.detailSel];
   return e?.runs.at(-1)?.id ?? null;
