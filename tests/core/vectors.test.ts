@@ -1,8 +1,3 @@
-// Tests the document vectors (core/src/vectors.ts) through the store: what a plan asks for and deletes (with retry, the
-// failed and shortened documents too; a stale row only while it is the row the plan read), what apply keeps (the
-// shortened mark included), and what each change (a document, a file name, the model, a revision, a tier, a lexical
-// rebuild) drops, with vectors.db read independently. The endpoint is a fake (tests/helpers/fake-embed.ts) behind
-// syncVectors; nothing reaches the network.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -10,9 +5,9 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { blobPath } from "../../packages/core/src/blobs.ts";
 import { CHUNKER_REV } from "../../packages/core/src/chunk.ts";
-import { DEFAULT_PASSAGE_TEMPLATE } from "../../packages/core/src/embed.ts";
+import { DEFAULT_PASSAGE_TEMPLATE, prepareSemantic } from "../../packages/core/src/embed.ts";
 import { EMBED_REV, vectorFit } from "../../packages/core/src/vectors.ts";
-import { fakeVector, TEST_EMBED_ENV } from "../helpers/fake-embed.ts";
+import { embedFetch, embedOn, fakeVector, TEST_EMBED_ENV } from "../helpers/fake-embed.ts";
 import { ingestScoped } from "./search-helpers.ts";
 import { throwsStoreError } from "./store-helpers.ts";
 import {
@@ -545,4 +540,121 @@ test("vectors.db is gated as the index is: a newer file is StoreTooNew, a damage
   const error = throwsStoreError(() => damaged.vectorStatus(), "Corrupt");
   assert.match(error.message, /agent-whisker index repair/);
   assert.equal(readFileSync(vectorsPath(home), "utf8").startsWith("this is not"), true, "nothing was rewritten");
+});
+
+test("an e1 vectors.db with padded dims is made again with the vectors' own length", async (t) => {
+  const { dir, home, store } = notes(t);
+  // 31 numbers each, the last never zero, so no vector is all zeros.
+  const thirtyOne = embedFetch({
+    reply: () => ({ vectors: (texts) => texts.map((text) => [...fakeVector(text, CONCEPTS).slice(0, 30), 1]) }),
+  });
+  const host = embedHost(dir, { fetch: thirtyOne });
+  const first = await embedAll(store, host);
+  assert.equal(first.state, "done");
+  assert.equal(vectorMeta(home).dims, "31");
+  // What e1 could leave: the revision e1 and the width the kernel reads (32) as dims.
+  const writable = new DatabaseSync(join(home, "derived", "vectors.db"));
+  try {
+    writable.prepare("UPDATE meta SET value = 'e1' WHERE key = 'embed_rev'").run();
+    writable.prepare("UPDATE meta SET value = '32' WHERE key = 'dims'").run();
+  } finally {
+    writable.close();
+  }
+  const status = store.vectorStatus();
+  assert.ok(status.present, "vectors.db is there");
+  assert.equal(status.current, false, "an e1 file is made by other revisions of the code");
+  assert.equal(
+    vectorFit(status, { model: TEST_EMBED_ENV.AGENT_WHISKER_EMBED_MODEL, passage: DEFAULT_PASSAGE_TEMPLATE }),
+    "other-revisions",
+  );
+  const again = await embedAll(store, host);
+  assert.equal(again.state, "done");
+  assert.deepEqual(
+    again.embedded,
+    { documents: 4, chunks: 4 },
+    "the next plan dropped the e1 rows and made them again",
+  );
+  assert.equal(vectorMeta(home).embed_rev, "e2");
+  assert.equal(vectorMeta(home).dims, "31", "dims is the vectors' own length again");
+  const after = store.vectorStatus();
+  assert.ok(after.present && after.current && after.dims === 31 && after.documents === 4);
+});
+
+/** A fake endpoint whose every vector has 31 numbers: the fake's own vector of the text cut to 30, then a 1. */
+const thirtyOne = () =>
+  embedFetch({
+    reply: () => ({
+      vectors: (texts) => texts.map((text) => [...fakeVector(text, CONCEPTS).slice(0, 30), 1]),
+    }),
+  });
+
+test("a 31-number batch or query against stored 32-number vectors is refused, not zero-padded to the same 32 bytes", async (t) => {
+  const { dir, home, store, ids } = notes(t);
+  const host = embedHost(dir);
+  await embedAll(store, host);
+  assert.equal(vectorMeta(home).dims, "32", "premise: the stored vectors have 32 numbers");
+  const { model, passageTemplate: passage } = embedOn(host);
+
+  // A batch of 31-number vectors under the same model name: the document is recorded as failed, the length unchanged.
+  ingestScoped(store, dir, "lantern", "# Lantern\n\nA brand new lantern note.\n");
+  store.syncIndex();
+  const lantern = store.planVectors({ model, passage, maxTier: "open" }).work.find((doc) => doc.docId === ids.lantern);
+  assert.ok(lantern !== undefined);
+  const short = lantern.texts.map(() => Float32Array.from({ length: 31 }, (_, j) => j + 1));
+  assert.deepEqual(
+    store.applyVectors({
+      model,
+      passage,
+      documents: [{ scope: "user", docId: lantern.docId, key: lantern.key, vectors: short, shortened: false }],
+    }),
+    { written: 0, chunks: 0, shortened: 0, failed: 1, stale: 0 },
+  );
+  const row = vectorRows(home).find((r) => r.doc_id === ids.lantern);
+  assert.deepEqual([row?.status, row?.note], ["failed", "vectors of 31 numbers, where the stored ones have 32"]);
+  assert.equal(vectorMeta(home).dims, "32");
+
+  // A query vector of 31 numbers from the same model name: the scan does not apply, and says why.
+  const narrow = await prepareSemantic(embedHost(dir, { fetch: thirtyOne() }), { queries: ["compost"] });
+  assert.ok(narrow !== undefined && "vector" in narrow);
+  assert.equal(narrow.vector.length, 31, "premise: the query vector has 31 numbers");
+  const query = { scopes: ["user"], maxTier: "open" as const, queries: ["compost"] };
+  assert.deepEqual(store.search({ ...query, semantic: narrow }).semantic, {
+    applied: false,
+    reason: "the query vector has 31 numbers and the stored vectors 32",
+  });
+
+  // The control: a 32-number query vector of the same model applies.
+  const full = await prepareSemantic(host, { queries: ["compost"] });
+  assert.ok(full !== undefined && "vector" in full);
+  assert.equal(store.search({ ...query, semantic: full }).semantic?.applied, true);
+});
+
+test("a store of 31-number vectors keeps their length 31, pads each row to 32 bytes, and takes only 31-number queries", async (t) => {
+  const { dir, home, store } = notes(t);
+  const host = embedHost(dir, { fetch: thirtyOne() });
+  const synced = await embedAll(store, host);
+  assert.equal(synced.state, "done", JSON.stringify(synced));
+  assert.equal(vectorMeta(home).dims, "31");
+  const status = store.vectorStatus();
+  assert.ok(status.present);
+  assert.equal(status.dims, 31);
+  const rows = vectorRows(home);
+  assert.equal(rows.length, 4);
+  for (const row of rows) {
+    assert.equal(row.status, "embedded", JSON.stringify(row));
+    assert.equal(row.bytes, Number(row.chunks) * (32 + 4), "each vector padded to 32 bytes, then its inverse norm");
+  }
+
+  const query = { scopes: ["user"], maxTier: "open" as const, queries: ["lantern"] };
+  const narrow = await prepareSemantic(host, { queries: ["lantern"] });
+  assert.ok(narrow !== undefined && "vector" in narrow);
+  const applied = store.search({ ...query, semantic: narrow }).semantic;
+  assert.ok(applied?.applied === true, JSON.stringify(applied));
+
+  const wide = await prepareSemantic(embedHost(dir), { queries: ["lantern"] });
+  assert.ok(wide !== undefined && "vector" in wide);
+  assert.deepEqual(store.search({ ...query, semantic: wide }).semantic, {
+    applied: false,
+    reason: "the query vector has 32 numbers and the stored vectors 31",
+  });
 });

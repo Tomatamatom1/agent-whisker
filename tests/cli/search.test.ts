@@ -1,40 +1,32 @@
-// Tests for the search and index commands (`search <query>…` and `index [--status|--rebuild]`), implemented in
-// packages/cli/src/commands/search.ts and index-command.ts over store.search, store.syncIndex (including
-// { rebuild: true }) and store.indexStatus.
-//
-// --json output is compared field by field with what the test gets from core itself (store.search,
-// store.indexStatus), imported from the same files under packages/core/src/ that the CLI loads as @agent-whisker/core
-// (Node identifies modules by real path); text output is compared byte for byte with values built from the layouts
-// at the top of the two command files. runCli and the test's own handle get the same observer options, so CLI
-// searches also go through observersFor(t).index and observersFor(t).search.
-//
-// Never touches the real environment: the fakeHost home, the data directory and two hand-made fake repositories
-// (.git/config, no git) are in the system temp directory (tempRoot) and deleted when the test ends; runCli gets an
-// in-memory fake KeyStore and no key file is written; no child process is spawned. Each test ends with
-// hostTracker's assertAll: data directory and home under the temp directory, no command called.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { displayField } from "../../packages/cli/src/command.ts";
 import { StoreError } from "../../packages/core/src/errors.ts";
+import type { HostTty } from "../../packages/core/src/host.ts";
 import {
   type IndexStatus,
   openStore,
   type SearchQuery,
   type SearchResult,
   type Store,
+  sessionRoots,
 } from "../../packages/core/src/index.ts";
 import { observersFor } from "../core/observer-helpers.ts";
 import { fakeHost } from "../helpers/fake-host.ts";
-
+import { writeClaude } from "../helpers/session-writers.ts";
 import {
   assertExit,
   cli as baseCli,
   type CliResult,
+  cli,
   jsonOf as cliJsonOf,
   dirAt,
   fileAt,
   hostTracker,
+  initWithNotes,
   makeRepo,
   memoryKeyStore,
   tempRoot,
@@ -703,4 +695,242 @@ test("search --group document gives each document's tier and kind", async (t: Te
     ["Harbour kept", "personal", "paper"],
     ["Harbour open", "open", "note"],
   ]);
+});
+
+const BASE_ENV = { AGENT_WHISKER_RERANK: "off" };
+
+/** An ISO time on a fixed day, minute minutes after 09:00 UTC. */
+const time = (minute: number): string => new Date(Date.UTC(2026, 2, 3, 9, minute)).toISOString();
+
+/** A fake interactive terminal (isTTY true) or a pipe (false); without isOutTTY, isTTY says what stdout is. */
+function terminal(isTTY: boolean): HostTty {
+  return {
+    isTTY: () => isTTY,
+    size: () => ({ cols: 80, rows: 24 }),
+    write: () => {},
+    setRaw: () => {},
+    onInput: () => () => {},
+    onResize: () => () => {},
+    onSignal: () => () => {},
+    onFatal: () => () => {},
+    suspend: () => {},
+  };
+}
+
+/** A CLI on a new temporary home with notes ingested and indexed, the stage off, and that home's session roots. */
+async function cliWorld(t: TestContext, noteTexts: Readonly<Record<string, string>>) {
+  const root = tempRoot(t);
+  const hosts = hostTracker(root);
+  const homeDir = dirAt(root, "home");
+  const host = hosts.host({ homeDir, env: BASE_ENV });
+  const keyStore = memoryKeyStore();
+  const run = (argv: readonly string[]): Promise<CliResult> => cli(host, argv, { keyStore });
+  await initWithNotes(run, homeDir, noteTexts);
+  return { root, hosts, homeDir, host, run, roots: sessionRoots({}, homeDir), work: dirAt(root, "work") };
+}
+
+/** What a hostile text holds: a CSI clear, an OSC 52 clipboard write ended by BEL, and a BiDi override. */
+const CSI = "\u001b[2J";
+
+const OSC52 = "\u001b]52;c;SGVsbG8=\u0007";
+
+const BIDI = "\u202eesrever\u202c";
+
+const CONTROLS = ["\u001b", "\u0007", "\u202e", "\u202c"];
+
+/** packages/cli/src/main.ts, which the pseudo-terminal runs start. */
+const MAIN = join(import.meta.dirname, "..", "..", "packages", "cli", "src", "main.ts");
+
+/**
+ * The CLI runs a python3 standard-library script makes, each argv twice, stdin from /dev/null both times: once with
+ * stdout on a pseudo-terminal's slave side (pty.openpty, raw, so the bytes arrive as written) and once with stdout a
+ * pipe. HOME and AGENT_WHISKER_HOME are in the temporary homeDir, so nothing outside it is read or written. Each run
+ * gives its argv joined by spaces, whether stdout was the pseudo-terminal, its exit code, its stdout as UTF-8 and its
+ * stderr.
+ */
+function ptyRuns(
+  homeDir: string,
+  cwd: string,
+  argvs: readonly (readonly string[])[],
+): { argv: string; tty: boolean; code: number | null; out: string; err: string }[] {
+  const script = `
+import base64, fcntl, json, os, pty, select, struct, subprocess, sys, tempfile, termios, time, tty
+spec = json.load(sys.stdin)
+answers = []
+for argv in spec["argvs"]:
+    for on_tty in (True, False):
+        command = [spec["node"], spec["main"], *argv]
+        with tempfile.TemporaryFile() as err:
+            if on_tty:
+                master, slave = pty.openpty()
+                tty.setraw(slave)
+                fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+                child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=slave, stderr=err, env=spec["env"], cwd=spec["cwd"])
+                os.close(slave)
+                out = bytearray()
+                deadline = time.monotonic() + 90
+                while True:
+                    ready, _, _ = select.select([master], [], [], 0.1)
+                    if ready:
+                        try:
+                            data = os.read(master, 65536)
+                        except OSError:
+                            break
+                        if not data:
+                            break
+                        out += data
+                    elif child.poll() is not None:
+                        break
+                    elif time.monotonic() > deadline:
+                        child.kill()
+                        break
+                os.close(master)
+                code = child.wait(timeout=30)
+            else:
+                done = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err, env=spec["env"], cwd=spec["cwd"], timeout=90)
+                out, code = done.stdout, done.returncode
+            err.seek(0)
+            answers.append({"argv": " ".join(argv), "tty": on_tty, "code": code, "out": base64.b64encode(bytes(out)).decode("ascii"), "err": err.read().decode("utf-8", "replace")})
+json.dump(answers, sys.stdout)
+`;
+  const env = {
+    HOME: homeDir,
+    USERPROFILE: homeDir,
+    AGENT_WHISKER_HOME: join(homeDir, ".agent-whisker"),
+    AGENT_WHISKER_RERANK: "off",
+    TZ: "UTC",
+    PATH: "/usr/bin:/bin",
+  };
+  const ran = spawnSync("python3", ["-I", "-B", "-c", script], {
+    input: JSON.stringify({ node: process.execPath, main: MAIN, argvs, env, cwd }),
+    encoding: "utf8",
+    timeout: 600_000,
+    killSignal: "SIGKILL",
+  });
+  assert.equal(ran.status, 0, `python3 ran the pseudo-terminal script: ${ran.error ?? ""} ${ran.stderr}`);
+  return (
+    JSON.parse(ran.stdout) as { argv: string; tty: boolean; code: number | null; out: string; err: string }[]
+  ).map((run) => ({ ...run, out: Buffer.from(run.out, "base64").toString("utf8") }));
+}
+
+test("search and sessions search and read show escapes as ? on a terminal and raw elsewhere", async (t) => {
+  const w = await cliWorld(t, {
+    kumquat: `# Kumquat\n\nThe kumquat line ${CSI} clears, ${OSC52} copies, ${BIDI} turns and\ttabs.\nSecond kumquat line.\n`,
+  });
+  writeClaude(w.roots, {
+    id: "kumquat-session",
+    cwd: w.work,
+    steps: [
+      { time: time(0), say: "user", text: `Kumquat check ${OSC52} then ${CSI} and ${BIDI} now` },
+      { time: time(1), say: "assistant", text: `Kumquat done ${CSI}.\nSecond line\twith tab.` },
+    ],
+  });
+  assertExit(await w.run(["sessions", "sync"]), 0, "sessions sync");
+  const id = (jsonOf(await w.run(["sessions", "search", "--json"])) as { sessions: { session: string }[] }).sessions[0]
+    ?.session;
+  assert.ok(id !== undefined);
+  const clean = (result: CliResult, what: string) => {
+    for (const control of CONTROLS)
+      assert.equal(result.stdout.includes(control), false, `${what}: U+${control.codePointAt(0)?.toString(16)}`);
+  };
+
+  w.host.tty = terminal(true);
+  const search = await w.run(["search", "kumquat", "--no-rerank", "--no-semantic"]);
+  assertExit(search, 0, "search on a terminal");
+  clean(search, "search");
+  assert.ok(search.stdout.includes("line ?[2J clears, ?]52;c;SGVsbG8=? copies, ?esrever? turns and\ttabs.\n"));
+  const hits = await w.run(["sessions", "search", "kumquat"]);
+  assertExit(hits, 0, "sessions search on a terminal");
+  clean(hits, "sessions search");
+  assert.ok(hits.stdout.includes("?]52;c;SGVsbG8=?"));
+  const read = await w.run(["sessions", "read", id]);
+  assertExit(read, 0, "sessions read on a terminal");
+  clean(read, "sessions read");
+  assert.ok(read.stdout.includes(`Kumquat check ?]52;c;SGVsbG8=? then ?[2J and ?esrever? now\n`));
+  assert.ok(read.stdout.includes("Kumquat done ?[2J.\nSecond line\twith tab.\n"), "newlines and tabs stay");
+  const json = jsonOf(await w.run(["sessions", "read", id, "--json"])) as { items: { text: string }[] };
+  assert.ok(json.items[0]?.text.includes(OSC52), "--json is raw on a terminal too");
+  const searchJson = jsonOf(await w.run(["search", "kumquat", "--no-rerank", "--no-semantic", "--json"])) as {
+    hits: { text: string }[];
+  };
+  assert.ok(searchJson.hits[0]?.text.includes(CSI));
+
+  w.host.tty = terminal(false);
+  assert.ok((await w.run(["search", "kumquat", "--no-rerank", "--no-semantic"])).stdout.includes(CSI), "piped search");
+  assert.ok((await w.run(["sessions", "search", "kumquat"])).stdout.includes(OSC52), "piped sessions search");
+  assert.ok((await w.run(["sessions", "read", id])).stdout.includes(`then ${CSI} and ${BIDI}`), "piped sessions read");
+
+  await t.test(
+    "through a real pseudo-terminal with stdin from /dev/null, and raw through a pipe",
+    { skip: process.platform === "win32" ? "Python's pty module needs a POSIX system" : false },
+    () => {
+      const runs = ptyRuns(w.homeDir, w.work, [
+        ["search", "kumquat", "--no-rerank", "--no-semantic"],
+        ["sessions", "search", "kumquat"],
+        ["sessions", "read", id],
+      ]);
+      const shown = (argv: string, tty: boolean) => {
+        const run = runs.find((r) => r.argv === argv && r.tty === tty);
+        assert.ok(run !== undefined, `${argv} ${tty ? "on the pseudo-terminal" : "piped"} ran`);
+        assert.equal(run.code, 0, `${argv} ${tty ? "on the pseudo-terminal" : "piped"}: ${run.err}`);
+        return run.out;
+      };
+      for (const argv of [
+        "search kumquat --no-rerank --no-semantic",
+        "sessions search kumquat",
+        `sessions read ${id}`,
+      ]) {
+        const out = shown(argv, true);
+        assert.match(out, /kumquat/iu, `${argv}: the pseudo-terminal shows the answer`);
+        for (const control of CONTROLS)
+          assert.equal(
+            out.includes(control),
+            false,
+            `${argv} on a pseudo-terminal: U+${control.codePointAt(0)?.toString(16)}`,
+          );
+        assert.ok(out.includes("?]52;c;SGVsbG8=?"), `${argv}: OSC 52 shows as ?`);
+      }
+      assert.ok(
+        shown("search kumquat --no-rerank --no-semantic", true).includes(
+          "line ?[2J clears, ?]52;c;SGVsbG8=? copies, ?esrever? turns and\ttabs.\n",
+        ),
+      );
+      assert.ok(
+        shown(`sessions read ${id}`, true).includes("Kumquat check ?]52;c;SGVsbG8=? then ?[2J and ?esrever? now\n"),
+      );
+      assert.ok(shown("search kumquat --no-rerank --no-semantic", false).includes(CSI), "piped search stays raw");
+      assert.ok(shown("sessions search kumquat", false).includes(OSC52), "piped sessions search stays raw");
+      assert.ok(
+        shown(`sessions read ${id}`, false).includes(`then ${CSI} and ${BIDI}`),
+        "piped sessions read stays raw",
+      );
+    },
+  );
+
+  // stdin redirected (a heredoc, < /dev/null) while stdout is still the terminal: what the terminal shows is filtered.
+  w.host.tty = { ...terminal(false), isOutTTY: () => true };
+  const redirected = await w.run(["search", "kumquat", "--no-rerank", "--no-semantic"]);
+  assertExit(redirected, 0, "search with stdin redirected");
+  clean(redirected, "search with stdin redirected");
+  assert.ok(redirected.stdout.includes("line ?[2J clears, ?]52;c;SGVsbG8=? copies, ?esrever? turns and\ttabs.\n"));
+  const redirectedHits = await w.run(["sessions", "search", "kumquat"]);
+  assertExit(redirectedHits, 0, "sessions search with stdin redirected");
+  clean(redirectedHits, "sessions search with stdin redirected");
+  assert.ok(redirectedHits.stdout.includes("?]52;c;SGVsbG8=?"));
+  const redirectedRead = await w.run(["sessions", "read", id]);
+  assertExit(redirectedRead, 0, "sessions read with stdin redirected");
+  clean(redirectedRead, "sessions read with stdin redirected");
+  assert.ok(redirectedRead.stdout.includes(`Kumquat check ?]52;c;SGVsbG8=? then ?[2J and ?esrever? now\n`));
+  // stdin a terminal while stdout is piped: the bytes go on raw.
+  w.host.tty = { ...terminal(true), isOutTTY: () => false };
+  assert.ok(
+    (await w.run(["search", "kumquat", "--no-rerank", "--no-semantic"])).stdout.includes(CSI),
+    "search piped from a terminal",
+  );
+  assert.ok((await w.run(["sessions", "read", id])).stdout.includes(OSC52), "sessions read piped from a terminal");
+  w.hosts.assertAll();
+});
+
+test("displayField strips Unicode BiDi override characters", () => {
+  assert.equal(displayField("report\u202Etxt.exe\u2066"), "report?txt.exe?");
 });

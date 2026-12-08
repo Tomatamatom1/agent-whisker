@@ -1,15 +1,3 @@
-// `agent-whisker index repair` and the semantic stage: repair removes derived/, keeping a healthy vectors.db unless
-// --vectors lets it go too, and, when the stage is configured, brings the vectors up to the rebuilt index after the
-// index and the sessions, on store steps of their own, so that derived/ comes back from truth/ whole: kept vectors
-// that still match cost no request, and --vectors makes every one again. Not configured it is what it was: the same
-// lines, the same JSON keys and no request, a kept vectors.db left as it is. A refused configuration is one line and
-// the repair succeeds. An endpoint that fails part-way, or a SIGINT or SIGTERM, ends it with what was embedded kept, a
-// plain statement that the vectors are incomplete, and a status that says so. A repair killed after it moved derived/
-// aside (in a child, at a crash point) and run again keeps the healthy vectors.db it had moved, an ordinary open of the
-// store in between included.
-//
-// A fake endpoint answers every request (tests/helpers/fake-embed.ts) and a fake terminal carries the signals; nothing
-// reaches the network or a real terminal, and every store is in the temporary directory.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, readdirSync, writeFileSync } from "node:fs";
@@ -492,5 +480,161 @@ test("with retained sessions the session index is rebuilt before the vectors are
   assert.match(lines[2] ?? "", /^session index rebuilt; synced \d+ files?: \d+ parsed/);
   assert.equal(lines[3], "embedded 4 documents (4 chunks) with test/embed in 0.0 s");
   assert.equal(host.fetches.length > 0, true);
+  hosts.assertAll();
+});
+
+/** Runs change on a read-write connection to the store's vectors.db, then closes it. */
+function changeVectors(home: string, change: (db: DatabaseSync) => void): void {
+  const db = new DatabaseSync(join(home, "derived", "vectors.db"));
+  try {
+    change(db);
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * A CLI home with the four notes indexed and embedded through the fake endpoint (swappable with endpoint), a CLI on a
+ * host of the same home without the stage (bare), and the data directory.
+ */
+async function embedded(t: TestContext) {
+  const root = tempRoot(t);
+  const hosts = hostTracker(root);
+  const homeDir = dirAt(root, "home");
+  let answer: HostFetch = embedFetch({ concepts: CONCEPTS });
+  const host = hosts.host({
+    homeDir,
+    env: { ...BASE_ENV, ...TEST_EMBED_ENV },
+    fetch: (url, init) => answer(url, init),
+  });
+  const bareHost = hosts.host({ homeDir, env: BASE_ENV });
+  const keyStore = memoryKeyStore();
+  const run = (argv: readonly string[]) => cli(host, argv, { keyStore });
+  const bare = (argv: readonly string[]) => cli(bareHost, argv, { keyStore });
+  await initWithNotes(run, homeDir, NOTES);
+  assertExit(await run(["index", "embed"]), 0, "index embed");
+  return {
+    host,
+    hosts,
+    run,
+    bare,
+    bareHost,
+    home: join(homeDir, ".agent-whisker"),
+    endpoint: (fetch: HostFetch) => {
+      answer = fetch;
+    },
+  };
+}
+
+test("index repair keeps a healthy vectors.db: nothing is sent when it is current, and nothing is lost without the stage or with the endpoint down", async (t) => {
+  const { home, host, run, bare, bareHost, endpoint, hosts } = await embedded(t);
+  const before = vectorsDigest(home);
+  assert.match(before, /^4 rows /);
+  const sent = embedRequests(host).length;
+
+  const repaired = await run(["index", "repair"]);
+  assertExit(repaired, 0, "index repair");
+  assert.equal(repaired.stderr, "");
+  assert.deepEqual(repaired.stdout.split("\n"), [
+    ...LEXICAL,
+    "embedded 0 documents (0 chunks) with test/embed in 0.0 s",
+    "nothing is pending",
+    "",
+  ]);
+  assert.equal(embedRequests(host).length, sent, "no request: the kept vectors are current");
+  assert.equal(vectorsDigest(home), before, "the same rows, bytes included");
+
+  const quiet = await bare(["index", "repair"]);
+  assertExit(quiet, 0, "index repair without the stage");
+  assert.equal(quiet.stdout, `${LEXICAL.join("\n")}\n`);
+  assert.equal(bareHost.fetches.length, 0);
+  assert.equal(vectorsDigest(home), before, "without the stage the vectors are kept as they were");
+
+  endpoint(embedFetch({ reply: () => "refuse" }));
+  const down = await run(["index", "repair"]);
+  assertExit(down, 0, "index repair with the endpoint down");
+  assert.equal(vectorsDigest(home), before, "with the endpoint down nothing is lost");
+
+  endpoint(embedFetch({ concepts: CONCEPTS }));
+  const found = jsonOf(await run(["search", "自行车", "--no-rerank", "--json"])) as { semantic: unknown };
+  assert.deepEqual(found.semantic, { applied: true, candidates: 4 }, "a search after the repairs uses the vectors");
+  hosts.assertAll();
+});
+
+test("index repair drops a damaged vectors.db and makes it again, and keeps the remade one", async (t) => {
+  const { home, host, run, hosts } = await embedded(t);
+  const before = vectorsDigest(home);
+  const damages: readonly [string, () => void][] = [
+    [
+      "a file that is no database",
+      () =>
+        writeFileSync(
+          join(home, "derived", "vectors.db"),
+          "this is not a SQLite database at all, only text\n".repeat(400),
+        ),
+    ],
+    [
+      "a vectors blob of the wrong length",
+      () =>
+        changeVectors(home, (db) =>
+          db.exec("UPDATE doc_vectors SET vectors = zeroblob(7) WHERE rowid = (SELECT min(rowid) FROM doc_vectors)"),
+        ),
+    ],
+    ["a version newer than the code", () => changeVectors(home, (db) => db.exec("PRAGMA user_version = 2"))],
+    ["embedded rows without dims", () => changeVectors(home, (db) => db.exec("DELETE FROM meta WHERE key = 'dims'"))],
+  ];
+  for (const [what, damage] of damages) {
+    damage();
+    const sent = embedRequests(host).length;
+    const repaired = await run(["index", "repair"]);
+    assertExit(repaired, 0, `index repair of ${what}`);
+    assert.equal(embedRequests(host).length, sent + 1, `${what}: the four chunks went out again, in one request`);
+    assert.equal(vectorsDigest(home), before, `${what}: made again, byte for byte`);
+    const again = await run(["index", "repair"]);
+    assertExit(again, 0, `a second index repair after ${what}`);
+    assert.equal(embedRequests(host).length, sent + 1, `${what}: the remade file is healthy and kept`);
+    assert.equal(vectorsDigest(home), before);
+  }
+  hosts.assertAll();
+});
+
+test("index repair --vectors drops the vectors and makes them again from nothing, and goes with repair only", async (t) => {
+  const { home, host, run, bare, hosts } = await embedded(t);
+  const before = vectorsDigest(home);
+  const sent = embedRequests(host).length;
+  const forced = await run(["index", "repair", "--vectors"]);
+  assertExit(forced, 0, "index repair --vectors");
+  assert.deepEqual(forced.stdout.split("\n"), [
+    ...LEXICAL,
+    "embedded 4 documents (4 chunks) with test/embed in 0.0 s",
+    "nothing is pending",
+    "",
+  ]);
+  assert.equal(embedRequests(host).length, sent + 1, "every chunk went out again");
+  assert.equal(vectorsDigest(home), before, "made again byte for byte");
+
+  const json = jsonOf(await run(["index", "repair", "--vectors", "--json"])) as {
+    vectors: { state: string; embedded: unknown };
+  };
+  assert.deepEqual([json.vectors.state, json.vectors.embedded], ["done", { documents: 4, chunks: 4 }]);
+
+  const quiet = await bare(["index", "repair", "--vectors"]);
+  assertExit(quiet, 0, "index repair --vectors without the stage");
+  assert.equal(quiet.stdout, `${LEXICAL.join("\n")}\n`);
+  assert.equal(existsSync(join(home, "derived", "vectors.db")), false, "--vectors without the stage leaves none");
+
+  for (const argv of [
+    ["index", "--vectors"],
+    ["index", "status", "--vectors"],
+    ["index", "rebuild", "--vectors"],
+    ["index", "embed", "--vectors"],
+    ["index", "gc", "--vectors"],
+  ]) {
+    const misused = await run(argv);
+    assertExit(misused, 2, argv.join(" "));
+    assert.match(misused.stderr, /--vectors goes only with index repair/);
+  }
+  const help = await run(["index", "--help"]);
+  assert.match(`${help.stdout}${help.stderr}`, /agent-whisker index repair \[--vectors\]/);
   hosts.assertAll();
 });

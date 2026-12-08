@@ -1,11 +1,3 @@
-// The terminal interface (packages/cli/src/tui/) and the contracts it reads (C1–C5): taskstate's --json answers,
-// catalog --removed, search --json's avoided counts, exclude add|remove, core's storeStamp and Host.tty.
-//
-// The interface is driven end to end through runCli(["tui"]) on a VirtualTerminal (tests/helpers/virtual-terminal.ts),
-// a HostTty that parses what the interface writes into a grid and checks every frame: rows exactly as wide as the
-// terminal, no half of a wide character, no escape character in a cell, the colour share within budget, the cursor
-// hidden; and a full redraw gives the same screen as the incremental frames before it. Every fixture lives in a
-// temporary directory; taskstate runs as the real script on this Node, with its state in that directory.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -13,12 +5,13 @@ import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { runCli } from "../../packages/cli/src/index.ts";
 import { App, taskstateArgv } from "../../packages/cli/src/tui/app.ts";
-import { hostRunner } from "../../packages/cli/src/tui/data/call.ts";
+import { hostRunner, type Runner } from "../../packages/cli/src/tui/data/call.ts";
 import { TABLES } from "../../packages/cli/src/tui/i18n.ts";
 import { confirmArgv } from "../../packages/cli/src/tui/model.ts";
 import { documentParentDir, tilde } from "../../packages/cli/src/tui/pages/common.ts";
 import { doctorRows } from "../../packages/cli/src/tui/pages/system.ts";
 import { expectationRows, taskDetailRows } from "../../packages/cli/src/tui/pages/tasks.ts";
+import { runTui } from "../../packages/cli/src/tui/run.ts";
 import { ESC_WAIT_MS, KeyDecoder } from "../../packages/cli/src/tui/term/keys.ts";
 import { encodeRow, flush } from "../../packages/cli/src/tui/term/screen.ts";
 import { ENTER, LEAVE, Terminal } from "../../packages/cli/src/tui/term/term.ts";
@@ -985,4 +978,83 @@ tuiTest("tui restores the terminal on SIGTERM, an uncaught error, a hang-up and 
   assert.equal(await four.done, 0);
   assertRestored(vt4);
   assertClean(vt4);
+});
+
+test("the TUI's search overlay itself puts -- before a dash-prefixed query and shows the document it finds", {
+  timeout: 60_000,
+}, async (t) => {
+  const root = tempRoot(t);
+  const homeDir = join(root, "home");
+  mkdirSync(homeDir, { recursive: true });
+  const keyStore = memoryKeyStore();
+  const host = fakeHost({
+    homeDir,
+    env: {
+      AGENT_WHISKER_RERANK: "off",
+      AGENT_WHISKER_TUI_AMBIGUOUS: "narrow",
+      TERM: "xterm-256color",
+      LANG: "en_US.UTF-8",
+    },
+  });
+  assert.equal(await runCli(["init"], host, { keyStore }), 0, host.stderr.join(""));
+  const note = join(homeDir, "dash.md");
+  writeFileSync(note, "# Flagged lexicon\n\nThe -dashquery flag is a word here.\n");
+  assert.equal(await runCli(["ingest", note, "--scope", "user"], host, { keyStore }), 0, host.stderr.join(""));
+
+  // The real runner, wrapped to record the argv the interface hands it (before the runner adds --json and --cwd).
+  const real = hostRunner(host, (argv, inner) => runCli(argv, inner, { keyStore }), "/nowhere/taskstate", homeDir);
+  const calls: string[][] = [];
+  const runner: Runner = {
+    cli: (argv) => {
+      calls.push([...argv]);
+      return real.cli(argv);
+    },
+    taskstate: (argv, json) => real.taskstate(argv, json),
+  };
+  const vt = new VirtualTerminal(100, 30);
+  const done = runTui({
+    tty: vt,
+    runner,
+    env: host.env,
+    homeDir,
+    home: join(homeDir, ".agent-whisker"),
+    page: "tasks",
+    timers: {
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+      setInterval: (fn, ms) => setInterval(fn, ms),
+      clearInterval: (handle) => clearInterval(handle as ReturnType<typeof setInterval>),
+    },
+    now: () => Date.now(),
+    err: () => {},
+  });
+  t.after(async () => {
+    vt.hungUp = false;
+    vt.type("\x03");
+    await done;
+  });
+  await vt.settle();
+
+  // Ctrl+K opens the search overlay; the title is nowhere on screen before the query is typed.
+  vt.type("\x0b");
+  await vt.settle();
+  assert.match(vt.screen(), /search as an agent sees/u);
+  assert.doesNotMatch(vt.screen(), /Flagged lexicon/u);
+  vt.type("-dashquery");
+  await vt.waitFor(/Flagged lexicon/u);
+
+  const searched = calls.filter((argv) => argv.includes("-dashquery"));
+  assert.ok(searched.length > 0, JSON.stringify(calls));
+  for (const argv of searched) {
+    assert.deepEqual(argv, ["search", "--limit", "10", "--no-rerank", "--", "-dashquery"], "the interface added --");
+  }
+  assert.match(vt.screen(), /Flagged lexicon/u);
+
+  // Esc clears the query, Esc again closes the overlay, then q quits.
+  for (const key of ["\x1b", "\x1b"]) {
+    vt.type(key);
+    await vt.settle(ESC_WAIT_MS + 150);
+  }
+  vt.type("q");
+  assert.equal(await done, 0);
 });

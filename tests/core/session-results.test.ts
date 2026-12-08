@@ -1,16 +1,14 @@
-// Tests where a session read with results puts each tool result:
-// directly after its own call, matched by the id the source gives both, also when the
-// source writes a batch's calls first and their results after them; a result whose call is not shown is not shown;
-// a failed result, which is kept as an entry of its own ("Kept tool results"), is shown in its own place, from the
-// source, and never under its call; a failed result carries error; and a read with results shows a tool call whole
-// from the source line. Each source that gives ids is tested with a made-up session in its own layout.
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { zstdCompressSync } from "node:zlib";
 import { shownCall } from "../../packages/core/src/call-text.ts";
 import type { Harness, SessionItem, SessionRoots } from "../../packages/core/src/index.ts";
 import { openStore, type Store } from "../../packages/core/src/store.ts";
+import { setupSearch } from "./search-helpers.ts";
 import { newStore, tempDir } from "./store-helpers.ts";
 
 /**
@@ -447,4 +445,92 @@ test("a tool output shortened under a call it shares with another comes whole by
     shown.some((item) => item.cut === true),
     "the default budget shortens one of them",
   );
+});
+
+test("session_read --results keeps tool output across arrived notifications, and syncSessions caches rejected .zst siblings", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "aw-post-audit-sess-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { store } = setupSearch(t);
+
+  // session_read --results across arrived queued_command notification.
+  const emptyRoots = {
+    claude: join(root, "claude"),
+    codex: join(root, "codex"),
+    pi: join(root, "pi"),
+    antigravity: join(root, "agy"),
+    dsh: join(root, "dsh"),
+  };
+  const claudeDir = join(emptyRoots.claude, "proj");
+  const codexDir = join(emptyRoots.codex, "2026", "12", "07");
+  spawnSync("mkdir", ["-p", claudeDir, codexDir, emptyRoots.pi, emptyRoots.antigravity, emptyRoots.dsh]);
+  const sessionId = "11111111-2222-3333-4444-555555555555";
+  const claudeFile = join(claudeDir, `${sessionId}.jsonl`);
+  const lines = [
+    JSON.stringify({
+      type: "user",
+      sessionId,
+      cwd: "/work",
+      timestamp: "2026-12-07T00:00:01Z",
+      message: { role: "user", content: "Run the check" },
+    }),
+    JSON.stringify({
+      type: "assistant",
+      sessionId,
+      cwd: "/work",
+      timestamp: "2026-12-07T00:00:02Z",
+      message: {
+        role: "assistant",
+        content: [{ type: "tool_use", id: "toolu_1", name: "Bash", input: { command: "echo ok" } }],
+      },
+    }),
+    JSON.stringify({
+      type: "attachment",
+      sessionId,
+      cwd: "/work",
+      timestamp: "2026-12-07T00:00:03Z",
+      attachment: {
+        type: "queued_command",
+        prompt: "<task-notification><status>completed</status><summary>bg done</summary></task-notification>",
+        origin: { kind: "task-notification" },
+      },
+    }),
+    JSON.stringify({
+      type: "user",
+      sessionId,
+      cwd: "/work",
+      timestamp: "2026-12-07T00:00:04Z",
+      message: {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "check passed output" }],
+      },
+    }),
+  ];
+  writeFileSync(claudeFile, `${lines.join("\n")}\n`);
+
+  // Codex .jsonl -> shorter .jsonl.zst sibling rejection caching.
+  const codexJsonl = join(codexDir, "rollout-test.jsonl");
+  const codexLines = [1, 2, 3, 4].map((n) =>
+    JSON.stringify({
+      timestamp: `2026-12-07T00:00:0${n}Z`,
+      type: "response_item",
+      payload: {
+        type: "message",
+        role: n % 2 === 1 ? "user" : "assistant",
+        content: [{ type: n % 2 === 1 ? "input_text" : "output_text", text: `turn ${n}` }],
+      },
+    }),
+  );
+  writeFileSync(codexJsonl, `${codexLines.join("\n")}\n`);
+  store.syncSessions(emptyRoots);
+
+  const readTool = store.readSession({ session: sessionId, at: 1, before: 0, after: 0, results: true });
+  const roles = "items" in readTool ? readTool.items.map((e) => e.role) : [];
+  assert.deepEqual(roles, ["tool", "result"], `expected tool + result, got ${JSON.stringify(readTool)}`);
+
+  unlinkSync(codexJsonl);
+  writeFileSync(`${codexJsonl}.zst`, zstdCompressSync(Buffer.from(`${codexLines[0]}\n`, "utf8")));
+  const firstShort = store.syncSessions(emptyRoots);
+  assert.equal(firstShort.parsed, 1);
+  const secondShort = store.syncSessions(emptyRoots);
+  assert.equal(secondShort.parsed, 0, "rejected shorter .jsonl.zst sibling should not be reparsed every sync");
 });

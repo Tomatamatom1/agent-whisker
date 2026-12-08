@@ -1,4 +1,3 @@
-// Tests retention, reads, indexing, and rebuilds for three providers using synthetic sessions only.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
@@ -21,6 +20,8 @@ import {
   type SessionItem,
   type SessionReadResult,
   type SessionRoots,
+  type SessionSearchQuery,
+  type SessionSearchResult,
   type Store,
   sessionRoots,
 } from "../../packages/core/src/index.ts";
@@ -2177,4 +2178,157 @@ test("session source rows have unique ids and names, and ids of lowercase letter
   assert.equal(new Set(ids).size, ids.length);
   assert.equal(new Set(names).size, names.length);
   for (const id of ids) assert.match(id, /^[a-z][a-z0-9]*$/u);
+});
+
+/** An ISO time on a fixed day, minute minutes after 09:00 UTC. */
+const time = (minute: number): string => new Date(Date.UTC(2026, 2, 3, 9, minute)).toISOString();
+
+/** Empty session roots under root, one directory per source. */
+function emptyRoots(root: string): SessionRoots {
+  const roots: SessionRoots = {
+    claude: join(root, "claude"),
+    codex: join(root, "codex"),
+    pi: join(root, "pi"),
+    antigravity: join(root, "gemini"),
+    dsh: join(root, "dsh"),
+  };
+  for (const dir of Object.values(roots)) mkdirSync(dir, { recursive: true });
+  return roots;
+}
+
+/** A new store under a temporary directory with empty session roots, closed after the test. */
+function sessionStore(t: TestContext, now?: () => number) {
+  const root = tempDir(t);
+  const roots = emptyRoots(root);
+  const home = newStore(root);
+  const store = openStore({ home, yieldCheck: false, ...(now === undefined ? {} : { now }) });
+  t.after(() => store.close());
+  return { root, roots, home, store };
+}
+
+/** store.searchSessions, with what it throws turned into a failed assertion naming the query. */
+function searchOf(store: Store, query: SessionSearchQuery): SessionSearchResult {
+  try {
+    return store.searchSessions(query);
+  } catch (error) {
+    assert.fail(`searchSessions(${JSON.stringify(query)}) threw: ${error instanceof Error ? error.message : error}`);
+  }
+}
+
+/** The titles of the sessions a listing gives, or of the sessions of a search's hits, sorted. */
+function titlesOf(result: SessionSearchResult): string[] {
+  const titles =
+    result.mode === "sessions"
+      ? result.sessions.map((s) => s.title)
+      : result.mode === "hits"
+        ? result.hits.map((hit) => hit.title)
+        : result.groups.map((group) => group.title);
+  return [...new Set(titles)].sort();
+}
+
+/** Sessions that name src/vectors.ts in every way a path is written, and two that only come near it. */
+function fileSessions(roots: SessionRoots, cwd: string): void {
+  writeClaude(roots, {
+    id: "touch-tool",
+    cwd,
+    steps: [
+      { time: time(0), say: "user", text: "Tidy the quince module." },
+      {
+        time: time(1),
+        tool: "Edit",
+        input: { file_path: "/Users/me/repo/packages/core/src/vectors.ts", old_string: "a", new_string: "b" },
+      },
+      { time: time(2), say: "assistant", text: "The quince module is tidy." },
+    ],
+  });
+  writeClaude(roots, {
+    id: "touch-line",
+    cwd,
+    steps: [
+      { time: time(3), say: "user", text: "Where does the quince guard fail?" },
+      { time: time(4), say: "assistant", text: "See packages/core/src/vectors.ts:37 for the quince guard." },
+    ],
+  });
+  writeClaude(roots, {
+    id: "touch-dot",
+    cwd,
+    steps: [
+      { time: time(5), say: "user", text: "Open ./src/vectors.ts and check the quince." },
+      { time: time(6), say: "assistant", text: "Checked." },
+    ],
+  });
+  writeClaude(roots, {
+    id: "touch-json",
+    cwd,
+    steps: [
+      { time: time(7), say: "user", text: 'Use {"file_path": "src/vectors.ts"} for the quince.' },
+      { time: time(8), say: "assistant", text: "Noted." },
+    ],
+  });
+  writeClaude(roots, {
+    id: "near-miss",
+    cwd,
+    steps: [
+      { time: time(9), say: "user", text: "The quince lives in my-vectors.ts and in src/vectors.tsx only." },
+      { time: time(10), say: "assistant", text: "Then the quince is not in that file." },
+    ],
+  });
+  writeClaude(roots, {
+    id: "elsewhere",
+    cwd,
+    steps: [
+      { time: time(11), say: "user", text: "A quince jam recipe, please." },
+      { time: time(12), say: "assistant", text: "Simmer the quince slowly." },
+    ],
+  });
+}
+
+/** The titles of the four sessions that name src/vectors.ts. */
+const TOUCHED = [
+  "Open ./src/vectors.ts and check the quince.",
+  "Tidy the quince module.",
+  'Use {"file_path": "src/vectors.ts"} for the quince.',
+  "Where does the quince guard fail?",
+].sort();
+
+test("searchSessions with file keeps the sessions naming that file at a path boundary, tool calls included", (t) => {
+  const { roots, root, store } = sessionStore(t);
+  fileSessions(roots, join(root, "repo"));
+  store.syncSessions(roots);
+
+  const everything = searchOf(store, { queries: [] });
+  assert.equal(everything.mode === "sessions" ? everything.sessions.length : -1, 6);
+
+  for (const file of ["src/vectors.ts", "./src/vectors.ts", "src\\vectors.ts", " src/vectors.ts "]) {
+    assert.deepEqual(titlesOf(searchOf(store, { queries: [], file })), TOUCHED, `a listing with file ${file}`);
+  }
+  assert.deepEqual(
+    titlesOf(searchOf(store, { queries: [], file: "/Users/me/repo/packages/core/src/vectors.ts" })),
+    ["Tidy the quince module."],
+    "an absolute path matches only where it is written whole",
+  );
+  assert.deepEqual(titlesOf(searchOf(store, { queries: [], file: "vectors.tsx" })), [
+    "The quince lives in my-vectors.ts and in src/vectors.tsx only.",
+  ]);
+
+  const unfiltered = searchOf(store, { queries: ["quince"], role: "dialogue", limit: 20 });
+  assert.equal(titlesOf(unfiltered).length, 6, "without file every session holds quince");
+  const filtered = searchOf(store, { queries: ["quince"], role: "dialogue", limit: 20, file: "src/vectors.ts" });
+  assert.equal(filtered.mode, "hits");
+  assert.deepEqual(
+    titlesOf(filtered),
+    TOUCHED,
+    "with file only those sessions answer, the one that touched it in a tool call included",
+  );
+
+  for (const file of ["", "   ", "./", "a\u0000b"]) {
+    assert.throws(
+      () => store.searchSessions({ queries: [], file }),
+      (error: unknown) =>
+        error instanceof Error &&
+        (error as { code?: unknown }).code === "InvalidArgument" &&
+        /file must be a non-empty path/.test(error.message),
+      `file ${JSON.stringify(file)}`,
+    );
+  }
 });

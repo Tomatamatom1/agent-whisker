@@ -1,16 +1,12 @@
-// What Claude Code delivers to a session at work, kept by revision 4 of its row: a prompt the person typed while the agent
-// was busy, a notice that a background task or subagent ended, and a message from another session or from a coordinator,
-// each a user entry of its origin at its own line, whether Claude Code wrote it as an attachment/queued_command line or as
-// an isMeta user line that names an origin. Every other attachment and isMeta line stays out, the four bookkeeping line
-// types are known so that skipped.unknown means a new format, and a credential field never reaches the store.
-// Made-up sessions only, synced into a temporary store.
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
 import { openStore, type SessionRoots, type Store, sessionSource } from "../../packages/core/src/index.ts";
 import { parseSessionFile, sessionIdOf } from "../../packages/core/src/session-files.ts";
+import { setupSearch } from "./search-helpers.ts";
 import { newStore, tempDir } from "./store-helpers.ts";
 
 const NATIVE = "c4000000-0000-4000-8000-000000000001";
@@ -345,4 +341,52 @@ test("a queued command without a text prompt is bad when its origin is kept and 
   env.store.syncSessions(env.roots);
   assert.deepEqual(skipped(env), { unknown: 0, bad: 2, huge: 0 });
   assert.equal(retained(env).length, 2);
+});
+
+test("sessions: a Claude Code queued_command marked isMeta, with no origin, is the program's, not a person's prompt", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "aw-post-audit-zero-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { store } = setupSearch(t);
+  const roots: SessionRoots = {
+    claude: join(root, "claude"),
+    codex: join(root, "codex"),
+    pi: join(root, "pi"),
+    antigravity: join(root, "agy"),
+    dsh: join(root, "dsh"),
+  };
+  for (const path of Object.values(roots)) mkdirSync(path, { recursive: true });
+  const sessionId = "22222222-3333-4444-5555-666666666666";
+  const claudeDir = join(roots.claude, "-work");
+  mkdirSync(claudeDir, { recursive: true });
+  const base = { sessionId, cwd: "/work" };
+  const lines = [
+    {
+      ...base,
+      type: "assistant",
+      timestamp: "2026-12-07T00:00:01Z",
+      message: { role: "assistant", content: [{ type: "text", text: "Working on the visible answer." }] },
+    },
+    {
+      ...base,
+      type: "attachment",
+      timestamp: "2026-12-07T00:00:02Z",
+      attachment: { type: "queued_command", prompt: "internal meta text", commandMode: "prompt", isMeta: true },
+    },
+    {
+      ...base,
+      type: "attachment",
+      timestamp: "2026-12-07T00:00:03Z",
+      attachment: { type: "queued_command", prompt: "typed while busy", commandMode: "prompt" },
+    },
+  ];
+  writeFileSync(join(claudeDir, `${sessionId}.jsonl`), `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
+  store.syncSessions(roots);
+  const read = store.readSession({ session: sessionId, whole: true });
+  const users = read.items.filter((item) => item.role === "user");
+  assert.deepEqual(
+    users.map((item) => item.text),
+    ["typed while busy"],
+    "the control prompt without isMeta is kept; the isMeta one is dropped",
+  );
+  assert.equal(store.grepSessions({ pattern: "internal meta text" }).sessions.length, 0);
 });

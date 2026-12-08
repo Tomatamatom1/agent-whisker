@@ -1,16 +1,15 @@
-// Tests how search and read show a Claude Code task notification: a
-// user entry the harness writes when a subagent or a background command ends. A hit on one shows its summary, status
-// and result instead of the envelope's ids, temporary path, fixed note and usage block, and says where it came from
-// (origin) apart from its role; a read item carries origin beside the whole retained text. Both name the session of
-// the subagent a notification reports, when that session is kept (child). A summary that names a tag is kept, whatever
-// the order of status and summary. What a query finds, the order of hits and the retained text are unchanged, and an
-// entry that only quotes such a block is not one. Made-up session files only.
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
-import type { SessionHit, SessionRoots } from "../../packages/core/src/index.ts";
+import type {
+  SessionHit,
+  SessionRoots,
+  SessionSearchQuery,
+  SessionSearchResult,
+} from "../../packages/core/src/index.ts";
 import { openStore, type Store } from "../../packages/core/src/store.ts";
+import { writeClaude } from "../helpers/session-writers.ts";
 import { newStore, tempDir } from "./store-helpers.ts";
 
 /** The note Claude Code puts in every subagent notification, word for word the same each time. */
@@ -555,4 +554,90 @@ test("a notification names no child whose parent link does not resolve to the se
     const read = store.readSession({ session: hit.session, at: hit.at, before: 0, after: 0 });
     assert.ok(!("child" in (read.items[0] ?? {})), `${hit.session}: its read item names no child`);
   }
+});
+
+/** An ISO time on a fixed day, minute minutes after 09:00 UTC. */
+const time = (minute: number): string => new Date(Date.UTC(2026, 2, 3, 9, minute)).toISOString();
+
+/** Empty session roots under root, one directory per source. */
+function emptyRoots(root: string): SessionRoots {
+  const roots: SessionRoots = {
+    claude: join(root, "claude"),
+    codex: join(root, "codex"),
+    pi: join(root, "pi"),
+    antigravity: join(root, "gemini"),
+    dsh: join(root, "dsh"),
+  };
+  for (const dir of Object.values(roots)) mkdirSync(dir, { recursive: true });
+  return roots;
+}
+
+/** A new store under a temporary directory with empty session roots, closed after the test. */
+function sessionStore(t: TestContext, now?: () => number) {
+  const root = tempDir(t);
+  const roots = emptyRoots(root);
+  const home = newStore(root);
+  const store = openStore({ home, yieldCheck: false, ...(now === undefined ? {} : { now }) });
+  t.after(() => store.close());
+  return { root, roots, home, store };
+}
+
+/** store.searchSessions, with what it throws turned into a failed assertion naming the query. */
+function searchOf(store: Store, query: SessionSearchQuery): SessionSearchResult {
+  try {
+    return store.searchSessions(query);
+  } catch (error) {
+    assert.fail(`searchSessions(${JSON.stringify(query)}) threw: ${error instanceof Error ? error.message : error}`);
+  }
+}
+
+test("a dialogue search ranks typed and assistant turns ahead of a notification echoing them", (t) => {
+  const { roots, root, store } = sessionStore(t);
+  const echo = [
+    "<task-notification>",
+    "<task-id>z1</task-id>",
+    "<status>completed</status>",
+    '<summary>Agent "zircon zircon" finished</summary>',
+    "<result>zircon zircon zircon</result>",
+    "</task-notification>",
+  ].join("\n");
+  writeClaude(roots, {
+    id: "zircon",
+    cwd: join(root, "quay"),
+    steps: [
+      {
+        time: time(0),
+        say: "user",
+        text: "Please look into the zircon gauge drift on the northern quay and compare it with last winter's readings.",
+      },
+      { time: time(1), say: "assistant", text: "I will start an agent to inspect the zircon gauge." },
+      { time: time(2), say: "user", text: echo },
+    ],
+  });
+  store.syncSessions(roots);
+  const hitsOf = (query: SessionSearchQuery) => {
+    const result = searchOf(store, query);
+    return result.mode === "hits" ? result.hits : [];
+  };
+  const all = hitsOf({ queries: ["zircon"] });
+  assert.equal(all.length, 3);
+  assert.equal(all[0]?.origin, "task-notification", "without a role the order is the index's own");
+  const dialogue = hitsOf({ queries: ["zircon"], role: "dialogue" });
+  assert.deepEqual(
+    dialogue.map((hit) => hit.origin ?? null),
+    [null, null, "task-notification"],
+    "the person's and the assistant's turns come first, the delivery is still found",
+  );
+  assert.deepEqual(
+    dialogue
+      .slice(0, 2)
+      .map((hit) => hit.role)
+      .sort(),
+    ["assistant", "user"],
+  );
+  assert.deepEqual(
+    hitsOf({ queries: ["finished"], role: "dialogue" }).map((hit) => hit.origin),
+    ["task-notification"],
+    "a delivery a query names alone is found",
+  );
 });

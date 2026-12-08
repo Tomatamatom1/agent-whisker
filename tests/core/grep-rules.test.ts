@@ -1,10 +1,3 @@
-// Regression tests for the matching rules of the exact searches, store.grep over documents and store.grepSessions over
-// retained sessions: termination on empty matches, `^` after a page break, word boundaries in any script, braces after
-// a space, escapes the `u` flag refuses, matches that begin with whitespace, the bound on context, line terminators
-// and document order. Each expected value is computed from the fixture text, never from grep's own output.
-// Calls that could stand still run in a child process with a kill deadline, so that a regression fails the test
-// instead of hanging the suite; the child opens the same temporary store read-only in effect and prints JSON.
-// Fixtures are made-up notes, a made-up paged "PDF" and made-up sessions in temporary directories.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
@@ -12,6 +5,7 @@ import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import type { GrepDocument, GrepMatch, GrepQuery, GrepResult } from "../../packages/core/src/grep.ts";
 import { agentsSetting, openStore, type SessionRoots, type Store } from "../../packages/core/src/index.ts";
+import { checkPattern } from "../../packages/core/src/pattern.ts";
 import { type MadeUp, writeClaude } from "../helpers/session-writers.ts";
 import { library, startServer } from "../mcp/mcp-helpers.ts";
 import { ingestPdf, ingestScoped, setupSearch } from "./search-helpers.ts";
@@ -411,4 +405,74 @@ test("a scoped group later in the pattern is left to the engine", (t) => {
   const { dir, store } = setupSearch(t);
   ingestScoped(store, dir, "scoped", "XABC\nXaBc\nxabc\n");
   assert.deepEqual(linesOf(grep(store, "X(?i:abc)")), [1, 2], "case matters outside the group only");
+});
+
+test("grep space rewrite inside quantified groups stays linear and matches whitespace runs", (t) => {
+  const { dir, store } = setupSearch(t);
+  ingestScoped(
+    store,
+    dir,
+    "open-1",
+    `# Open One\n\nlantern unrelated alpha\na${" ".repeat(26)}c\nkey${" ".repeat(26)}x\n`,
+  );
+  ingestScoped(store, dir, "open-2", "# Open Two\n\nlantern unrelated beta\na   b\nkey   =\n  \t end\n");
+  const t0 = performance.now();
+  for (const pattern of ["a( )+b", "key( )*=", "( |\\t)+end"]) {
+    const found = store.grep({ scopes: ["user"], maxTier: "open", pattern });
+    assert.equal(found.matched, 1, `expected ${pattern} to match open-2`);
+  }
+  assert.ok(performance.now() - t0 < 100, "grep quantified space groups must not backtrack exponentially");
+});
+
+test("grep writes one \\s for a space-only branch of any group a quantifier repeats more than once, through wrapper groups", (t) => {
+  // Each shape once wrote \s+ inside a repeated group, and took seconds (doubling per space) on a run with no match.
+  const stuck = `a${" ".repeat(26)}c`;
+  const run = (regex: RegExp, text: string) => new RegExp(regex.source, regex.flags).test(text);
+  const shapes = [
+    "a( )+?b",
+    "a( ){2,}b",
+    "a(( ))+b",
+    "a( )*?b",
+    "a( ){2,}?b",
+    "a( ){1,30}b",
+    "a(?:( )|\\t)+?b",
+    "a((( ))){2,}b",
+    "a(( )?)+b",
+    "a(x|( ))+b",
+  ];
+  for (const pattern of shapes) {
+    const regex = checkPattern({ pattern });
+    const t0 = performance.now();
+    const found = run(regex, stuck);
+    const ms = performance.now() - t0;
+    assert.equal(found, false, `${pattern} must not match ${JSON.stringify(stuck)}`);
+    assert.ok(ms < 50, `${pattern} (${regex.source}) took ${Math.round(ms)} ms on 26 spaces without a match`);
+    assert.equal(run(regex, "a   b"), true, `${pattern} (${regex.source}) must match three spaces`);
+    assert.equal(run(regex, "a \n\t b"), true, `${pattern} (${regex.source}) must match mixed whitespace`);
+  }
+  assert.equal(checkPattern({ pattern: "a(( ))+b" }).source, "a((\\s))+b");
+  assert.equal(checkPattern({ pattern: "a(?:( )|\\t)+?b" }).source, "a(?:(\\s)|\\t)+?b");
+  assert.equal(checkPattern({ pattern: "a((( ))){2,}b" }).source, "a(((\\s))){2,}b");
+
+  // A bounded repeat counts whitespace characters, as a quantified space does (' {2}' is exactly two).
+  assert.equal(run(checkPattern({ pattern: "a( ){2}b" }), "a \tb"), true);
+  assert.equal(run(checkPattern({ pattern: "a( ){2}b" }), "a   b"), false);
+  // A group repeated at most once, or a branch with more than spaces, keeps the space as any run of whitespace.
+  for (const pattern of ["a( )b", "a( )?b", "a( ){1}b", "a( ){0,1}b", "a(x )+b", "a( |x)?b"]) {
+    const regex = checkPattern({ pattern });
+    assert.match(regex.source, /\\s\+/u, `${pattern} keeps \\s+: ${regex.source}`);
+  }
+  assert.equal(run(checkPattern({ pattern: "a( )?b" }), "a   b"), true);
+  assert.equal(run(checkPattern({ pattern: "a(x )+b" }), "ax   x \n b"), true);
+
+  // The same shapes through store.grep: only the note with "a   b" matches, and quickly.
+  const { dir, store } = setupSearch(t);
+  ingestScoped(store, dir, "stuck", `# Stuck\n\n${stuck}\n`);
+  ingestScoped(store, dir, "spaced", "# Spaced\n\na   b\n");
+  const t0 = performance.now();
+  for (const pattern of ["a( )+?b", "a( ){2,}b", "a(( ))+b"]) {
+    const found = store.grep({ scopes: ["user"], maxTier: "open", pattern });
+    assert.equal(found.matched, 1, `expected ${pattern} to match only the spaced note`);
+  }
+  assert.ok(performance.now() - t0 < 300, "grep of quantified space groups must not backtrack exponentially");
 });

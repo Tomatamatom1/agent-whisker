@@ -1,16 +1,23 @@
-// Tests the semantic stage through the MCP server's library_search: the answer's semantic field with the stage on, off,
-// unreachable, refused and without vectors; that the queries are embedded before the store opens (no lock is held
-// while the endpoint answers) and never when the data directory is not a store; that a hit only the vectors found is
-// shown, cut and praised sensibly though no query word is in it; and that the server only reads vectors: it makes none
-// and never creates vectors.db. The endpoint is a fake HostFetch (tests/helpers/fake-embed.ts); the stores are in the
-// temporary directory, and nothing reaches the network.
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { type TestContext, test } from "node:test";
-import { EMBED_ENV, initStore, syncVectors } from "../../packages/core/src/index.ts";
+import { agentsSetting, EMBED_ENV, initStore } from "../../packages/core/src/index.ts";
+import { syncVectors } from "../../packages/core/src/vector-sync.ts";
+import { createMcpServer } from "../../packages/mcp/src/server.ts";
 import { dirAt, fileAt, tempRoot } from "../cli/cli-helpers.ts";
-import { CONCEPTS, NOTES, vectorMeta, vectorRows, vectorsPath } from "../core/vector-helpers.ts";
+import { ingestScoped } from "../core/search-helpers.ts";
+import {
+  CONCEPTS,
+  embedAll,
+  embedHost,
+  NOTES,
+  notes,
+  vectorMeta,
+  vectorRows,
+  vectorsPath,
+} from "../core/vector-helpers.ts";
 import {
   assertNoHandleHeld,
   type EmbedReply,
@@ -329,4 +336,117 @@ test("vectors of another model say so and are left alone", async (t) => {
   assert.equal(found.semantic?.applied, false);
   assert.match(found.semantic?.reason ?? "", /other\/embed|model/);
   assert.deepEqual(vectorRows(lib.home), before);
+});
+
+test("MCP server: queries and questions core refuses never reach the embedding endpoint, and U+2028/U+2029 are escaped on the wire", async (t) => {
+  const { dir, home, store } = notes(t);
+  const separated = ingestScoped(store, dir, "separators", "# Separators\n\nalpha\u2028beta\u2029gamma\n");
+  store.syncIndex();
+  const embedded: string[][] = [];
+  const host = fakeHost({
+    homeDir: dir,
+    env: {
+      AGENT_WHISKER_HOME: home,
+      AGENT_WHISKER_EMBED_URL: "http://127.0.0.1:18998/v1/embeddings",
+      AGENT_WHISKER_EMBED_MODEL: "test-embed",
+    },
+    fetch: async (_url, { body }) => {
+      const sent = (JSON.parse(body) as { input: string[] }).input;
+      embedded.push(sent);
+      return Response.json({ data: sent.map((_, index) => ({ index, embedding: [1, 0] })) });
+    },
+  });
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const replies: string[] = [];
+  output.setEncoding("utf8");
+  output.on("data", (chunk: string) => replies.push(chunk));
+  const server = createMcpServer({ host, input, output, agents: agentsSetting(undefined) });
+  const send = (id: number, method: string, params: unknown) =>
+    input.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+  send(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } });
+  // A query over 1024 bytes, and a question over core's 4096 bytes but within 8192: both refused by core.
+  send(2, "tools/call", { name: "library_search", arguments: { queries: ["x".repeat(2100)] } });
+  send(3, "tools/call", { name: "library_search", arguments: { queries: ["lantern"], question: "q".repeat(5000) } });
+  send(4, "tools/call", { name: "library_read", arguments: { doc: separated.docId } });
+  // The control: a search core accepts does reach the endpoint, once.
+  send(5, "tools/call", {
+    name: "library_search",
+    arguments: { queries: ["lantern"], question: "Which note is about the lantern?", rerank: false },
+  });
+  input.end();
+  await server.done;
+
+  const wire = replies.join("");
+  type Reply = { id?: number; result?: { isError?: boolean; content?: { text: string }[] } };
+  const answers = new Map(
+    wire
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as Reply)
+      .map((reply) => [reply.id, reply.result] as const),
+  );
+  const textOf = (id: number): string => answers.get(id)?.content?.[0]?.text ?? "";
+  assert.equal(answers.get(2)?.isError, true);
+  assert.match(textOf(2), /^InvalidArgument: /u);
+  assert.equal(answers.get(3)?.isError, true);
+  assert.match(textOf(3), /^InvalidArgument: question must be at most 4096 bytes/u);
+  assert.notEqual(answers.get(5)?.isError, true, textOf(5));
+  assert.deepEqual(
+    embedded,
+    [["lantern", "Which note is about the lantern?"]],
+    "only the accepted search reaches the embedding endpoint; the refused query and question send nothing",
+  );
+  assert.ok("semantic" in (JSON.parse(textOf(5)) as object), "the accepted search reports its semantic stage");
+
+  // U+2028 and U+2029 leave the server escaped, never raw, and read back as the characters they are.
+  assert.equal(answers.get(4)?.isError, undefined, textOf(4));
+  assert.ok(!wire.includes("\u2028") && !wire.includes("\u2029"), "no raw U+2028 or U+2029 on the wire");
+  assert.ok(wire.includes("\\u2028") && wire.includes("\\u2029"), "both are written as JSON escapes");
+  assert.match((JSON.parse(textOf(4)) as { text: string }).text, /alpha\u2028beta\u2029gamma/u);
+});
+
+test("MCP server: a blank query beside one with text still embeds the one with text, and the semantic stage applies", async (t) => {
+  const { dir, home, store } = notes(t);
+  await embedAll(store, embedHost(dir));
+  const host = embedHost(dir, { env: { AGENT_WHISKER_HOME: home } });
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const replies: string[] = [];
+  output.setEncoding("utf8");
+  output.on("data", (chunk: string) => replies.push(chunk));
+  const server = createMcpServer({ host, input, output, agents: agentsSetting(undefined) });
+  const send = (id: number, method: string, params: unknown) =>
+    input.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+  send(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } });
+  // Core searches with the query that has text and leaves the blank one out, so that query is embedded alone.
+  send(2, "tools/call", { name: "library_search", arguments: { queries: ["lantern", "   "], rerank: false } });
+  // The controls: every query blank, and a question over core's 4096 bytes, send nothing to the endpoint.
+  send(3, "tools/call", { name: "library_search", arguments: { queries: ["   "], rerank: false } });
+  send(4, "tools/call", {
+    name: "library_search",
+    arguments: { queries: ["lantern"], question: "q".repeat(5000), rerank: false },
+  });
+  input.end();
+  await server.done;
+
+  type Reply = { id?: number; result?: { isError?: boolean; content?: { text: string }[] } };
+  const answers = new Map(
+    replies
+      .join("")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as Reply)
+      .map((reply) => [reply.id, reply.result] as const),
+  );
+  const textOf = (id: number): string => answers.get(id)?.content?.[0]?.text ?? "";
+  assert.notEqual(answers.get(2)?.isError, true, textOf(2));
+  const mixed = JSON.parse(textOf(2)) as { semantic?: { applied: boolean } };
+  assert.equal(mixed.semantic?.applied, true, textOf(2));
+  assert.equal(answers.get(4)?.isError, true, textOf(4));
+  assert.deepEqual(
+    embedRequests(host).map((request) => request.input),
+    [["lantern"]],
+    "the mixed search embeds its query with text; the blank and the refused searches send nothing",
+  );
 });

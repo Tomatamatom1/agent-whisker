@@ -1,7 +1,3 @@
-// Tests the index view: the document profile, the three repair operators, and the insert-only driver.
-// Fixtures are made-up sentences carrying the extraction defects; expected views are written literally.
-// The token checks query a real in-memory FTS5 table built from schema.ts's CHUNK_FTS_DDL, because only the
-// tokenizer can prove that the view keeps every stored token and makes the repaired word searchable.
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -415,4 +411,61 @@ test("a two-megabyte document is profiled and viewed in linear time", () => {
   assert.equal(profile.texLigatures, true);
   assert.ok(view.length > text.length);
   assert.ok(elapsed < 1000, `profiling and viewing 2 MiB took ${Math.round(elapsed)} ms`);
+});
+
+test("small-caps index view preserves hyphenated and adjacent phrases while indexing joined small capitals", () => {
+  const doc = "W ILD G UARD T EST. R ELATED W ORK.";
+  const profile = profileText(doc);
+  assert.equal(profile.smallCaps, true);
+
+  // Compound/possessive/Roman-numeral noise alone does not trip the 3-pair document guard.
+  const noisy = "A POST-COMPLETION SURVEY. USER'S GUIDE. SECTION I II AND V II. A PREPRINT.";
+  assert.equal(profileText(noisy).smallCaps, false);
+
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(CHUNK_FTS_DDL);
+    const chunk = "A POST-COMPLETION SURVEY ON R ELATED W ORK OVERVIEW";
+    const viewed = indexView(chunk, profile);
+    const { terms, pairs } = tokenizeForIndex(viewed);
+    db.prepare("INSERT INTO chunk_fts(rowid, terms, pairs, h_terms, h_pairs) VALUES (1, ?, ?, '', '')").run(
+      terms,
+      pairs,
+    );
+    for (const query of ["post-completion", "RelatedWork", "work overview"]) {
+      const expr = buildMatch(query);
+      assert.ok(expr !== null);
+      const hits = db.prepare("SELECT rowid FROM chunk_fts WHERE chunk_fts MATCH ?").all(expr);
+      assert.equal(hits.length, 1, `expected ${query} to match viewed chunk: ${viewed}`);
+    }
+
+    // An FTS5 adjacent phrase right after a small-caps run: the joined words are appended at the chunk's end, so
+    // nothing is inserted between the run's last token and the words after it.
+    const phraseChunk = "A POST-COMPLETION SURVEY ON R ELATED W ORK OVERVIEW-SECTION";
+    const phraseView = indexView(phraseChunk, profile);
+    assert.ok(phraseView.startsWith(phraseChunk), `the stored chunk stays a prefix of its view: ${phraseView}`);
+    const phraseTokens = tokenizeForIndex(phraseView);
+    db.prepare("INSERT INTO chunk_fts(rowid, terms, pairs, h_terms, h_pairs) VALUES (2, ?, ?, '', '')").run(
+      phraseTokens.terms,
+      phraseTokens.pairs,
+    );
+    const phraseHits = (query: string): number[] => {
+      const expr = buildMatch(query);
+      assert.ok(expr !== null);
+      assert.doesNotMatch(expr, / OR | AND /, `${query} is one FTS5 phrase, not separate words: ${expr}`);
+      return db
+        .prepare("SELECT rowid FROM chunk_fts WHERE chunk_fts MATCH ? ORDER BY rowid")
+        .all(expr)
+        .map((row) => Number(row.rowid));
+    };
+    assert.deepEqual(phraseHits("overview-section"), [2], `expected the phrase in ${phraseView}`);
+    assert.deepEqual(
+      phraseHits("ork-overview-section"),
+      [2],
+      `expected the phrase across the run's end: ${phraseView}`,
+    );
+    assert.deepEqual(phraseHits("section-overview"), [], "a phrase of the same words out of order does not match");
+  } finally {
+    db.close();
+  }
 });

@@ -1,6 +1,3 @@
-// Tests the deadline of a tool call forwarded to the hot-reload worker: by default it outlasts the longest rerank
-// deadline (a chat endpoint thinking, 35 seconds), so a slow judge is never cut off by the worker's own timer. Mock
-// timers and in-memory streams; no worker process is started.
 import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
 import { mock, test } from "node:test";
@@ -73,4 +70,34 @@ test("a workerTimeoutMs that is not a positive integer is refused", (t) => {
     );
   }
   t.diagnostic("no server was started");
+});
+
+test("MCP reload peer survives U+2028/U+2029, and worker timeout covers multi-batch rerank", async (t) => {
+  assert.ok(DEFAULT_WORKER_TIMEOUT_MS >= 120_000, `expected >= 120s, got ${DEFAULT_WORKER_TIMEOUT_MS}`);
+
+  // Reload peer survives U+2028 and U+2029 in worker JSON response.
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  stdin.setEncoding("utf8");
+  stdin.on("data", (chunk: string) => {
+    for (const line of chunk.split("\n").filter(Boolean)) {
+      const msg = JSON.parse(line) as { id?: number; method?: string };
+      if (msg.method === "initialize") {
+        stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2025-06-18" } })}\n`);
+      } else if (msg.method === "tools/call") {
+        stdout.write(
+          `${JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: "lineA\u2028lineB\u2029lineC" }] } })}\n`,
+        );
+      }
+    }
+  });
+  const peer = createReloadPeer({ stdin, stdout, close: () => {} }, "darwin", "2025-06-18", "0.0.0", 5_000);
+  t.after(() => peer.close());
+  const first = (await peer.call({ name: "library_read", arguments: {} }, "")) as {
+    content: { text: string }[];
+  };
+  assert.equal(first.content[0]?.text, "lineA\u2028lineB\u2029lineC");
+  assert.equal(peer.closed, false, "worker peer must stay open after U+2028/U+2029");
+  const second = await peer.call({ name: "library_read", arguments: {} }, "");
+  assert.ok(second);
 });

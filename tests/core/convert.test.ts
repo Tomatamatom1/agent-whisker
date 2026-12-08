@@ -1,5 +1,3 @@
-// Test external PDF and DOCX conversion, extraction, and ingest. Derive expectations by hand from recorded tool output.
-// Most cases replay fixtures through Host.run, so they need no installed programs. Live cases skip missing tools and use deadlines and temporary stores.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, truncateSync, writeFileSync } from "node:fs";
@@ -19,7 +17,7 @@ import {
 import { EXTRACTORS, extractFile, extractorFor } from "../../packages/core/src/extractors.ts";
 import { type Host, RUN_OUTPUT_MAX_BYTES, systemHost } from "../../packages/core/src/host.ts";
 import type { IngestFileInput } from "../../packages/core/src/ingest-file.ts";
-import { looseKey, matchKey, storedTitle } from "../../packages/core/src/pdf-bookmarks.ts";
+import { bookmarkSections, looseKey, matchKey, storedTitle } from "../../packages/core/src/pdf-bookmarks.ts";
 import { openStore, type Store } from "../../packages/core/src/store.ts";
 import { POPPLER_V } from "../helpers/poppler.ts";
 import { fixtures, newStore, tempDir, wholeText } from "./store-helpers.ts";
@@ -1151,4 +1149,17 @@ test("pdftotext -v is asked once for two PDFs on one Host", () => {
   assert.equal(calls.filter((call) => call.args[0] === "-v").length, 1);
   extractFile(spec, ORCHARD, new Uint8Array(0), { run });
   assert.equal(calls.filter((call) => call.args[0] === "-v").length, 2, "another Host asks again");
+});
+
+test("adversarial PDF bookmarks finish in bounded time (< 300 ms instead of > 5 s)", () => {
+  const pageText = "a\n".repeat(20_000);
+  const outlines = Array.from({ length: 20 }, (_, i) => ({
+    title: `${"a".repeat(3_999)}b${i}`,
+    destpageposfrom1: 1,
+    kids: [],
+  }));
+  const tb = performance.now();
+  const sections = bookmarkSections(pageText, outlines);
+  assert.equal(sections.length, 20);
+  assert.ok(performance.now() - tb < 300, `bookmarkSections took ${Math.round(performance.now() - tb)} ms`);
 });

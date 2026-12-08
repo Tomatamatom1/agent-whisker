@@ -1,10 +1,6 @@
-// Codex compresses a rollout it has finished with: `rollout-….jsonl` becomes `rollout-….jsonl.zst`. From revision 4 of its
-// row the source reads those as the sessions they are, streamed through a decompressing worker and never unpacked beside
-// the source, under the session id the plain file had, so that a rollout the store already held is no longer marked gone
-// and does not become a second session. Items Codex's custom providers write (magpie_reasoning) and its deferred tool
-// search are known. Made-up rollouts only, synced into a temporary store.
 import assert from "node:assert/strict";
-import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
@@ -12,6 +8,7 @@ import { zstdCompressSync } from "node:zlib";
 import { openStore, type SessionRoots, type Store } from "../../packages/core/src/index.ts";
 import { sessionIdOf } from "../../packages/core/src/session-files.ts";
 import { type MadeUp, type Step, writeCodex } from "../helpers/session-writers.ts";
+import { setupSearch } from "./search-helpers.ts";
 import { fixtures, newStore, tempDir } from "./store-helpers.ts";
 
 const T0 = Date.UTC(2026, 9, 21, 12);
@@ -289,4 +286,27 @@ test("reasoning of a custom provider and the deferred tool search are known, and
   assert.equal(retained(env, MAIN.id).length, 4);
   const found = env.store.searchSessions({ queries: ["plum"], limit: 20 });
   assert.equal(found.mode === "hits" ? found.hits.length : -1, 0, "none of the three is kept");
+});
+
+test("sessions: a 0-byte .jsonl.zst neither crashes a sync nor makes a session", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "aw-post-audit-zero-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { store } = setupSearch(t);
+  const roots: SessionRoots = {
+    claude: join(root, "claude"),
+    codex: join(root, "codex"),
+    pi: join(root, "pi"),
+    antigravity: join(root, "agy"),
+    dsh: join(root, "dsh"),
+  };
+  for (const path of Object.values(roots)) mkdirSync(path, { recursive: true });
+  const codexDir = join(roots.codex, "2026", "12", "07");
+  mkdirSync(codexDir, { recursive: true });
+  writeFileSync(join(codexDir, "rollout-2026-12-07T00-00-00-empty.jsonl.zst"), Buffer.alloc(0));
+  const synced = store.syncSessions(roots);
+  assert.equal(synced.parsed, 0, JSON.stringify(synced));
+  const status = store.sessionStatus();
+  assert.ok(status.present);
+  assert.equal(status.harnesses.find((row) => row.harness === "codex")?.sessions, 0);
+  assert.equal(store.syncSessions(roots).parsed, 0, "a second sync over the same empty file stays quiet");
 });

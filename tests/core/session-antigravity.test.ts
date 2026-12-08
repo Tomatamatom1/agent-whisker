@@ -1,17 +1,17 @@
-// The Antigravity session source, on made-up databases written at test
-// time by antigravity-fixtures.ts: which steps become entries and which are skipped, outputs path by path and failures
-// by their status, a time no date holds, a huge step and one too long to spread costing that step only, the facts the
-// summary database gives and their update in place, the held-back unfinished tail, resume and its titles, reduced
-// steps that never replace what is retained for the same record and are marked when read with results, a conversation
-// that stays busy, and that a sync never creates or changes a file beside the client's databases, with no writer and
-// with a child process holding the database open.
 import assert from "node:assert/strict";
 import { mkdirSync, readdirSync, rmSync, statSync, utimesSync } from "node:fs";
 import { join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { openStore, type SessionItem, type SessionRoots, type Store } from "../../packages/core/src/index.ts";
+import {
+  openStore,
+  type SessionItem,
+  type SessionRoots,
+  type SessionSearchQuery,
+  type SessionSearchResult,
+  type Store,
+} from "../../packages/core/src/index.ts";
 import { sessionIdOf } from "../../packages/core/src/session-files.ts";
 import {
   addSteps,
@@ -833,4 +833,64 @@ test("a message cut when it was kept is read from a step reduced since only whil
       `results ${results}`,
     );
   }
+});
+
+/** Empty session roots under root, one directory per source. */
+function emptyRoots(root: string): SessionRoots {
+  const roots: SessionRoots = {
+    claude: join(root, "claude"),
+    codex: join(root, "codex"),
+    pi: join(root, "pi"),
+    antigravity: join(root, "gemini"),
+    dsh: join(root, "dsh"),
+  };
+  for (const dir of Object.values(roots)) mkdirSync(dir, { recursive: true });
+  return roots;
+}
+
+/** A new store under a temporary directory with empty session roots, closed after the test. */
+function sessionStore(t: TestContext, now?: () => number) {
+  const root = tempDir(t);
+  const roots = emptyRoots(root);
+  const home = newStore(root);
+  const store = openStore({ home, yieldCheck: false, ...(now === undefined ? {} : { now }) });
+  t.after(() => store.close());
+  return { root, roots, home, store };
+}
+
+/** store.searchSessions, with what it throws turned into a failed assertion naming the query. */
+function searchOf(store: Store, query: SessionSearchQuery): SessionSearchResult {
+  try {
+    return store.searchSessions(query);
+  } catch (error) {
+    assert.fail(`searchSessions(${JSON.stringify(query)}) threw: ${error instanceof Error ? error.message : error}`);
+  }
+}
+
+test("an Antigravity user step without 19 or assistant step without 20 is unknown; reasoning alone is not", (t) => {
+  const { roots, store } = sessionStore(t, () => Date.now() + 24 * 60 * 60 * 1000);
+  const install = join(roots.antigravity, "antigravity-cli");
+  const conversation = "a1000000-0000-4000-8000-000000000041";
+  const at = (minute: number) => Date.UTC(2026, 3, 1, 9, minute);
+  writeConversation(join(install, "conversations", `${conversation}.db`), [
+    userStep(at(0), "Where is the newt?"),
+    rawStep(at(1), 14, [[18, [[1, "a user step whose text moved off field 19"]]]]),
+    rawStep(at(2), 15, [[21, [[1, "an assistant step whose reply moved off field 20"]]]]),
+    rawStep(at(3), 15, [[20, [[3, "reasoning only, no reply"]]]]),
+    assistantStep(at(4), { reply: "By the pond." }),
+  ]);
+  writeSummaries(install, [{ id: conversation }]);
+  store.syncSessions(roots);
+  const status = store.sessionStatus();
+  const skipped = status.present
+    ? status.harnesses.find((harness) => harness.harness === "antigravity")?.skipped
+    : undefined;
+  assert.deepEqual(skipped, { unknown: 2, bad: 0, huge: 0 });
+  const listed = searchOf(store, { queries: [] });
+  const session = listed.mode === "sessions" ? listed.sessions[0]?.session : undefined;
+  assert.ok(session !== undefined);
+  assert.deepEqual(
+    store.readSession({ session, whole: true }).items.map((item) => item.text),
+    ["Where is the newt?", "By the pond."],
+  );
 });

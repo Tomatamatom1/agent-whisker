@@ -1,7 +1,3 @@
-// Tests the two lines joining documents and sessions through the real MCP protocol:
-// a library_read answer ends with named_in, the sessions that named the document's file and the call that lists them;
-// a session_read answer ends with library_read, the library documents among the files its entries name. The store,
-// the files and the Claude Code, Codex and pi sessions are made up under an auto-cleaned temporary directory.
 import assert from "node:assert/strict";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -546,4 +542,13 @@ test("a session_read answer keeps max_bytes by listing fewer documents, and says
   t.diagnostic(`${listed} of 16 documents listed in ${Buffer.byteLength(outcome.text)} bytes`);
   assert.deepEqual(cut.library_read, all.slice(0, listed));
   assert.equal(cut.note, `Only ${listed} of the 16 library documents these entries name are listed.`);
+});
+
+test("namedPaths runs in linear time on a long run of dots, at the end of the text and followed by a letter", () => {
+  for (const text of [`foo${".".repeat(40_000)}`, `foo${".".repeat(40_000)}x`]) {
+    const t0 = performance.now();
+    assert.deepEqual(namedPaths(text, "/tmp", "/tmp"), []);
+    const ms = performance.now() - t0;
+    assert.ok(ms < 50, `namedPaths took ${Math.round(ms)} ms on ${text.length} characters ending in ${text.at(-1)}`);
+  }
 });

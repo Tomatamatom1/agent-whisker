@@ -1,11 +1,9 @@
-// A rerank URL whose query holds a credential (a parameter named key, api_key, apikey, api-key, token, access_token,
-// secret, password, sig, signature or auth, in any case) would stand in the launcher, which every local user can
-// read, so install refuses it, names AGENT_WHISKER_RERANK_KEY and never prints the value. A parameter such as
-// api-version passes. A launcher that already carries such a URL is not rewritten and keeps working; doctor warns
-// about it, without the value. Every URL and value here is made up.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
+import { LAUNCHER_URLS, launcherUrlRefusal } from "../../packages/cli/src/install/wrapper.ts";
+import { EXTRACT_ENV } from "../../packages/core/src/index.ts";
+import { fakeHost } from "../helpers/fake-host.ts";
 import { memoryKeyStore } from "./cli-helpers.ts";
 import { fakeMachine, installJson, launcherOf, MADE_UP_MACOS, machineCli } from "./fake-machine.ts";
 
@@ -103,4 +101,16 @@ test("a launcher that already carries such a URL is not rewritten, and doctor wa
   assert.equal(text.stdout.includes(VALUE) || text.stderr.includes(VALUE), false, "text shows the value");
   assert.match(text.stdout, /token|credential|query/i);
   assert.equal(readFileSync(path, "utf8"), own);
+});
+
+test("the CLI launcher refuses credentials in AGENT_WHISKER_EXTRACT_URL", () => {
+  assert.ok(LAUNCHER_URLS.some((u) => u.name === EXTRACT_ENV.url));
+  const host = fakeHost({
+    homeDir: "/Users/test",
+    env: { [EXTRACT_ENV.url]: "https://extract.example/v1/chat?api_key=sk-secret" },
+  });
+  const refusal = launcherUrlRefusal(host, {}, "/Users/test/.local/bin/agent-whisker");
+  assert.ok(refusal !== null);
+  assert.match(refusal.detail, /AGENT_WHISKER_EXTRACT_URL/);
+  assert.doesNotMatch(refusal.detail, /sk-secret/);
 });

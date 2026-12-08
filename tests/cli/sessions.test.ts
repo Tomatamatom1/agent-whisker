@@ -1,21 +1,24 @@
-// `agent-whisker sessions` and the sessions line of doctor: what the command line must show of a collection, skipped
-// lines and missing directories visible in status.
-// Implemented in packages/cli/src/commands/sessions.ts and doctor.ts.
-//
-// Never touches the real environment: the fakeHost home directory lives under the system temp directory
-// (tempRoot in cli-helpers.ts) and env is empty, so all three agents' session directories are the default
-// locations under the fake home; session files are made up under tests/fixtures/sessions/. runCli gets an
-// in-memory fake KeyStore. The sessions command runs no other commands; every external command doctor runs is
-// answered with 127 (not found) by fakeHost, and only the sessions line is checked here.
 import assert from "node:assert/strict";
 import { appendFileSync, cpSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
-import { initStore } from "../../packages/core/src/index.ts";
+import { initStore, type SessionRoots, sessionRoots } from "../../packages/core/src/index.ts";
 import { rewriteSteps, toolStep, userStep, writeConversation, writeSummaries } from "../core/antigravity-fixtures.ts";
 import { fixtures } from "../core/store-helpers.ts";
 import { fakeHost } from "../helpers/fake-host.ts";
-import { assertExit, cli, dirAt, jsonOf, memoryKeyStore, tempRoot } from "./cli-helpers.ts";
+import { writeClaude } from "../helpers/session-writers.ts";
+import {
+  assertExit,
+  type CliResult,
+  cli,
+  dirAt,
+  hostTracker,
+  initWithNotes,
+  jsonOf,
+  memoryKeyStore,
+  tempRoot,
+} from "./cli-helpers.ts";
 
 /** An initialized data directory whose fake home holds made-up Claude Code and pi sessions (no Codex directory). */
 function machine(t: TestContext) {
@@ -808,4 +811,185 @@ test("sessions search finds a session by the title its agent program gave", asyn
       "m",
     ),
   );
+});
+
+const BASE_ENV = { AGENT_WHISKER_RERANK: "off" };
+
+/** An ISO time on a fixed day, minute minutes after 09:00 UTC. */
+const time = (minute: number): string => new Date(Date.UTC(2026, 2, 3, 9, minute)).toISOString();
+
+/** A CLI on a new temporary home with notes ingested and indexed, the stage off, and that home's session roots. */
+async function cliWorld(t: TestContext, noteTexts: Readonly<Record<string, string>>) {
+  const root = tempRoot(t);
+  const hosts = hostTracker(root);
+  const homeDir = dirAt(root, "home");
+  const host = hosts.host({ homeDir, env: BASE_ENV });
+  const keyStore = memoryKeyStore();
+  const run = (argv: readonly string[]): Promise<CliResult> => cli(host, argv, { keyStore });
+  await initWithNotes(run, homeDir, noteTexts);
+  return { root, hosts, homeDir, host, run, roots: sessionRoots({}, homeDir), work: dirAt(root, "work") };
+}
+
+/** Sessions that name src/vectors.ts in every way a path is written, and two that only come near it. */
+function fileSessions(roots: SessionRoots, cwd: string): void {
+  writeClaude(roots, {
+    id: "touch-tool",
+    cwd,
+    steps: [
+      { time: time(0), say: "user", text: "Tidy the quince module." },
+      {
+        time: time(1),
+        tool: "Edit",
+        input: { file_path: "/Users/me/repo/packages/core/src/vectors.ts", old_string: "a", new_string: "b" },
+      },
+      { time: time(2), say: "assistant", text: "The quince module is tidy." },
+    ],
+  });
+  writeClaude(roots, {
+    id: "touch-line",
+    cwd,
+    steps: [
+      { time: time(3), say: "user", text: "Where does the quince guard fail?" },
+      { time: time(4), say: "assistant", text: "See packages/core/src/vectors.ts:37 for the quince guard." },
+    ],
+  });
+  writeClaude(roots, {
+    id: "touch-dot",
+    cwd,
+    steps: [
+      { time: time(5), say: "user", text: "Open ./src/vectors.ts and check the quince." },
+      { time: time(6), say: "assistant", text: "Checked." },
+    ],
+  });
+  writeClaude(roots, {
+    id: "touch-json",
+    cwd,
+    steps: [
+      { time: time(7), say: "user", text: 'Use {"file_path": "src/vectors.ts"} for the quince.' },
+      { time: time(8), say: "assistant", text: "Noted." },
+    ],
+  });
+  writeClaude(roots, {
+    id: "near-miss",
+    cwd,
+    steps: [
+      { time: time(9), say: "user", text: "The quince lives in my-vectors.ts and in src/vectors.tsx only." },
+      { time: time(10), say: "assistant", text: "Then the quince is not in that file." },
+    ],
+  });
+  writeClaude(roots, {
+    id: "elsewhere",
+    cwd,
+    steps: [
+      { time: time(11), say: "user", text: "A quince jam recipe, please." },
+      { time: time(12), say: "assistant", text: "Simmer the quince slowly." },
+    ],
+  });
+}
+
+/** The titles of the four sessions that name src/vectors.ts. */
+const TOUCHED = [
+  "Open ./src/vectors.ts and check the quince.",
+  "Tidy the quince module.",
+  'Use {"file_path": "src/vectors.ts"} for the quince.',
+  "Where does the quince guard fail?",
+].sort();
+
+/** A Windows path, written as a person types it; JSON tool arguments hold it with every backslash doubled. */
+const WINDOWS_VECTORS = "C:\\repo\\packages\\core\\src\\vectors.ts";
+
+/** A session whose only mention of a file is path, the file_path of a tool call's structured arguments. */
+function toolOnly(roots: SessionRoots, cwd: string, id: string, title: string, path: string, minute: number): void {
+  writeClaude(roots, {
+    id,
+    cwd,
+    steps: [
+      { time: time(minute), say: "user", text: title },
+      { time: time(minute + 1), tool: "Edit", input: { file_path: path, old_string: "a", new_string: "b" } },
+      { time: time(minute + 2), say: "assistant", text: "Done." },
+    ],
+  });
+}
+
+/**
+ * Sessions naming C:\repo\packages\core\src\vectors.ts only in tool arguments, plainly and inside a JSON string an
+ * argument holds (quotes escaped, backslashes doubled twice), two whose tool arguments only come near it (.bak and
+ * my-vectors.ts), and one whose text holds the drive path inside another path.
+ */
+function windowsSessions(roots: SessionRoots, cwd: string): void {
+  toolOnly(roots, cwd, "win-target", "Tidy the Windows module.", WINDOWS_VECTORS, 0);
+  writeClaude(roots, {
+    id: "win-nested",
+    cwd,
+    steps: [
+      { time: time(3), say: "user", text: "Apply the queued patch." },
+      { time: time(4), tool: "mcp__patch__apply", input: { request: JSON.stringify({ file_path: WINDOWS_VECTORS }) } },
+      { time: time(5), say: "assistant", text: "Applied." },
+    ],
+  });
+  toolOnly(roots, cwd, "win-bak", "Keep a backup.", `${WINDOWS_VECTORS}.bak`, 6);
+  toolOnly(roots, cwd, "win-prefix", "Tidy the other module.", "C:\\repo\\packages\\core\\src\\my-vectors.ts", 9);
+  writeClaude(roots, {
+    id: "win-inside",
+    cwd,
+    steps: [
+      { time: time(12), say: "user", text: "Mirror /other/C:/repo/packages/core/src/vectors.ts here." },
+      { time: time(13), say: "assistant", text: "Mirrored." },
+    ],
+  });
+}
+
+test("sessions search --file lists and searches the sessions that name the file", async (t) => {
+  const w = await cliWorld(t, { kumquat: "# Kumquat\n\nA note.\n" });
+  fileSessions(w.roots, w.work);
+  assertExit(await w.run(["sessions", "sync"]), 0, "sessions sync");
+
+  const listed = await w.run(["sessions", "search", "--file", "src/vectors.ts", "--json"]);
+  assertExit(listed, 0, "sessions search --file");
+  const sessions = (jsonOf(listed) as { sessions: { title: string }[] }).sessions.map((s) => s.title).sort();
+  assert.deepEqual(sessions, TOUCHED);
+
+  const searched = await w.run(["sessions", "search", "quince", "--file", "src/vectors.ts", "--limit", "20", "--json"]);
+  assertExit(searched, 0, "sessions search quince --file");
+  const hits = (jsonOf(searched) as { hits: { title: string }[] }).hits.map((hit) => hit.title);
+  assert.deepEqual([...new Set(hits)].sort(), TOUCHED);
+
+  const text = await w.run(["sessions", "search", "--file", "src/vectors.ts"]);
+  assertExit(text, 0, "sessions search --file as text");
+  assert.doesNotMatch(text.stdout, /my-vectors/);
+  const usage = await w.run(["sessions", "search", "--file"]);
+  assertExit(usage, 2, "--file without a path");
+  assert.match(usage.stderr, /sessions search \[<query>…\].*\[--file <path>\]/);
+  w.hosts.assertAll();
+});
+
+test("--file finds a Windows path that only JSON tool arguments name, its backslashes doubled", async (t) => {
+  const w = await cliWorld(t, { kumquat: "# Kumquat\n\nA note.\n" });
+  windowsSessions(w.roots, w.work);
+  assertExit(await w.run(["sessions", "sync"]), 0, "sessions sync");
+  // A read shows the call's arguments as their characters; what is kept, and what --file searches, is their JSON.
+  const kept = new DatabaseSync(join(w.homeDir, ".agent-whisker", "truth", "sessions.db"), { readOnly: true });
+  try {
+    const calls = kept.prepare("SELECT text FROM entries WHERE role = 'tool'").all();
+    assert.ok(
+      calls.some((call) => String(call.text).includes(JSON.stringify(WINDOWS_VECTORS))),
+      `the kept tool call holds the path with doubled backslashes: ${JSON.stringify(calls)}`,
+    );
+  } finally {
+    kept.close();
+  }
+  const titles = async (file: string) => {
+    const listed = await w.run(["sessions", "search", "--file", file, "--json"]);
+    assertExit(listed, 0, `sessions search --file ${file}`);
+    return (jsonOf(listed) as { sessions: { title: string }[] }).sessions.map((s) => s.title).sort();
+  };
+  const both = ["Apply the queued patch.", "Tidy the Windows module."];
+  assert.deepEqual(await titles(WINDOWS_VECTORS), both, "the drive path, named only where it is written whole");
+  assert.deepEqual(await titles("C:/repo/packages/core/src/vectors.ts"), both, "the drive path with slashes");
+  const relative = [...both, "Mirror /other/C:/repo/packages/core/src/vectors.ts here."].sort();
+  assert.deepEqual(await titles("packages/core/src/vectors.ts"), relative, "the relative path, at a / boundary");
+  assert.deepEqual(await titles("packages\\core\\src\\vectors.ts"), relative, "the relative path with backslashes");
+  assert.deepEqual(await titles(`${WINDOWS_VECTORS}.bak`), ["Keep a backup."]);
+  assert.deepEqual(await titles("src/my-vectors.ts"), ["Tidy the other module."]);
+  w.hosts.assertAll();
 });

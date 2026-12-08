@@ -1,11 +1,3 @@
-// Tests the Claude Code plugin's `taskstate` command and its hook entry points by running
-// packages/claude-plugin/bin/taskstate as a child process, the way the Bash tool and the plugin's hooks run it.
-// Every test uses its own temporary AGENT_WHISKER_TASK_HOME, removed afterwards, and clears AGENT_WHISKER_TASK_SESSION,
-// AGENT_WHISKER_TASK_AGENT, CLAUDE_ENV_FILE and every GIT_ variable from the child's environment, so no test reads or
-// writes the real task state and no test sees what a hook of the session running the tests set. A test that needs a
-// git repository makes a temporary one inside its state directory, with no global or system git configuration.
-// The nudge hooks' test runs this checkout's CLI through an `agent-whisker` launcher in a temporary directory, against
-// a made-up data directory there; it never runs the installed command or touches the real store.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -1696,4 +1688,29 @@ test("a write without a task goes to the only open task only from the directory 
   const below = ts(h2, ["expect", "from a project in home"], inHome(dir("home", "project")));
   assert.deepEqual([below.code, below.err], [1, `taskstate: ${ELSEWHERE}\nOpen tasks:\n  T1  sort the mail\n`]);
   assert.equal(ok(ts(h2, ["expect", "from home itself"], inHome(home))), "E1");
+});
+
+test("taskstate run --target <dir> refuses non-regular files", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "aw-ts-dir-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const taskstateBin = join(process.cwd(), "packages", "claude-plugin", "bin", "taskstate");
+  const openRes = spawnSync(process.execPath, [taskstateBin, "open", "test target dir"], {
+    cwd: dir,
+    env: { ...process.env, AGENT_WHISKER_TASK_HOME: join(dir, "state") },
+    encoding: "utf8",
+  });
+  assert.equal(openRes.status, 0, openRes.stderr);
+  const expRes = spawnSync(process.execPath, [taskstateBin, "expect", "check file"], {
+    cwd: dir,
+    env: { ...process.env, AGENT_WHISKER_TASK_HOME: join(dir, "state") },
+    encoding: "utf8",
+  });
+  assert.equal(expRes.status, 0, expRes.stderr);
+  const eid = expRes.stdout.trim();
+  const runRes = spawnSync(process.execPath, [taskstateBin, "run", "--for", eid, "--target", dir, "--", "true"], {
+    cwd: dir,
+    env: { ...process.env, AGENT_WHISKER_TASK_HOME: join(dir, "state") },
+    encoding: "utf8",
+  });
+  assert.notEqual(runRes.status, 0, "directory --target must fail instead of recording sha256: null");
 });

@@ -1,14 +1,10 @@
-// Tests library search with the semantic stage (core/src/search.ts with vectors.ts and embed.ts) over a real store
-// whose documents are embedded through a fake endpoint: that without the stage a search is exactly what it was, that a
-// passage in other words is found through the semantic list and comes back with text, what the list is fused with, who
-// may be found through it, what it reports when it cannot apply, and that the scan scores as a plain loop does.
-// Nothing reaches the network.
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { closeSync, existsSync, openSync, readSync, statSync, writeSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
 import { DEFAULT_PASSAGE_TEMPLATE, EMBED_ENV, prepareSemantic } from "../../packages/core/src/embed.ts";
 import { newProjectId } from "../../packages/core/src/ids.ts";
+import { openStore } from "../../packages/core/src/index.ts";
 import { finishLibrarySearch, type LibrarySearchResult, startLibrarySearch } from "../../packages/core/src/rerank.ts";
 import { limitSearchResult, type SearchQuery } from "../../packages/core/src/search.ts";
 import { asHandle } from "../../packages/core/src/store.ts";
@@ -425,4 +421,77 @@ test("a malformed semantic field is refused before anything is read", async (t) 
     store.search({ ...USER_OPEN, queries: ["x"], semantic: { model: "m", passage: PASSAGE, vector: good } }).hits,
     [],
   );
+});
+
+test("a folder-filtered semantic search never reads the vectors of a row outside its documents", async (t) => {
+  const { dir, home, store } = setupSearch(t);
+  ingestScoped(store, dir, "lantern", "# Lantern\n\nTrim the lantern wick before every use.\n", { folder: "kept" });
+  const other = ingestScoped(store, dir, "lantern-gate", "# Gate lantern\n\nThe lantern hangs by the gate.\n", {
+    folder: "other",
+  });
+  store.syncIndex();
+  const host = embedHost(dir);
+  await embedAll(store, host);
+  const semantic = await prepareSemantic(host, { queries: ["lantern"] });
+  assert.ok(semantic !== undefined && "vector" in semantic);
+  const query = { scopes: ["user"], maxTier: "open" as const, queries: ["lantern"], semantic };
+  assert.deepEqual(store.search({ ...query, folder: "kept" }).semantic, { applied: true, candidates: 1 });
+
+  // Give the other folder's row a 64 KiB blob that spills onto overflow pages, then break that chain in the file: the
+  // row's other columns stay readable, and only reading its vectors fails.
+  const fill = 0xa5;
+  const db = new DatabaseSync(vectorsPath(home));
+  try {
+    db.prepare("UPDATE doc_vectors SET vectors = ? WHERE doc_id = ?").run(
+      new Uint8Array(65_536).fill(fill),
+      other.docId,
+    );
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  } finally {
+    db.close();
+  }
+  const fd = openSync(vectorsPath(home), "r+");
+  let broken = 0;
+  try {
+    const pageSize = 4096;
+    const page = Buffer.alloc(pageSize);
+    for (let at = 0; at < statSync(vectorsPath(home)).size && broken === 0; at += pageSize) {
+      readSync(fd, page, 0, pageSize, at);
+      if (page.subarray(4).every((byte) => byte === fill)) {
+        writeSync(fd, Buffer.from([0x7f, 0xff, 0xff, 0xf0]), 0, 4, at);
+        broken++;
+      }
+    }
+  } finally {
+    closeSync(fd);
+  }
+  assert.equal(broken, 1, "premise: an overflow page of the other row's blob was found and broken");
+  const check = new DatabaseSync(vectorsPath(home), { readOnly: true });
+  try {
+    assert.throws(
+      () => check.prepare("SELECT vectors FROM doc_vectors WHERE doc_id = ?").get(other.docId),
+      /malformed/u,
+    );
+    assert.equal(
+      check.prepare("SELECT count(*) AS n FROM doc_vectors WHERE status = 'embedded'").get()?.n,
+      2,
+      "premise: the rows themselves still read",
+    );
+  } finally {
+    check.close();
+  }
+
+  // A fresh handle (no quick_check, no cached pages), as the MCP server opens one.
+  const fresh = openStore({ home, check: false, yieldCheck: false });
+  try {
+    assert.deepEqual(fresh.search({ ...query, folder: "kept" }).semantic, { applied: true, candidates: 1 });
+    // The control: once the broken row is one of the search's documents, the scan reads it and cannot apply.
+    const all = fresh.search(query).semantic;
+    assert.ok(
+      all !== undefined && !all.applied,
+      `expected the unfiltered scan to hit the broken blob: ${JSON.stringify(all)}`,
+    );
+  } finally {
+    fresh.close();
+  }
 });

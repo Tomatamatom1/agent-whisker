@@ -1,8 +1,3 @@
-// Tests the loop of the semantic stage (core/src/vector-sync.ts): plan, embed, apply and ask again, against a fake
-// endpoint: its requests (at most 16 texts, at most four at a time), what it does when the endpoint refuses an input
-// for good, will not take a long one, is down, slow or nonsensical, when the budget or a signal ends it, when retry
-// asks again for what failed or was shortened, and when the index moves under it. The store is a real one in a
-// temporary directory; the endpoint never touches the network.
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
@@ -19,9 +14,11 @@ import {
   embedFetch,
   embedOn,
   embedRequests,
+  fakeVector,
   sections,
   TEST_EMBED_ENV,
 } from "../helpers/fake-embed.ts";
+import { fakeHost } from "../helpers/fake-host.ts";
 import { ingestScoped, setupSearch } from "./search-helpers.ts";
 import { CONCEPTS, embedAll, embedHost, notes, vectorRows } from "./vector-helpers.ts";
 
@@ -403,4 +400,76 @@ test("a document the index changes while its vectors are being made is made agai
       .flatMap((request) => request.input)
       .some((text) => text.includes("A different compost note")),
   );
+});
+
+test("vector sync isolates a chunk-level HTTP 500 poison pill, protects existing vectors on a bad model, and rejects narrower vectors", async (t) => {
+  const { dir, home, store, ids } = notes(t);
+  // 1. Put a 260-chunk HTTP-500 poison document at the lexicographically first docId so plan 1 takes ONLY it.
+  const firstEntry = Object.entries(ids).sort(([, a], [, b]) => (a < b ? -1 : 1))[0];
+  assert.ok(firstEntry !== undefined);
+  const [firstName] = firstEntry;
+  ingestScoped(store, dir, "extra-healthy", "# Extra\n\nHealthy note five.\n");
+  ingestScoped(store, dir, firstName, `# POISON_PILL\n\n${sections("poison", 260)}`);
+  store.syncIndex();
+  const poisonSettings = {
+    state: "on" as const,
+    url: "http://127.0.0.1:18999/v1/embeddings",
+    model: TEST_EMBED_ENV.AGENT_WHISKER_EMBED_MODEL,
+    maxTier: "open" as const,
+    queryTemplate: "{text}",
+    passageTemplate: "{title}\n{text}",
+  };
+  const poisonHost = fakeHost({
+    homeDir: dir,
+    fetch: async (_url, { body }) => {
+      const parsed = JSON.parse(body) as { input: string[] };
+      if (parsed.input.some((item) => item.includes("POISON"))) {
+        return new Response('{"error":"nan"}', { status: 500 });
+      }
+      return Response.json({
+        data: parsed.input.map((text, index) => ({ index, embedding: fakeVector(text) })),
+      });
+    },
+  });
+  const synced = await syncVectors(poisonHost, poisonSettings, (fn) => fn(store));
+  assert.equal(synced.state, "failed");
+  assert.equal(synced.embedded.documents, 4);
+  assert.equal(synced.pending.documents, 1);
+
+  // 2. Switching to a typo model that answers HTTP 404 must not wipe the already-embedded rows in vectors.db.
+  const beforeSwitch = vectorRows(home).filter((r) => r.status === "embedded");
+  assert.equal(beforeSwitch.length, 4);
+  const deadHost = fakeHost({
+    homeDir: dir,
+    fetch: async () => new Response('{"error":"model not found"}', { status: 404 }),
+  });
+  const typoResult = await syncVectors(deadHost, { ...poisonSettings, model: "typo-missing-model" }, (fn) => fn(store));
+  assert.equal(typoResult.state, "failed");
+  assert.equal(vectorRows(home).filter((r) => r.status === "embedded").length, 4);
+
+  // 3. Applying a shorter 16-number vector into the 32-dim store marks the document failed instead of zero-padding.
+  const healthyName = Object.keys(ids).find((k) => k !== firstName) ?? "compost";
+  const healthyId = ids[healthyName] ?? "";
+  ingestScoped(store, dir, firstName, "# Recovered\n\nClean note now.\n");
+  store.syncIndex();
+  await embedAll(store, embedHost(dir));
+  ingestScoped(store, dir, healthyName, "# Updated\n\nUpdated chain lube note.\n");
+  store.syncIndex();
+  const targetDoc = store
+    .planVectors({
+      model: TEST_EMBED_ENV.AGENT_WHISKER_EMBED_MODEL,
+      passage: "{title}\n{text}",
+      maxTier: "open",
+    })
+    .work.find((w) => w.docId === healthyId);
+  assert.ok(targetDoc !== undefined);
+  const narrow = [Float32Array.from({ length: 16 }, (_, i) => i + 1)];
+  const applied = store.applyVectors({
+    model: TEST_EMBED_ENV.AGENT_WHISKER_EMBED_MODEL,
+    passage: "{title}\n{text}",
+    documents: [{ scope: "user", docId: targetDoc.docId, key: targetDoc.key, vectors: narrow, shortened: false }],
+  });
+  assert.equal(applied.written, 0);
+  assert.equal(applied.failed, 1);
+  assert.match(String(vectorRows(home).find((r) => r.doc_id === targetDoc.docId)?.note), /vectors of 16 numbers/);
 });

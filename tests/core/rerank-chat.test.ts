@@ -1,8 +1,3 @@
-// Tests the chat request format (a URL whose path ends in /chat/completions, as DeepSeek's) with synthetic documents
-// and a fake chat endpoint: how the URL and its fragment choose the effort, the request body, the frozen system prompt,
-// the cache-friendly order of the passages, the json answer and its mapping to scores, the one retry, every fallback,
-// the doctor probe, the batches of a deeper pool; and, beside it, the question a call without one is judged by. No test
-// reaches the network.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
@@ -690,4 +685,46 @@ test("fallbackQuestion prefers a later natural-language query to an ASCII keywor
   assert.equal(fallbackQuestion(["Laterne Docht", "lantern wick"]), "Laterne Docht");
   assert.equal(fallbackQuestion(["Mèche", "灯芯"]), "Mèche");
   assert.equal(fallbackQuestion([" ", ""]), "");
+});
+
+test("chat rerank with high none / low winner score is marked unsure instead of boosting a score-5 passage to 0.5", async (t) => {
+  const { dir, store } = setupSearch(t);
+  ingestScoped(
+    store,
+    dir,
+    "open-1",
+    `# Open One\n\nlantern unrelated alpha\na${" ".repeat(26)}c\nkey${" ".repeat(26)}x\n`,
+  );
+  ingestScoped(store, dir, "open-2", "# Open Two\n\nlantern unrelated beta\na   b\nkey   =\n  \t end\n");
+  const chatHost = fakeHost({
+    homeDir: dir,
+    env: {
+      AGENT_WHISKER_RERANK_URL: "http://127.0.0.1:18997/v1/chat/completions",
+      AGENT_WHISKER_RERANK_MODEL: "chat-judge",
+      AGENT_WHISKER_RERANK_LOCAL: "1",
+    },
+    fetch: async (_url, { body }) => {
+      const msg = (JSON.parse(body) as { messages: { content: string }[] }).messages[1]?.content ?? "";
+      const tag = /^\[([0-9a-f]{4})\]/mu.exec(msg)?.[1] ?? "";
+      return Response.json({
+        choices: [
+          {
+            index: 0,
+            finish_reason: "stop",
+            message: {
+              role: "assistant",
+              content: JSON.stringify({ best: tag, none: 95, scores: { [tag]: 5 } }),
+            },
+          },
+        ],
+      });
+    },
+  });
+  const gatedChat = await finishLibrarySearch(
+    startLibrarySearch(store, { scopes: ["user"], maxTier: "personal", queries: ["lantern"] }, chatHost.env),
+    chatHost,
+  );
+  assert.ok("hits" in gatedChat);
+  assert.equal(gatedChat.confident, false);
+  assert.deepEqual(gatedChat.hits, []);
 });

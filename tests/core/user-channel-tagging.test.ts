@@ -1,13 +1,3 @@
-// What a user entry is when no person typed it (E133): the notices an agent program writes into the user channel
-// (Claude Code task notifications, Codex subagent notifications, dsh's subagent-settled), messages another agent sent
-// (Claude Code agent-message, dsh agent-message and team-message) and interrupt markers (Claude Code's interrupted
-// request, Codex turn_aborted) carry an origin, and role "user" leaves them out of search, its outside counts, read
-// (window, tail, outline), grep and a listing's recent, while dialogue and every role still find them. Codex's
-// codex_internal_context is hidden as a harness marker. Text that only looks like one (a quoted marker, a bare
-// notification tag, an unknown element) stays the person's. The Claude Code and Codex origins are read from the
-// retained text, so a gone source, an older revision and a version-1 truth/sessions.db are tagged alike; dsh's are
-// written by its parser at revision 3, which collects a revision-2 copy again without losing or moving an entry.
-// Made-up sessions only, synced into a temporary store.
 import assert from "node:assert/strict";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -20,6 +10,7 @@ import {
   type Store,
   sessionSource,
 } from "../../packages/core/src/index.ts";
+import { shownUserText } from "../../packages/core/src/session-files.ts";
 import { type MadeUp, writeClaude, writeCodex } from "../helpers/session-writers.ts";
 import { events, type Header, writeSession } from "./dsh-fixtures.ts";
 import { newStore, tempDir } from "./store-helpers.ts";
@@ -516,4 +507,24 @@ test("a revision-2 dsh copy with a gone source still tags a subagent's settled n
   assert.ok(grepAts(env.store, DSH_MAIN.id, "plum").includes(3));
   // recent names the person's latest request, not the settled notice that came after it.
   assert.equal(recentOf(env.store, "dsh", "Thin the plum rows."), "Thin them by half.");
+});
+
+test("shownUserText preserves the first line when no <agent-message> tag and no Claude envelope line is present", () => {
+  assert.equal(
+    shownUserText("claude", "user", "agent-message", "First line of findings\nSecond line of findings"),
+    "First line of findings\nSecond line of findings",
+  );
+  assert.equal(
+    shownUserText("claude", "user", "agent-message", "Another Claude session sent a message:\nActual report"),
+    "Actual report",
+  );
+  assert.equal(
+    shownUserText(
+      "claude",
+      "user",
+      "agent-message",
+      "The coordinator sent a message while you were working:\nCoordinator note",
+    ),
+    "Coordinator note",
+  );
 });
