@@ -24,7 +24,8 @@ function ramDisk(): { dir: string; detach: () => void } | null {
     const pid = name.startsWith(PREFIX) ? Number(name.slice(PREFIX.length)) : Number.NaN;
     if (Number.isInteger(pid) && !alive(pid)) spawnSync("hdiutil", ["detach", "-force", join("/Volumes", name)], quiet);
   }
-  // 2 GiB in 512-byte sectors, taken only as it fills: a full run peaks near 120 MiB, and compaction wants 1 GiB free
+  // 2 GiB in 512-byte sectors: compaction wants 1 GiB free. The disk holds 120 MiB at most, but freed blocks are not
+  // given back, so it takes the full 2 GiB of memory by the end of a run, until it is detached.
   const made = spawnSync("hdiutil", ["attach", "-nomount", "ram://4194304"], { encoding: "utf8" });
   const device = made.status === 0 ? made.stdout.trim().split(/\s+/)[0] : undefined;
   if (device === undefined || device === "") return null;
