@@ -1,8 +1,6 @@
-// `install --remove`: takes away what install put on this machine, one step at a time
-// in REMOVE_ORDER, the service first and the launchers last, each through its program's own remove command where it has
-// one. Only what install put there goes: a file of a person's is never edited (the step gives the line to delete), and
-// an entry, plugin, launcher or plist that is not install's own is named and left. The data directory, the task state
-// and what the key store holds are never removed; the notes say where they are and how to delete them.
+// Only what install put there goes: a file of a person's is never edited (the step gives the line to delete), and an
+// entry, plugin, launcher or plist that is not install's own is named and left. The data directory, the task state and
+// what the key store holds are never removed.
 import { existsSync, lstatSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import type { Host } from "@agent-whisker/core";
@@ -82,11 +80,9 @@ import {
 import { foreignLauncher, taskstateContent, taskstatePathOf, taskstateState, windowsLauncherFound } from "./wrapper.ts";
 
 /**
- * The order of removal, which is also the order `--remove` reports in: install's order with its groups reversed
- * (within a group, the table's order), so that what runs a thing goes before it. The service goes first, so launchd
- * never starts again a service whose launcher is gone; the units before the MCP entries, so dsh's plugin row leaves the
- * home layer before its entry (pi's package, pi-package, comes after them); the launchers last, since every unit, entry and the service run them. It holds every
- * step that has an action, once; a step without one (NO_ACTION_STEPS) has nothing to remove and is not in it.
+ * What runs a thing goes before it. The service goes first, so launchd never starts again a service whose launcher is
+ * gone; the units before the MCP entries, so dsh's plugin row leaves the home layer before its entry; the launchers
+ * last, since every unit, entry and the service run them.
  */
 export const REMOVE_ORDER: readonly StepId[] = [
   "service",
@@ -105,25 +101,11 @@ export const REMOVE_ORDER: readonly StepId[] = [
   "wrapper",
 ];
 
-/**
- * The steps whose service, units or entries run the launchers, which therefore wait for them all: every step but the
- * rule blocks (text only), Herdr's pi integration (Herdr's own), init (nothing goes) and the launchers themselves.
- */
 const LAUNCHER_USERS: readonly StepId[] = REMOVE_ORDER.filter(
   (id) => !RULE_STEP_IDS.some((rule) => rule === id) && id !== "herdr-pi" && id !== "init" && id !== "wrapper",
 );
 
-/**
- * What one step's removal finds, read-only:
- * - none: nothing install put there is left; detail says so, or names what is there and why install leaves it.
- *   runsLaunchers: what is left is another copy's agent-whisker unit, which runs the launchers, so they wait for it.
- * - left: something of install's kind that install does not take away (in a file of a person's, a check that did not
- *   finish, an entry Magpie shares with other computers); detail gives what to do.
- * - blocked: something to remove, but a step it waits for still has something left.
- * - remove: what would go (detail, and commands, the program commands that run); rest names what would still be left
- *   for a person; magpie marks the removal of Magpie's entry; run takes it away and returns what it did, throwing on a
- *   failure (StepFailure carries the commands already run).
- */
+/** left: something of install's kind that install does not take away, such as an entry Magpie shares. */
 type Plan =
   | { kind: "none"; detail: string; runsLaunchers?: true }
   | { kind: "left"; detail: string }
@@ -137,11 +119,6 @@ type Plan =
       run: () => { detail: string; commands: string[][] };
     };
 
-/**
- * What a step's plan can ask: the run's context, whether a step goes in this run (gone: its removal ran and left
- * nothing, or, in a dry run, would; a step not named counts as gone when its plan finds nothing), whether every client
- * MCP step is named, and in a dry run the step whose plan takes Magpie's entry out.
- */
 type Run = {
   s: StepContext;
   dry: boolean;
@@ -151,15 +128,8 @@ type Run = {
 };
 
 /**
- * Runs `install --remove` for the steps named (any of REMOVE_ORDER), in REMOVE_ORDER. A dry run only reports. Each
- * step: ok when nothing of install's is there (what is there of someone else's is named), pending in a dry run when
- * something would go or be left, applied when it went, failed when the removal failed or something is left that a
- * person must take out (a line in their file, the reason), blocked when a step it waits for still has something left.
  * After a removal the step looks again, and anything still there makes it failed. A failure stops only the steps that
- * wait for it. notes are the lines on what stays (removalNotes), given when the launchers or the data directory's step
- * are named.
- * Does not throw: a plan or removal that throws becomes the step's failed detail.
- * Side effects: when not dry, what each step's removal changes (the programs' own commands, files install wrote).
+ * wait for it. Does not throw: a plan or removal that throws becomes the step's failed detail.
  */
 export function removeSteps(
   s: StepContext,
@@ -191,7 +161,6 @@ export function removeSteps(
   return { reports, notes: named.has("wrapper") || named.has("init") ? removalNotes(s) : [] };
 }
 
-/** One step: its plan, then (not dry, something to remove) the removal and a second look. left: something stays. */
 function removeStep(id: StepId, run: Run): { report: StepReport; left: boolean } {
   const report = (status: StepStatus, detail: string, commands: string[][] = []) => ({
     id,
@@ -224,7 +193,6 @@ function removeStep(id: StepId, run: Run): { report: StepReport; left: boolean }
   return { report: report("failed", joinParts([done.detail, still]), done.commands), left: true };
 }
 
-/** A step's plan; one that throws (a file that cannot be read, launchctl not answering) is left with the error. */
 function safePlan(id: StepId, run: Run): Plan {
   try {
     return planOf(id, run);
@@ -234,8 +202,8 @@ function safePlan(id: StepId, run: Run): Plan {
 }
 
 /**
- * The plan of one step. Every step id has its own case, or is a client's MCP or rules step (clientStepPlan); one
- * without either is a type error at the default, so a new step cannot pass `--remove` as ok while removing nothing.
+ * A step id with no case is a type error at the default, so a new step cannot pass `--remove` as ok while removing
+ * nothing.
  */
 function planOf(id: StepId, run: Run): Plan {
   // A step not built for Windows could never have been installed there.
@@ -279,11 +247,6 @@ function planOf(id: StepId, run: Run): Plan {
   }
 }
 
-/**
- * The plan of a client's MCP step (dsh's entry in its home layer, or the client's own remove command) or of its rules
- * step (the block, or nothing for a client without a rule spot). Throws only for an id that is no client's step, which
- * the parameter's type rules out.
- */
 function clientStepPlan(id: ClientStepId | RuleStepId, run: Run): Plan {
   for (const row of CLIENTS) {
     if (clientStepId(row) === id) return row.kind === "patch" ? dshEntryPlan(run) : clientPlan(run, row);
@@ -292,15 +255,10 @@ function clientStepPlan(id: ClientStepId | RuleStepId, run: Run): Plan {
   throw new Error(`${id} is no client's step`);
 }
 
-/** Why herdr-pi removes nothing: the integration is Herdr's (herdr-agent-state), which serves Herdr alone too. */
+/** The integration is Herdr's (herdr-agent-state), which serves Herdr alone too. */
 const HERDR_PI_STAYS =
   "Herdr's pi integration is Herdr's own and works without agent-whisker, so install does not remove it (herdr integration uninstall pi does)";
 
-/**
- * For a step of one program: none, "<name> is not installed; nothing to remove" (name defaulting to the command's),
- * when the login shell does not find it (what install put there for it is not looked for then); left when the lookup
- * cannot tell; null when it is there.
- */
 function absent(s: StepContext, program: string, name = program): Plan | null {
   const found = s.lookup(program);
   if (found.kind === "missing") return { kind: "none", detail: `${name} is not installed; nothing to remove` };
@@ -308,10 +266,6 @@ function absent(s: StepContext, program: string, name = program): Plan | null {
   return null;
 }
 
-/**
- * The plan of a step whose removal is the program's own commands, run in an empty directory as install's are: would
- * follows the commands in the dry run's detail, done is the detail once they ran, rest what they leave (Plan's rest).
- */
 function commandsPlan(
   host: Host,
   plan: readonly (readonly string[])[],
@@ -329,11 +283,7 @@ function commandsPlan(
   };
 }
 
-/**
- * The service. On Windows nothing is registered for it, so removal stops the one that runs (packages/service's
- * stopService: the stop file, then a bounded wait for the lock); one still finishing its round is still there, and the
- * launchers wait for it. Elsewhere (uninstallService): stopped and its LaunchAgent deleted, when it is install's.
- */
+/** A Windows service still finishing its round is still there, and the launchers wait for it. */
 function servicePlan(run: Run): Plan {
   const { host } = run.s.ctx;
   if (host.platform === "win32") {
@@ -382,11 +332,7 @@ function servicePlan(run: Run): Plan {
   };
 }
 
-/**
- * The Herdr app mod (`<app folder>/mods/agent-whisker`), when its main.js has install's first line: its three files and
- * install's temporary files go, main.js first so that the app stops loading it, then the folder when nothing else is
- * in it (a `.DS_Store` aside); a folder that holds other files keeps them.
- */
+/** A folder that holds other files keeps them. */
 function herdrModPlan(run: Run): Plan {
   const gate = absent(run.s, HERDR_APP, HERDR_APP_NAME);
   if (gate !== null) return gate;
@@ -430,13 +376,11 @@ function herdrModPlan(run: Run): Plan {
   };
 }
 
-/** The unlink command, the counterpart of the herdr-plugin step's link. */
 const HERDR_UNLINK: readonly string[] = [HERDR_TUI, "plugin", "unlink", "agent-whisker"];
 
 /**
- * Herdr's plugin, when `herdr plugin list` shows it linked from this checkout's packages/herdr-plugin: unlinked with
- * HERDR_UNLINK, which keeps the folder and needs Herdr's server running (herdr 0.9.0 in a made-up home: without one it
- * exits 1, `server_not_running` on stderr, and the step says so). One from elsewhere is named and left.
+ * Unlinking keeps the folder and needs Herdr's server running (herdr 0.9.0 in a made-up home: without one it exits 1,
+ * `server_not_running` on stderr, and the step says so).
  */
 function herdrPluginPlan(run: Run): Plan {
   const gate = absent(run.s, HERDR_TUI, HERDR_TUI_NAME);
@@ -483,7 +427,6 @@ function herdrPluginPlan(run: Run): Plan {
   };
 }
 
-/** A rules step (rules.ts's planRemoval): the block out of every file the client could read, whatever its server. */
 function rulesPlan(run: Run, spot: RuleSpot | null): Plan {
   if (spot === null) return { kind: "none", detail: "nothing to remove" };
   const plan = planRemoval(run.s.ctx.host, spot);
@@ -501,11 +444,6 @@ function rulesPlan(run: Run, spot: RuleSpot | null): Plan {
   };
 }
 
-/**
- * dsh's plugin row: out of a home layer that is exactly install's text with the row (the server's entry kept, written
- * over atomically); a row in a file of a person's, or in a home layer that is a symbolic link, is named, file and line,
- * for the person to delete.
- */
 function dshRowPlan(run: Run): Plan {
   const gate = absent(run.s, CLIENT.dsh.program);
   if (gate !== null) return gate;
@@ -538,12 +476,7 @@ function dshRowPlan(run: Run): Plan {
   };
 }
 
-/**
- * dsh's entry: the home layer when it is exactly install's text (ownLayer), deleted whole, with the temporary files a
- * cut-off write of it left; once its plugin row is gone, so that the row does not go without dsh-plugin. An entry that
- * runs the launcher in a file of a person's (a home layer they changed or linked, a profile's patch file) is named,
- * file and line; Magpie's and one running something else are named and left.
- */
+/** The entry goes once its plugin row is gone, so that the row does not go without dsh-plugin. */
 function dshEntryPlan(run: Run): Plan {
   const gate = absent(run.s, CLIENT.dsh.program);
   if (gate !== null) return gate;
@@ -610,7 +543,6 @@ function dshEntryPlan(run: Run): Plan {
   };
 }
 
-/** dsh's task-state skill folder, when it is install's own (lookDshSkill's current or older): deleted whole. */
 function dshSkillPlan(run: Run): Plan {
   const gate = absent(run.s, CLIENT.dsh.program);
   if (gate !== null) return gate;
@@ -631,7 +563,6 @@ function dshSkillPlan(run: Run): Plan {
   };
 }
 
-/** Antigravity's plugin, this checkout's or an older copy of it: `agy plugin uninstall agent-whisker`. */
 function agyPlan(run: Run): Plan {
   const gate = absent(run.s, CLIENT.antigravity.program);
   if (gate !== null) return gate;
@@ -647,11 +578,7 @@ function agyPlan(run: Run): Plan {
   return commandsPlan(host, [AGY_UNINSTALL], "", `Antigravity no longer has the ${SERVER_NAME} plugin`);
 }
 
-/**
- * Codex's plugin and marketplace from this checkout: `codex plugin remove`, then `codex plugin marketplace remove`
- * (REMOVE_OURS), or the marketplace alone when the plugin is gone. Either from elsewhere is named and left. Done, it
- * names the task home in force (taskHomeShown) as the writable_roots entry a person may have added.
- */
+/** Done, it names the task home as the writable_roots entry a person may have added. */
 function codexPlan(run: Run): Plan {
   const gate = absent(run.s, CLIENT.codex.program);
   if (gate !== null) return gate;
@@ -682,7 +609,7 @@ function codexPlan(run: Run): Plan {
   return commandsPlan(host, look.kind === "ours" ? REMOVE_OURS : REMOVE_OURS.slice(1), "", done);
 }
 
-/** Claude Code's plugin from this checkout: removing its marketplace uninstalls it too (MARKETPLACE_REMOVE). */
+/** Removing its marketplace uninstalls it too. */
 function claudePlan(run: Run): Plan {
   const gate = absent(run.s, CLIENT.claude.program);
   if (gate !== null) return gate;
@@ -709,7 +636,6 @@ function claudePlan(run: Run): Plan {
   );
 }
 
-/** pi's package from this checkout: `pi remove <path> --no-approve`. A copy from another source is named and left. */
 function piPlan(run: Run): Plan {
   const gate = absent(run.s, PI_PROGRAM);
   if (gate !== null) return gate;
@@ -739,14 +665,12 @@ function piPlan(run: Run): Plan {
   };
 }
 
-/** Magpie's command that takes its entry out, which then syncs its whole library into every agent. */
+/** Magpie then syncs its whole library into every agent. */
 const MAGPIE_RM: readonly string[] = [MAGPIE, "library", "mcp", "rm", SERVER_NAME];
 
 /**
- * A client's MCP entry. Through Magpie, when Magpie's entry lists the client: Magpie's entry goes (MAGPIE_RM) when it
- * is install's kind (it runs the launcher and is kept to this computer, so its removal reaches no other computer) and
- * every client step is named, in the first client step to come to it; then, as without Magpie, the client's own entry
- * that runs the launcher goes through the row's remove command, and one that runs something else is named and left.
+ * Magpie's entry goes only when it is install's kind (it runs the launcher and is kept to this computer, so its removal
+ * reaches no other computer) and every client step is named.
  */
 function clientPlan(run: Run, row: CommandRow): Plan {
   const gate = absent(run.s, row.program);
@@ -802,10 +726,6 @@ function clientPlan(run: Run, row: CommandRow): Plan {
   };
 }
 
-/**
- * A client's own entry: removed with the row's command when it runs `<launcher> mcp` at user level, else left. afterMagpie
- * words an absent entry as the client's own, beside the Magpie entry just removed.
- */
 function directPlan(run: Run, row: CommandRow, afterMagpie = false): Plan {
   const { host } = run.s.ctx;
   const look = lookClient(host, row, run.s.wrapper);
@@ -824,12 +744,7 @@ function directPlan(run: Run, row: CommandRow, afterMagpie = false): Plan {
   return commandsPlan(host, [row.remove], "", `${row.name} no longer has the ${SERVER_NAME} server`);
 }
 
-/**
- * The two launchers, each when it is install's own (wrapper.ts's foreignLauncher and taskstateState), for any copy of
- * agent-whisker as install rewrites them; one that holds the rerank key in plain text is left, so the key is not lost.
- * On Windows each launcher is three files, each judged alone: the ones install wrote go, any other is named and left.
- * They wait for every step in LAUNCHER_USERS: what those leave runs them.
- */
+/** A launcher that holds the rerank key in plain text is left, so the key is not lost. */
 function wrapperPlan(run: Run): Plan {
   const { host } = run.s.ctx;
   const launcher = run.s.wrapper;
@@ -879,14 +794,7 @@ function wrapperPlan(run: Run): Plan {
   };
 }
 
-/**
- * The lines on what a removal leaves: that running programs keep what they loaded, the
- * data directory and the task state in force (taskHomeOf, an absolute path), each when it exists, with the command that
- * deletes it, a saved rerank key, and
- * how to remove agent-whisker itself: `npm rm -g` for a copy under a node_modules folder, with the package's name from the
- * root manifest, which scripts/package.ts names the package by, the checkout otherwise. Reads
- * only whether the two folders exist.
- */
+/** The package's name comes from the root manifest, which scripts/package.ts names the package by. */
 function removalNotes(s: StepContext): string[] {
   const { host, home } = s.ctx;
   const windows = host.platform === "win32";

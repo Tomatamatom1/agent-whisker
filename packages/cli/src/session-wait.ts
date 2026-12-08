@@ -1,11 +1,8 @@
-// `agent-whisker sessions wait`: a one-shot wait that a reviewing or orchestrating agent runs as a background command of
-// its host, which wakes the agent when the command ends; it ends with one pointer line.
-// A known session is followed through its source file and the row's reader, read-only and in memory (core's
-// followSessionFile), with no store open while it waits; a new session is looked for in the store's listing, which
-// only the background service brings up to date. It never syncs, refreshes a session, nudges the service or writes a
-// file; its store opens write what every store open writes.
-// It touches process signals directly, as `service run` does: Host has none. SIGTERM and SIGINT end it between polls
-// with nothing on stdout, since a host stops a background task, and an orchestrator will stop a wait, by a signal.
+// A known session is followed through its source file, with no store open while it waits; a new session is looked for
+// in the store's listing, which only the background service brings up to date. It never syncs, refreshes a session,
+// nudges the service or writes a file.
+// It touches process signals directly, as `service run` does: Host has none. SIGTERM and SIGINT end it with nothing on
+// stdout, since a host stops a background task, and an orchestrator will stop a wait, by a signal.
 import {
   AGENTS_ENV,
   followSessionFile,
@@ -31,28 +28,26 @@ import { isOff } from "./install/agents.ts";
 import { cut } from "./pointer.ts";
 import { withStore } from "./store-access.ts";
 
-/** How often a known session's file version is taken, and how often the listing is read for a new session. */
 const POLL_MS = 1_000;
 const NEW_POLL_MS = 5_000;
 
-/** The default timeout and its greatest value, the longest a headless Claude Code run waits for a background command. */
+/** The longest a headless Claude Code run waits for a background command. */
 const DEFAULT_TIMEOUT_S = 600;
 const MAX_TIMEOUT_S = 7_200;
 
-/** A new session's first entry may be this much older than the wait's start, so the run it waits for may start first. */
+/** So the run it waits for may start first. */
 const NEW_SLACK_MS = 60_000;
 
-/** Exit codes: done, and at the timeout the one timeout(1) uses. */
+/** At the timeout, the code timeout(1) uses. */
 const DONE = 0;
 const TIMED_OUT = 124;
 
-/** Exit codes after the signals that stop a wait: 128 and the signal's number, as a shell reports them. */
+/** 128 and the signal's number, as a shell reports them. */
 const SIGNAL_EXIT = { SIGINT: 130, SIGTERM: 143 } as const;
 
-/** New sessions named one per line; the rest are counted in one more line. */
 const NAMED = 3;
 
-/** The listing reads every main session in scope; core needs a limit. */
+/** core needs a limit. */
 const ALL = 1_000_000;
 
 const WAIT_OPTIONS = {
@@ -63,23 +58,13 @@ const WAIT_OPTIONS = {
   harness: { type: "string" },
 } as const;
 
-/** The usage lines of `sessions wait`, for the sessions command's usage. */
 export const WAIT_USAGE = [
   "agent-whisker sessions wait <session> [--from <n>] [--quiet <seconds>] [--timeout <seconds>]",
   "agent-whisker sessions wait --new [--harness <name>] [--timeout <seconds>]",
 ];
 
-/** How a wait ended when no signal stopped it: its exit code, its line or lines, and the --json object. */
 type Answer = { code: number; lines: string[]; json: Record<string, unknown> };
 
-/**
- * Runs `sessions wait` with the arguments after `wait` and writes its answer (writeResult: the lines, or with --json
- * the object). Returns 0 when what it waited for happened, 124 at the timeout, and 130 or 143 after SIGINT or SIGTERM,
- * having written nothing. Throws UsageError for arguments that fit neither form; core's StoreError (NotAStore → 3,
- * NoSuchSession for a session the store does not hold or cannot tell from another, as session_read refuses it, …);
- * CliError NoSource (no file of the session under its root), SourceGone (the file removed during the wait),
- * NewerSource (a session of a source this code does not read), NoSessionIndex, and ServiceNotRunning (--new).
- */
 export async function sessionsWait(ctx: CommandContext, args: readonly string[]): Promise<number> {
   const { values, positionals } = parseCommandArgs(args, WAIT_OPTIONS, { min: 0, max: 1 });
   const session = positionals[0];
@@ -128,13 +113,6 @@ export async function sessionsWait(ctx: CommandContext, args: readonly string[])
   }
 }
 
-/**
- * Waits on one session, named as session_read takes it, until it holds more entries than base (--from, else the count
- * the store lists for it now), or with quietS until its file has not changed for that many seconds, or until timeoutS.
- * Resolves the session with one listing (no refresh) and finds its file under the row's root from this process's
- * environment; then takes the file's version every POLL_MS and, waiting for entries, counts them after each change.
- * Returns the answer, or null once signal aborted. Throws as sessionsWait says.
- */
 async function waitSession(
   ctx: CommandContext,
   name: string,
@@ -204,7 +182,6 @@ async function waitSession(
   }
 }
 
-/** What a session wait knew when it ended. */
 type SessionEnd = {
   done: boolean;
   quiet: boolean;
@@ -218,7 +195,6 @@ type SessionEnd = {
   timeoutS: number;
 };
 
-/** The line and object of a session wait that ended. */
 function sessionAnswer(end: SessionEnd): Answer {
   const who = `the ${HARNESS_NAMES[end.harness]} session ${shownTitle(end.title)}`;
   const added = end.entries - end.base;
@@ -257,14 +233,10 @@ function sessionAnswer(end: SessionEnd): Answer {
 }
 
 /**
- * Waits until a main session appears in the scope session_search's project: true uses from ctx.cwd (of harness when
- * given) that the listing at the start did not hold and whose first entry is at most NEW_SLACK_MS older than the start,
- * or until timeoutS. Reads the listing (store open, list, close) at the start and every NEW_POLL_MS. Returns the
- * answer, or null once signal aborted. Throws as sessionsWait says; ServiceNotRunning after the first listing, so that
- * a missing data directory is still 3.
+ * ServiceNotRunning is thrown after the first listing, so that a missing data directory is still 3.
  * The lines that name a listing give session_search `cwd` set to ctx.cwd, not `project: true`, which answers for the
  * server's working directory, not the wait's: they differ where a host starts the server elsewhere (dsh's Web and
- * desktop hosts) or where that is not known (Antigravity), as the rule block's start sentence chose.
+ * desktop hosts) or where that is not known (Antigravity).
  */
 async function waitNew(
   ctx: CommandContext,
@@ -336,17 +308,14 @@ async function waitNew(
   }
 }
 
-/** The error for a store whose session index was never built. */
 function noIndex(): CliError {
   return new CliError("NoSessionIndex", "the session index has not been built yet (run: agent-whisker sessions sync)");
 }
 
-/** A title as a pointer line shows it: cut and quoted as JSON, `(untitled)` when empty. */
 function shownTitle(title: string): string {
   return title === "" ? "(untitled)" : JSON.stringify(cut(title));
 }
 
-/** Resolves true after ms, or false as soon as signal aborts (at once when it already has); clears its timer. */
 function pause(ms: number, signal: AbortSignal): Promise<boolean> {
   return new Promise((resolve) => {
     if (signal.aborted) {
