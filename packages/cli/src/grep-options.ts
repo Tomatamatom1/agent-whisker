@@ -1,15 +1,10 @@
-// The options `grep` and `sessions grep` share, in one place: the pattern and how it matches (-F, -i, -s, -w, -e), what
-// is listed (-l, -c, -m, --limit), and the options grep and rg callers type by habit, accepted and ignored (-n, -H, -r,
-// -R, -S, --no-heading, --heading). Core owns the rules (smart case when neither -i nor -s is given, the pattern's
-// checks); this module parses the arguments, maps the options onto the query and refuses, as usage errors, options that
-// contradict each other or are given twice.
+// Core owns the matching rules (smart case, the pattern's checks); this module maps the options onto the query.
 //
 // Global options (--json, --cwd, --help) are taken from the command line before a command sees it, so a pattern that is
 // one of them cannot follow -e as a separate word: it is written --regexp=<pattern>.
 import { parseArgs } from "node:util";
 import { integerOption, type OptionSpec, type ParsedArgs, parseCommandArgs, UsageError } from "./command.ts";
 
-/** The shared options, keyed by long name; each command adds its own beside them. */
 export const PATTERN_OPTIONS = {
   "fixed-strings": { type: "boolean", short: "F" },
   "ignore-case": { type: "boolean", short: "i" },
@@ -31,32 +26,18 @@ export const PATTERN_OPTIONS = {
   heading: { type: "boolean" },
 } as const;
 
-/** What the text output lists: each match (lines), the documents or sessions alone (files), or each with its count. */
 export type GrepMode = "lines" | "files" | "count";
 
-/** What the shared options say, checked. */
 type PatternArguments = {
   pattern: string;
-  /** The positional arguments after the pattern, or all of them when -e gave it. */
   rest: string[];
-  /**
-   * The query's fields: fixed and word only when set; ignoreCase true for -i and false for -s, and absent without
-   * either, so that core applies smart case.
-   */
+  /** ignoreCase is absent without -i or -s, so that core applies smart case. */
   query: { fixed?: true; ignoreCase?: boolean; word?: true };
   mode: GrepMode;
-  /** --limit: what is listed, lines or entries, or with -l and -c documents or sessions; undefined: core's default. */
   limit: number | undefined;
-  /** -m: matching lines per document or entries per session; undefined: no bound but the limit. */
   perGroup: number | undefined;
 };
 
-/**
- * Parse the arguments of a command that takes the shared options: args (ctx.args, global options already removed) as
- * parseCommandArgs parses them with options and positionals, each `-e <pattern>` or `--regexp <pattern>` first written
- * as `--regexp=<pattern>` (attachPatternArguments). Throws UsageError as parseCommandArgs does, and when the pattern is
- * given with -e or --regexp more than once. Pure.
- */
 export function parsePatternArgs<T extends Record<string, OptionSpec>>(
   args: readonly string[],
   options: T,
@@ -71,13 +52,6 @@ export function parsePatternArgs<T extends Record<string, OptionSpec>>(
   return parsed;
 }
 
-/**
- * Read the shared options of a command's parsed arguments. values and positionals come from parsePatternArgs; after
- * is how many positional arguments may follow the pattern (grep's path: 1). command names the command in the usage
- * error for a missing pattern.
- * Throws UsageError for no pattern, a pattern given with -e and as an argument (more than after positionals beside
- * -e), -i with -s, -l with -c, and -m or --limit that is not a non-negative integer (integerOption). Pure.
- */
 export function patternArguments(
   values: ParsedArgs<typeof PATTERN_OPTIONS>["values"],
   positionals: readonly string[],
@@ -111,9 +85,8 @@ export function patternArguments(
 }
 
 /**
- * args with each `-e <pattern>` or `--regexp <pattern>` written as `--regexp=<pattern>`: parseArgs refuses a value that
- * starts with `-` after a separate word, and a pattern for -e is exactly where that happens. Words after `--` are left
- * alone. Pure.
+ * parseArgs refuses a value that starts with `-` after a separate word, and a pattern for -e is exactly where that
+ * happens.
  */
 function attachPatternArguments(args: readonly string[]): string[] {
   const out: string[] = [];
