@@ -285,7 +285,7 @@ export function inEmptyDir<T>(host: Host, use: (dir: string) => T): T {
 /**
  * `claude mcp get <name>`: exit 1 with `No MCP server named "<name>"` on stderr is absent; exit 0 with a first line
  * `<name>:` and the lines `Scope:`, `Type:` and, for stdio, `Command:` and `Args:` (arguments joined by spaces), or
- * `URL:` otherwise, is present; Args that are exactly wanted's arguments joined by spaces are those arguments. Scope other than `User config …` is elsewhere; `Status:` (with `Issue:`) is health.
+ * `URL:` otherwise, is present; Args that are exactly wanted's arguments joined by spaces are those arguments. Scope other than `User config …` is elsewhere; `Status:` (with `Issue:`) is health, unless it says `Not checked`: Claude Code checks a connection only in a folder it trusts, and lookClient asks in a new empty one.
  * Anything else is null.
  */
 function readClaudeGet(code: number, stdout: string, stderr: string, wanted: readonly string[]): ClientLook | null {
@@ -319,7 +319,9 @@ function readClaudeGet(code: number, stdout: string, stderr: string, wanted: rea
   const issue = field("Issue");
   const look: ClientLook = { kind: "present", entry };
   if (!scope.startsWith("User config")) look.elsewhere = scope;
-  if (status !== undefined) look.health = issue === undefined ? status : `${status} (${issue})`;
+  if (status !== undefined && !/^\W*Not checked\b/.test(status)) {
+    look.health = issue === undefined ? status : `${status} (${issue})`;
+  }
   return look;
 }
 

@@ -782,7 +782,8 @@ function respond(
           : "Local config (private to you in this project)";
       const status =
         state.claudeIssue === null
-          ? ["  Status: ✔ Connected"]
+          ? // what Claude Code answers in the new empty folder the check runs in
+            ["  Status: - Not checked (folder not trusted; run `claude` here)"]
           : ["  Status: ✘ Failed to connect", `  Issue: ${state.claudeIssue}`];
       const lines = [
         "agent-whisker:",
