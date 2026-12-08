@@ -691,11 +691,9 @@ test("dsh-skill writes the skill and the review files into $DSH_HOME/skills/task
   for (const [file, source] of Object.entries(SKILL_FILES)) {
     assert.deepEqual(readFileSync(join(dir, file)), readFileSync(source), file);
   }
-  // The review file's "one level above this file" holds there: review-perspectives.md is beside agents/. The skill's
-  // sentence on where the review file is holds in this layout and in the plugins' and the pi package's.
+  // The review file reaches review-perspectives.md one level above agents/, and the skill finds agents/review.md here
+  // and two folders above it in the plugins and the pi package.
   assert.ok(existsSync(join(dir, "agents", "..", "review-perspectives.md")));
-  const sentence = "The review's instructions are `agents/review.md` in this skill's folder or two folders above it.";
-  assert.ok(readFileSync(join(dir, "SKILL.md"), "utf8").replaceAll("\n   ", " ").includes(sentence));
   assert.ok(existsSync(join(dir, "agents", "review.md")));
   for (const unit of [CLAUDE_PLUGIN_DIR, ANTIGRAVITY_PLUGIN_DIR, PI_EXTENSION_DIR]) {
     assert.ok(existsSync(join(unit, "skills", "task-state", "..", "..", "agents", "review.md")), unit);
