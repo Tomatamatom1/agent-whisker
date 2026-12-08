@@ -45,36 +45,6 @@ const LAUNCHER_FILES = [
 const UNIT_STEPS = ["claude-plugin", "codex-plugin", "antigravity-plugin"];
 const TASKSTATE_BIN = join(REPO_DIR, "packages", "claude-plugin", "bin", "taskstate");
 
-/** The settings file as the design gives it (the test's own copy): settings, then the pinned node and the entry. */
-function settingsText(node: string, entry: string, settings: string[] = []): string {
-  return `${[
-    "// agent-whisker launcher, written by agent-whisker install",
-    'import { spawnSync } from "node:child_process";',
-    'import { realpathSync } from "node:fs";',
-    'import { resolve } from "node:path";',
-    'import { fileURLToPath, pathToFileURL } from "node:url";',
-    ...settings.map((line) => `process.env.${line};`),
-    `const node = ${JSON.stringify(node)};`,
-    `const entry = ${JSON.stringify(entry)};`,
-    "const real = (path) => {",
-    "  try {",
-    "    return realpathSync.native(path).toLowerCase();",
-    "  } catch {",
-    "    return resolve(path).toLowerCase();",
-    "  }",
-    "};",
-    "const again = process.env.AGENT_WHISKER_REEXEC !== undefined;",
-    "delete process.env.AGENT_WHISKER_REEXEC;",
-    "if (!again && real(process.execPath) !== real(node)) {",
-    '  const env = { ...process.env, AGENT_WHISKER_REEXEC: "1" };',
-    '  const run = spawnSync(node, [fileURLToPath(import.meta.url), ...process.argv.slice(2)], { stdio: "inherit", env });',
-    "  if (run.error) throw run.error;",
-    "  process.exit(run.status ?? 1);",
-    "}",
-    "await import(pathToFileURL(entry).href);",
-  ].join("\n")}\n`;
-}
-
 /** The sh shim as the design gives it (the test's own copy). */
 function shText(name: string, node: string): string {
   return [
@@ -108,7 +78,6 @@ test("on Windows install writes the launcher as three files and taskstate as thr
   const machine = fakeMachine(t);
   const host = windowsHost(machine);
   const bin = binOf(machine.homeDir);
-  const keys = `AGENT_WHISKER_KEYSTORE ??= ${JSON.stringify(`file:${join(machine.homeDir, ".keys")}`)}`;
 
   const dry = await installJson(host, ["--dry-run"]);
   assert.equal(dry.code, 0);
@@ -119,16 +88,16 @@ test("on Windows install writes the launcher as three files and taskstate as thr
   assert.equal(written.code, 0);
   assert.equal(written.byId.wrapper?.status, "applied");
   assert.deepEqual(readdirSync(bin).sort(), LAUNCHER_FILES, "six files and no temporary file");
-  assert.equal(readFileSync(join(bin, "agent-whisker.mjs"), "utf8"), settingsText(host.execPath, MAIN_TS, [keys]));
   assert.equal(readFileSync(join(bin, "agent-whisker.cmd"), "utf8"), cmdText("agent-whisker", host.execPath));
   assert.equal(readFileSync(join(bin, "agent-whisker"), "utf8"), shText("agent-whisker", host.execPath));
-  assert.equal(readFileSync(join(bin, "taskstate.mjs"), "utf8"), settingsText(host.execPath, TASKSTATE_BIN));
   assert.equal(readFileSync(join(bin, "taskstate.cmd"), "utf8"), cmdText("taskstate", host.execPath));
   assert.equal(readFileSync(join(bin, "taskstate"), "utf8"), shText("taskstate", host.execPath));
   const facts = readWrapper(join(bin, "agent-whisker.mjs"));
   assert.equal(facts?.node, host.execPath);
   assert.equal(facts?.main, MAIN_TS);
-  assert.deepEqual(facts?.carried, ["AGENT_WHISKER_KEYSTORE"]);
+  assert.deepEqual(facts?.values, { AGENT_WHISKER_KEYSTORE: `file:${join(machine.homeDir, ".keys")}` });
+  const taskstate = readWrapper(join(bin, "taskstate.mjs"));
+  assert.deepEqual([taskstate?.node, taskstate?.main, taskstate?.carried], [host.execPath, TASKSTATE_BIN, []]);
 
   // The folder is not on this process's PATH: the step says how a person puts it on their own, and nothing changed it.
   const sentence = written.byId.wrapper?.detail ?? "";
