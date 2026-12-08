@@ -617,6 +617,43 @@ test("a key store that cannot be read gives the lexical order and a reason", asy
   }
 });
 
+// A malformed AGENT_WHISKER_KEYSTORE is a key store that refuses, not none: the search sends nothing rather than a
+// request without its key, and says why; doctor's row and install's wrapper step name the setting.
+test("a malformed AGENT_WHISKER_KEYSTORE fails closed and says so", async (t) => {
+  const { dir, home } = library(t);
+  const env = { AGENT_WHISKER_HOME: home, AGENT_WHISKER_KEYSTORE: "file:relative/keys", ...TEST_RERANK_ENV };
+  const host = fakeHost({ homeDir: dir, env, fetch: judgeFetch(() => 0.9) });
+  const json = await cli(host, ["search", "lantern", "--json"]);
+  assert.equal(json.code, 0, json.stderr);
+  assert.deepEqual(JSON.parse(json.stdout).rerank, {
+    applied: false,
+    reason: "the gateway key could not be read from the key store",
+  });
+  assert.equal(host.fetches.length, 0, "no request goes out without its key");
+  const doctor = await cli(host, ["doctor", "--json"]);
+  const row = (JSON.parse(doctor.stdout).checks as { id: string; status: string; detail: string }[]).find(
+    (check) => check.id === "rerank",
+  );
+  assert.equal(row?.status, "warn");
+  assert.ok(row?.detail.includes("AGENT_WHISKER_KEYSTORE"), row?.detail);
+  assert.equal(
+    host.calls.some((call) => call.command === "/usr/bin/security"),
+    false,
+    "the Keychain is never asked instead",
+  );
+});
+
+test("install keeps no key through a malformed AGENT_WHISKER_KEYSTORE and names it", {
+  skip: MADE_UP_MACOS,
+}, async (t) => {
+  const machine = fakeMachine(t);
+  const env = { ...TEST_RERANK_ENV, AGENT_WHISKER_RERANK_KEY: KEY, AGENT_WHISKER_KEYSTORE: "keychain" };
+  const applied = await installJson(machine.host({ env }), ["--apply", "wrapper"]);
+  assert.notEqual(applied.byId.wrapper?.status, "applied");
+  assert.ok(applied.byId.wrapper?.detail.includes("AGENT_WHISKER_KEYSTORE"), applied.byId.wrapper?.detail ?? "");
+  assert.equal(applied.result.stdout.includes(KEY), false);
+});
+
 // An MCP server is one process that answers many searches: it reads the key store for the first search that sends a
 // request and keeps a key, or that none is kept; a failed read (the Keychain locked, security failing) is answered
 // from memory for a minute and then asked again, so a key store unlocked later is used without a restart.

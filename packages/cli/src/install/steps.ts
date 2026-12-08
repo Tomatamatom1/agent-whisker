@@ -15,7 +15,7 @@ import {
   resolveHome,
 } from "@agent-whisker/core";
 import { foreignPlist, installService, launchAgentState, restartService } from "@agent-whisker/service";
-import { type CommandContext, errorText } from "../command.ts";
+import { CliError, type CommandContext, errorText } from "../command.ts";
 import { inspectInit, mintDeviceId, noKeyStore, runInit } from "../commands/init.ts";
 import { getRerankKey, type KeptRerankKey, keptKeyText, rerankOrigin, setRerankKey } from "../keystore.ts";
 import { readWrapper, type WrapperFacts } from "../launcher.ts";
@@ -531,7 +531,14 @@ const STEPS: readonly Step[] = [
             refusal: `refused: give the key in ${RERANK_ENV.key} together with ${RERANK_ENV.url}, the http or https address install keeps it for`,
           };
         }
-        const found = getRerankKey(keyStore);
+        let found: KeptRerankKey | null;
+        try {
+          found = getRerankKey(keyStore);
+        } catch (error) {
+          // A key store that refuses (a malformed AGENT_WHISKER_KEYSTORE, a locked Keychain) refuses the step.
+          if (!(error instanceof CliError)) throw error;
+          return { ok: false, detail: error.message, plan: [], refusal: `${error.code}: ${error.message}` };
+        }
         kept = { key, origin };
         if (found?.key !== key || found.origin !== origin) {
           store = () => {

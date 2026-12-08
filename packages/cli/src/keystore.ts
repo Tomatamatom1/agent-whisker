@@ -91,9 +91,10 @@ const KEY_FILE_MODE = 0o600;
 /**
  * Which storage this device and platform use:
  * 1. AGENT_WHISKER_KEYSTORE set (non-empty): `file:<absolute path>` selects the file implementation with that
- *    directory; anything else (a relative path, another form) returns null. A mistake does not fall back to the
- *    Keychain: whoever sets this variable does not want the key in the Keychain (tests, Linux), and silently switching
- *    would defy that.
+ *    directory; anything else (a relative path, another form) a store whose every call throws CliError (code KeyStore)
+ *    naming the setting, so a search sends no key and says it could not read one, doctor's rerank row and install say
+ *    why, and no gateway answers 401 instead. A mistake does not fall back to the Keychain: whoever sets this variable
+ *    does not want the key in the Keychain (tests, Linux), and silently switching would defy that.
  * 2. Unset (or empty, treated as unset like AGENT_WHISKER_HOME) and host.platform is darwin: the Keychain implementation.
  * 3. Otherwise (Linux and Windows have no default key store): null: no key can be kept, and install says so when a rerank key is to be kept.
  * Reads only host.env and host.platform; runs no programs and touches no files (the file implementation's directory
@@ -103,12 +104,16 @@ export function keyStoreFor(host: Host): KeyStore | null {
   const configured = host.env[KEYSTORE_ENV];
   if (configured !== undefined && configured !== "") {
     const dir = fileKeyStoreDir(configured);
-    return dir === null ? null : fileKeyStore(dir, host);
+    if (dir !== null) return fileKeyStore(dir, host);
+    const refuse = (): never => {
+      throw new CliError("KeyStore", `${KEYSTORE_ENV} must be file:<absolute path>, so no rerank key is read or kept`);
+    };
+    return { get: refuse, set: refuse, delete: refuse };
   }
   return host.platform === "darwin" ? keychainKeyStore(host) : null;
 }
 
-/** The path when AGENT_WHISKER_KEYSTORE is `file:<absolute path>`, otherwise null. noKeyStore uses it to word its error. */
+/** The path when AGENT_WHISKER_KEYSTORE is `file:<absolute path>`, otherwise null. */
 export function fileKeyStoreDir(value: string): string | null {
   if (!value.startsWith(FILE_KEYSTORE_PREFIX)) return null;
   const dir = value.slice(FILE_KEYSTORE_PREFIX.length);

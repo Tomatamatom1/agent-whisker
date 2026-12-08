@@ -15,7 +15,7 @@ import {
   UsageError,
   writeResult,
 } from "../command.ts";
-import { fileKeyStoreDir, KEYSTORE_ENV } from "../keystore.ts";
+import { KEYSTORE_ENV } from "../keystore.ts";
 
 /** The device id format. */
 const DEVICE_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
@@ -184,14 +184,10 @@ function absentOrEmptyDirectory(home: string): boolean {
 }
 
 /**
- * The error when there is no key store for the rerank key: says whether AGENT_WHISKER_KEYSTORE is wrong or this platform
- * has none yet. install's `wrapper` step uses it when a rerank key is to be kept and ctx.keyStore is null.
+ * The error when this platform has no key store for the rerank key. install's `wrapper` step uses it when a rerank key
+ * is to be kept and ctx.keyStore is null.
  */
 export function noKeyStore(ctx: CommandContext): CliError {
-  const configured = ctx.host.env[KEYSTORE_ENV];
-  if (configured !== undefined && configured !== "" && fileKeyStoreDir(configured) === null) {
-    return new CliError("NoKeyStore", `${KEYSTORE_ENV} must be file:<absolute path>; nothing was created`);
-  }
   return new CliError(
     "NoKeyStore",
     `there is no key store on ${ctx.host.platform} before phase 5 (set ${KEYSTORE_ENV}=file:<absolute path> for tests); nothing was created`,

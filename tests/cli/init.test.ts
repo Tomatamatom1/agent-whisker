@@ -336,9 +336,17 @@ test("the key never appears in a command line", { skip: KEY_STORE_POSIX }, async
     assert.ok(keyStoreFor(hosts.host({ homeDir: root, platform, env: { AGENT_WHISKER_KEYSTORE: `file:${keyDir}` } })));
   }
   for (const value of ["file:relative/dir", "file:", "keychain", "file:~/keys", `FILE:${keyDir}`]) {
-    // Set but misspelled: no fallback to the keychain (null even on darwin).
+    // Set but misspelled: no fallback to the keychain, a store that refuses every call and names the setting.
     const wrong = hosts.host({ homeDir: dirAt(root, `wrong-${value.length}`), env: { AGENT_WHISKER_KEYSTORE: value } });
-    assert.equal(keyStoreFor(wrong), null, `AGENT_WHISKER_KEYSTORE=${value}`);
+    const refusing = keyStoreFor(wrong);
+    assert.ok(refusing !== null, `AGENT_WHISKER_KEYSTORE=${value}`);
+    for (const call of [
+      () => refusing.get(ACCOUNT),
+      () => refusing.set(ACCOUNT, "x"),
+      () => refusing.delete(ACCOUNT),
+    ]) {
+      assert.throws(call, (error: unknown) => error instanceof CliError && error.code === "KeyStore");
+    }
     assert.deepEqual(wrong.calls, []);
   }
 
