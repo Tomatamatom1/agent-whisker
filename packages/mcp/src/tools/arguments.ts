@@ -1,32 +1,16 @@
-// How a tool call's arguments are read, before and while it runs: checked against the tool's schema and the names it
-// takes beyond it (checkArguments, UNLISTED), names other agents give read as the schema's (query, max_results,
-// head_limit, library_read's file paths and the names of coding agents' own search tool, GREP_NATIVE), and counts
-// moved into their schema's bounds rather than refused. The notes here say in the answer what a call ignored, raised
-// or moved, by the arguments' MCP names.
-// Nothing here opens the store. A refusal is InvalidArgument, the code core gives for what the schemas cannot check
-// (string length and content, ID syntax), so the model corrects its arguments and retries either way.
+// Names other agents give are read as the schema's, and counts are moved into their schema's bounds rather than
+// refused; the answer's note says what a call ignored, raised or moved.
 import { isPlainObject, type ReadSectionResult, StoreError, validateExtractFields } from "@agent-whisker/core";
 import { TOOL_DEFINITIONS, type ToolName } from "./definitions.ts";
 import { EXTRACTION_TOOL_DEFINITION } from "./extract.ts";
 import { listed, shown } from "./text.ts";
 
-/**
- * Invalid-argument error code, shared with core: schema failures here and content failures
- * in core (such as oversized subqueries) both tell the model to correct its arguments and retry.
- */
+/** Shared with core, so that the model corrects its arguments and retries either way. */
 export const INVALID_ARGUMENTS = "InvalidArgument";
 
-/**
- * Tools that read query, a string or an array of strings, as queries, and queries given as one string as that one
- * query; query is in no schema.
- */
 const QUERY_ALIAS_TOOLS: ReadonlySet<ToolName> = new Set(["library_search", "session_search"]);
 
-/**
- * What can say in its answer that it ignored arguments: a tool; count_by, a library_catalog count, which ignores
- * every listing argument; or grep_documents, a library_grep listing of documents, which ignores every argument that
- * bounds or widens lines.
- */
+/** count_by: a library_catalog count. grep_documents: a library_grep listing of documents. */
 type AdjustingTool = ToolName | "count_by" | "grep_documents";
 
 const LIBRARY_LOCATOR_RULE = "a read uses the first given of from, chunk, page and section";
@@ -42,7 +26,6 @@ const ENTRY_LINE = "an entry is listed by its matching line alone";
 const DOCUMENT_FILTERS = "documents are narrowed by path and kind";
 const SESSION_FILTERS = "sessions are narrowed by cwd, project, harness and session";
 
-/** Why a grep tool ignored a name of coding agents' own search tool (GREP_NATIVE) that both grep tools read alike. */
 const GREP_NATIVE_IGNORED = {
   "-i": "ignore_case was given too",
   output_mode: "list was given too",
@@ -50,7 +33,6 @@ const GREP_NATIVE_IGNORED = {
   offset: "a listing is narrowed, not paged",
 } as const;
 
-/** Why library_grep ignored an argument while it lists lines (in a listing of documents, grep_documents says). */
 const LIBRARY_GREP_IGNORED: Readonly<Record<string, string>> = {
   ...GREP_NATIVE_IGNORED,
   per_document: DOCUMENTS_LISTING,
@@ -62,10 +44,7 @@ const LIBRARY_GREP_IGNORED: Readonly<Record<string, string>> = {
   type: DOCUMENT_FILTERS,
 };
 
-/**
- * Why each argument a tool may ignore was ignored. The names are MCP's: core's maxBytes is max_bytes here. A name
- * read as limit gives its reason with the call (takenLimit), since which name won depends on the call.
- */
+/** A name read as limit gives its reason with the call (takenLimit), since which name won depends on the call. */
 const IGNORED_BECAUSE: Readonly<Record<AdjustingTool, Readonly<Record<string, string>>>> = {
   library_search: {},
   library_read: {
@@ -117,11 +96,6 @@ const IGNORED_BECAUSE: Readonly<Record<AdjustingTool, Readonly<Record<string, st
   },
 };
 
-/**
- * The sentence naming what a call ignored, or null when it ignored nothing: `Ignored <names>: <reasons>.`, the names
- * in the order given (core's maxBytes as max_bytes) and each distinct reason once, joined by semicolons. A name's
- * reason is the call's own in because (takenLimit's), else IGNORED_BECAUSE's for tool. Pure.
- */
 export function ignoredNote(
   tool: AdjustingTool,
   ignored: readonly string[] | undefined,
@@ -135,25 +109,17 @@ export function ignoredNote(
   return `Ignored ${listed(names, "and")}: ${reasons.join("; ")}.`;
 }
 
-/** The sentence saying a max_bytes below the minimum was raised to used, or null when used is undefined. Pure. */
 export function raisedNote(given: unknown, used: number | undefined): string | null {
   return used === undefined ? null : `max_bytes ${String(given)} is below the minimum, so ${used} was used.`;
 }
 
-/**
- * The sentence saying a session_read's at or from (field) past the last entry was moved to the entry core read
- * (core's movedTo), or null when it was not moved. Pure.
- */
 export function movedNote(field: string, given: unknown, used: number | undefined): string | null {
   return used === undefined ? null : `${field} ${String(given)} is past the last entry, so ${used} was used.`;
 }
 
 /**
- * The sentence saying which whole chunks a library_read by start and end read, or null when it was not read by them.
- * Core reads them as a chunk read, ignoring before and after,
- * so those chunks run from the first one returned to the last one returned plus those max_bytes left out after it.
  * It names no bytes: a range in a stretch the chunker dropped, or empty at the end of the text, is read as a chunk
- * that does not hold it, and the answer's start and end say which bytes came back. Pure.
+ * that does not hold it, and the answer's start and end say which bytes came back.
  */
 export function offsetsNote(args: Record<string, unknown>, part: ReadSectionResult): string | null {
   const given = ["start", "end"].filter((field) => args[field] !== undefined);
@@ -166,15 +132,11 @@ export function offsetsNote(args: Record<string, unknown>, part: ReadSectionResu
   }.`;
 }
 
-/** library_read's arguments that name a document by a file's path, in their order: without doc, the first given. */
 export const PATH_ARGUMENTS = ["file_path", "path", "source"] as const;
 
 /**
- * Whether the arguments of a call to tool name give, in place of the required argument key it left out, one that
- * plainly means it: a file's path for library_read's doc (PATH_ARGUMENTS); for library_search, queries for question
- * (core ranks by queries[0] without one) and a question with text for queries (runTool searches it as the one query).
- * The schemas require what a call should give; these let one that gives the other run, and its answer's note says so.
- * Pure.
+ * The schemas require what a call should give; an argument that plainly means the missing one lets the call run, and
+ * its answer's note says so.
  */
 function standsIn(name: string, key: string, args: Record<string, unknown>): boolean {
   if (name === "library_read" && key === "doc") return PATH_ARGUMENTS.some((other) => Object.hasOwn(args, other));
@@ -184,20 +146,9 @@ function standsIn(name: string, key: string, args: Record<string, unknown>): boo
   return false;
 }
 
-/**
- * The names a tool with limit reads as limit when limit is absent, in their order: max_results in every such tool,
- * head_limit (coding agents' own search tool's) in the grep tools, whose checks alone accept it.
- */
 const LIMIT_ALIASES = ["max_results", "head_limit"] as const;
 
-/**
- * The limit a call of a tool with limit uses: limit, else the first given of LIMIT_ALIASES, moved into the
- * bounds limit's schema states (boundedCount). head_limit 0 is not given: in coding agents' own search tool it means
- * no limit, so the call lists as without it (the tool's default) and its note says nothing of it. Returns the value
- * (undefined when none is given: core's default), the argument it came from, the other aliases given as ignored with
- * the reason of each for ignoredNote (that the one it came from was given too), and the sentence saying the value was
- * moved, naming the argument it came from, or null. Pure.
- */
+/** head_limit 0 counts as not given: in coding agents' own search tool it means no limit. */
 export function takenLimit(
   name: ToolName,
   args: Record<string, unknown>,
@@ -216,11 +167,6 @@ export function takenLimit(
   return { limit: value, from, ignored, because, moved };
 }
 
-/**
- * A count argument given (undefined when not given) moved into the bounds the schema of field in tool name states:
- * its minimum, 1 when it states none, and its maximum, none when it states none. Returns the value and the sentence
- * saying it was moved, naming it as label, or null when it was not. Pure.
- */
 export function boundedCount(
   name: ToolName,
   field: string,
@@ -242,13 +188,8 @@ export function boundedCount(
 }
 
 /**
- * What a grep tool's call asks for where it may use the names of coding agents' own search tool (GREP_NATIVE) beside
- * the schema's, which win: ignoreCase, ignore_case, else -i (undefined for neither: core's smart case); listing,
- * whether it lists documents (library_grep) or sessions (session_grep) rather than lines or entries, by list, else by
- * output_mode files_with_matches or count; and ignored, the native names given that change nothing, in this order:
- * -i beside ignore_case, output_mode beside list, glob, type, multiline: true, an offset other than 0, and
- * session_grep's path. -n, output_mode "content", multiline: false and offset 0 ask for what every answer gives, so
- * they are never named. The context names and head_limit are read elsewhere (grepContext, takenLimit). Pure.
+ * The schema's names win over the native ones. -n, output_mode "content", multiline: false and offset 0 ask for what
+ * every answer gives, so they are never named as ignored.
  */
 export function nativeGrep(
   name: "library_grep" | "session_grep",
@@ -269,13 +210,7 @@ export function nativeGrep(
   return { ignoreCase: (args.ignore_case ?? args["-i"]) as boolean | undefined, listing, ignored };
 }
 
-/**
- * The lines library_grep lists before and after each matching line: each side the first given of context, its own
- * native name (-B before, -A after) and -C, as grep and ripgrep read -A and -B over -C. Each value used is moved into
- * context's bounds (boundedCount), its sentence naming the argument it came from. Returns the two counts (undefined
- * when not asked: core's 0), the native names given that set no side, and the sentences, null where none was moved.
- * Pure.
- */
+/** Each side takes context, else its own native name, else -C, as grep and ripgrep read -A and -B over -C. */
 export function grepContext(args: Record<string, unknown>): {
   before: number | undefined;
   after: number | undefined;
@@ -298,7 +233,6 @@ export function grepContext(args: Record<string, unknown>): {
   };
 }
 
-/** Property definition in inputSchema: the JSON Schema subset used by TOOL_DEFINITIONS. */
 type PropertySchema = {
   readonly type: "string" | "integer" | "boolean" | "array" | "object";
   readonly enum?: readonly string[];
@@ -315,10 +249,8 @@ type PropertySchema = {
 };
 
 /**
- * The argument names of coding agents' own search tool (Claude Code's Grep, after ripgrep's options) that both grep
- * tools take although no schema lists them, each with the definition it is checked by; session_grep also takes its
- * path. A grep tool reads them as its own arguments where they mean one (nativeGrep, grepContext, takenLimit) and
- * names the others as ignored. No bounds here: a count is moved into the bounds of the argument it is read as.
+ * Claude Code's Grep names, after ripgrep's options. No bounds here: a count is moved into the bounds of the argument
+ * it is read as.
  */
 const GREP_NATIVE: Readonly<Record<string, PropertySchema>> = {
   "-i": { type: "boolean" },
@@ -335,12 +267,8 @@ const GREP_NATIVE: Readonly<Record<string, PropertySchema>> = {
 };
 
 /**
- * Arguments a tool takes although its schema leaves them out, each with the definition it is checked by:
- * names other agents give for what the schema names otherwise, on the grep tools GREP_NATIVE, and on session_search
- * file and except_session, which the prompt pointer's printed call carries (core's file and exceptSession: the
- * sessions naming that file at a path boundary, without the asking session). They cost tools/list nothing, and an
- * unknown-argument refusal does not list them; runTool says in note what it did with a name it read as another or
- * ignored. query and queries as one string are read before the check (withQueryAlias).
+ * Arguments a tool takes although its schema leaves them out, so that they cost tools/list nothing. session_search's
+ * file and except_session are carried by the prompt pointer's printed call.
  */
 const UNLISTED: Readonly<Partial<Record<ToolName, Readonly<Record<string, PropertySchema>>>>> = {
   library_search: { max_results: { type: "integer" } },
@@ -357,30 +285,14 @@ const UNLISTED: Readonly<Partial<Record<ToolName, Readonly<Record<string, Proper
   session_grep: { max_results: { type: "integer" }, ...GREP_NATIVE, path: { type: "string" } },
 };
 
-/**
- * The counts runTool moves into their schema's bounds rather than refusing (takenLimit, boundedCount): limit in every
- * tool, and the grep tools' per_document, per_session and context.
- */
 const MOVED_COUNTS: ReadonlySet<string> = new Set(["limit", "per_document", "per_session", "context"]);
 
-/** A count of MOVED_COUNTS as checkArguments checks it: an integer. */
 const ANY_INTEGER: PropertySchema = { type: "integer" };
 
 /**
- * Validate arguments against the tool's inputSchema and UNLISTED. Supports only the keywords used here:
- * type (object/string/integer/boolean/array), properties, required, additionalProperties: false,
- * enum, minimum, maximum, items, minItems, maxItems and uniqueItems.
- * Return the valid argument object, or an English explanation the model can act on.
- * Require an object, not array/null/string. An argument whose value is null is dropped before anything else reads the
- * arguments, a name read in place of a schema's one included: null for a field says it is not given, so the call
- * answers as without it and a required one is missing; null inside an array is checked
- * as a value. library_search and session_search then read query and queries as one string as queries
- * (withQueryAlias); the result is then a copy with them merged into queries. Reject unknown keys
- * first, naming the key; this ensures project/scope/tier overrides are rejected even if other arguments are also
- * invalid. The project and tier come from cwd. Require required keys, or an argument standing in for one (standsIn).
- * Integers must be safe integers (2.0 is valid; 2.5 and "2" are not). Arrays must satisfy items; numeric and array-length
- * bounds are inclusive, except those of MOVED_COUNTS, which runTool moves a count to; enum restricts choices.
- * Core validates string length/content and ID syntax, returning the same InvalidArgument isError.
+ * Supports only the JSON Schema keywords the definitions use. A null argument is dropped first: null says a field is
+ * not given. Unknown keys are rejected first, so that project, scope and tier overrides are rejected even when other
+ * arguments are also invalid. Core validates string length and content and ID syntax.
  */
 export function checkArguments(
   name: ToolName | typeof EXTRACTION_TOOL_DEFINITION.name,
@@ -398,8 +310,7 @@ export function checkArguments(
   const properties = schema.properties as Readonly<Record<string, PropertySchema>>;
   const unlisted = (extract ? undefined : UNLISTED[name]) ?? {};
   const accepted = Object.keys(properties);
-  // Only library tools explain the cwd-derived project and tier; session tools are not project-scoped. Scope is left
-  // out: library_search accepts it (to narrow the view), and the other library tools' accepted list omits it anyway.
+  // Session tools are not project-scoped.
   const why = name.startsWith("session_")
     ? ""
     : "; the project and tier come from the working directory and cannot be chosen";
@@ -429,12 +340,8 @@ export function checkArguments(
 }
 
 /**
- * For QUERY_ALIAS_TOOLS, read queries given as one string as that one query, and query as queries:
- * the queries given, in their order, then query (a string as [query], an array as its
- * items) without a repeat of those; return a copy without query. queries stay first so that nothing the caller named
- * there moves: queries[0] is library_search's default rerank question, and matched_queries counts in this order. Other
- * tools and arguments with neither come back unchanged; queries of another type come back as given, without query,
- * for their own check to refuse. Return an explanation for a query of another type. Pure.
+ * queries stay first, so that nothing the caller named there moves: queries[0] is library_search's default rerank
+ * question, and matched_queries counts in this order.
  */
 function withQueryAlias(name: ToolName, given: Record<string, unknown>): Record<string, unknown> | string {
   if (!QUERY_ALIAS_TOOLS.has(name)) return given;
@@ -448,7 +355,6 @@ function withQueryAlias(name: ToolName, given: Record<string, unknown>): Record<
   return { ...rest, queries: [...queries, ...named.filter((item) => !queries.includes(item))] };
 }
 
-/** Return null if a value matches its property definition; otherwise return an explanation. */
 function checkValue(key: string, value: unknown, schema: PropertySchema): string | null {
   switch (schema.type) {
     case "string":
@@ -488,7 +394,6 @@ function checkValue(key: string, value: unknown, schema: PropertySchema): string
   }
 }
 
-/** Integer-range explanation: "between a and b" or "at least a". */
 function rangeMessage(key: string, schema: PropertySchema): string {
   if (schema.maximum === undefined) return `argument '${key}' must be at least ${schema.minimum}`;
   return `argument '${key}' must be between ${schema.minimum} and ${schema.maximum}`;
