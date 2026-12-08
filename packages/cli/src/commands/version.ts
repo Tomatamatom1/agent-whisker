@@ -1,15 +1,8 @@
-// `agent-whisker version`: prints the cli version and the version of the running Node.
-//
-// The version comes from `version` in packages/cli/package.json through a JSON module import (Node 26's
-// `with { type: "json" }`) rather than a separate constant, so a version bump edits package.json only. The Node version
-// comes from host.nodeVersion (Host is the only channel to the outside environment), not process.versions.
-//
-// Output: text `agent-whisker <version> (node <node version>)`; with --json, `{ "version": <version>, "node": <node version> }`.
-// Needs no data directory (needsStore is false) and touches no file. Takes no arguments; any extra is a usage error.
+// The version comes from packages/cli/package.json through a JSON module import, so a version bump edits package.json
+// only.
 import manifest from "../../package.json" with { type: "json" };
 import { type Command, type CommandContext, EXIT, parseCommandArgs, writeResult } from "../command.ts";
 
-/** The `version` entry in the command table. */
 export const versionCommand = {
   name: "version",
   summary: "Print the version of agent-whisker and of the Node it runs on",
