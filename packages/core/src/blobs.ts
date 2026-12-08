@@ -1,6 +1,5 @@
-// Manage immutable, content-addressed files in truth/blobs.
-// Fully write and sync temporary files before atomic rename; recheck hashes on read. Only maintenance may prune them.
-// A filesystem error of the blob store's own files is the store's StorageFailed (blobFailure), never a raw error.
+// Only maintenance may prune blobs. A filesystem error of the blob store's own files is the store's StorageFailed
+// (blobFailure), never a raw error.
 import { randomBytes } from "node:crypto";
 import {
   closeSync,
@@ -34,77 +33,34 @@ import type { Host } from "./host.ts";
 import { checkBlobHash } from "./ids.ts";
 import { isPlainObject } from "./validation.ts";
 
-/** Maximum blob size: 2 GiB = 2147483648 bytes, inclusive. */
 export const MAX_BLOB_BYTES = 2 * 1024 * 1024 * 1024;
 
-/**
- * Maximum bytes per file read/write system call: 64 MiB.
- * Node's writeSync/readSync limit each call to 2^31 - 1 bytes, but blobs can reach 2^31 bytes, so use chunks.
- */
+/** Node's writeSync/readSync take at most 2^31 - 1 bytes per call, but a blob can reach 2^31 bytes. */
 const IO_CHUNK_BYTES = 64 * 1024 * 1024;
 
-/** Names of the two shard directory levels under truth/blobs/: two lowercase hex characters. */
 const SHARD = /^[0-9a-f]{2}$/;
 
-/** Blob filename: 64 lowercase hex characters. */
 const BLOB_NAME = /^[0-9a-f]{64}$/;
 
 const WINDOWS = process.platform === "win32";
 
-/**
- * The handle's store.blobs. Each method uses StoreHandle.run: closed handles throw Closed, yielded handles throw
- * MaintenanceInProgress, and valid maintenance requests cause yielding before throwing MaintenanceInProgress.
- */
 export type Blobs = {
-  /** Store bytes and return their hash. See putBlob. */
   put(bytes: Uint8Array): string;
-  /** Read a blob's bytes with hash verification. See getBlob. */
   get(hash: string): Uint8Array;
-  /** Check whether this blob's file exists. See hasBlob. */
   has(hash: string): boolean;
-  /** Blobs no event needs, sorted by hash. See unreferencedBlobs. */
   unreferenced(): string[];
 };
 
-/**
- * Blob file path: `<dir>/<first two characters of h>/<third and fourth characters of h>/<h>`.
- *
- * Parameters: `dir` is the blob directory (truth/blobs in the data directory); `hash` must be 64 lowercase hex characters.
- * Returns an absolute path if dir is absolute. Does not access the filesystem.
- * Throws InvalidEvent for malformed hashes. Validate before joining so inputs such as `../` cannot enter the path.
- */
+/** The hash is validated before joining, so input such as `../` cannot enter the path. */
 export function blobPath(dir: string, hash: string): string {
   const h = checkBlobHash(hash);
   return join(dir, h.slice(0, 2), h.slice(2, 4), h);
 }
 
 /**
- * Store bytes and return their SHA-256 as 64 lowercase hex characters.
- *
- * Steps:
- * 1. Compute SHA-256 as h; see blobPath for the target path.
- * 2. If the target is already a regular file, return h without rewriting or syncing again.
- * 3. Write `<dir>/tmp/<32 random hex characters>` (0600) and sync the file.
- * 4. Create two directory levels (0700, skip existing ones) and rename to the target. If another process stored the same content
- *    first, delete our temporary file.
- * 5. Sync the target directory, then its parent if the second level was created, then dir if the first level was created. Skip on Windows.
- *    Do this even after deleting our temporary file: the winning process may not have finished syncing, and the caller will write an event referencing h.
- *
- * Parameters: `dir` is the blob directory; it and its tmp/ must already exist (created by initStore). `bytes` is a Uint8Array
- * (including Buffer), length 0 through MAX_BLOB_BYTES. Stores content as of the call; later array changes cannot affect the file.
- * Optional host supplies this write's I/O observer via host.storeIO.blobs (observers.ts's BlobObserver); omitted means no observation.
- * Returns h with a complete, synced file that survives process termination.
- *
- * Throws:
- * - InvalidEvent: bytes is not a Uint8Array or exceeds 2 GiB. Nothing has been written.
- * - NotAStore: a file occupies a shard directory path (ensurePrivateDir).
- * - StorageFailed: a filesystem error of any step (a read-only tmp/ or shard directory, a full disk, I/O), naming
- *   the path it failed on (blobFailure). Errors clean up our temporary file; only process death leaves it in tmp/.
- * An observer's own error propagates unchanged. No lock required; no database access. Side effects: writes and renames a temporary file, possibly creating two directory levels.
- *
- * Crash points: blob.tmp-written (temporary file written → sync), blob.tmp-synced (synced → rename),
- * blob.renamed (renamed, or existing target found and temporary file removed → sync directory), blob.dir-synced (directory synced → return).
- * Death at the first two leaves no target and one temporary file; at the last two, the target is complete. A blob is either absent or fully readable.
+ * A blob is either absent or fully readable: written and synced in tmp/, then renamed into place. Directories are
+ * synced even when another process stored the same content first: the winner may not have finished syncing, and the
+ * caller will write an event referencing the hash.
  */
 export function putBlob(dir: string, bytes: Uint8Array, host?: Pick<Host, "storeIO">): string {
   if (!(bytes instanceof Uint8Array)) throw new StoreError("InvalidEvent", "a blob must be a Uint8Array");
@@ -112,7 +68,6 @@ export function putBlob(dir: string, bytes: Uint8Array, host?: Pick<Host, "store
   if (bytes.byteLength > MAX_BLOB_BYTES) {
     throw new StoreError("InvalidEvent", `a blob is larger than ${MAX_BLOB_BYTES} bytes`);
   }
-  // Compute the hash.
   const hash = toHex(sha256(bytes));
   try {
     return writeBlob(dir, bytes, hash, host);
@@ -121,17 +76,13 @@ export function putBlob(dir: string, bytes: Uint8Array, host?: Pick<Host, "store
   }
 }
 
-/** putBlob's steps 2 to 5 for bytes whose hash is hash; filesystem errors propagate raw for putBlob to map. */
 function writeBlob(dir: string, bytes: Uint8Array, hash: string, host?: Pick<Host, "storeIO">): string {
   const target = blobPath(dir, hash);
-  // Reuse an existing file.
   if (lstatOrNull(target)?.isFile()) return hash;
 
-  // Write the temporary file.
   const temp = join(dir, "tmp", randomBytes(16).toString("hex"));
   writeTempFile(temp, bytes);
 
-  // Create directories and move into place.
   const first = join(dir, hash.slice(0, 2));
   const second = join(first, hash.slice(2, 4));
   let createdFirst: boolean;
@@ -147,7 +98,6 @@ function writeBlob(dir: string, bytes: Uint8Array, hash: string, host?: Pick<Hos
   }
   crashPoint("blob.renamed");
 
-  // Sync directories.
   fsyncDir(second);
   if (createdSecond) fsyncDir(first);
   if (createdFirst) fsyncDir(dir);
@@ -155,11 +105,7 @@ function writeBlob(dir: string, bytes: Uint8Array, hash: string, host?: Pick<Hos
   return hash;
 }
 
-/**
- * Create a temporary file (0600, fresh random name, EEXIST if occupied), write all bytes in chunks, sync, and close.
- * Reapply permissions with fchmod because the process umask may remove bits from open's mode.
- * On write/sync errors, close and delete the temporary file before rethrowing. Hosts crash points blob.tmp-written and blob.tmp-synced.
- */
+/** fchmod again because the process umask may remove bits from open's mode. */
 function writeTempFile(temp: string, bytes: Uint8Array): void {
   const fd = openSync(temp, "wx", 0o600);
   try {
@@ -184,12 +130,9 @@ function writeTempFile(temp: string, bytes: Uint8Array): void {
 }
 
 /**
- * Delete the temporary file if the target is already a regular file; otherwise rename it to the target.
- *
- * Check before rename to honor the rule to delete our temporary file instead of replacing an existing target.
- * Another process may still create it after the check: POSIX rename replaces atomically with identical bytes, leaving readers unaffected;
- * on Windows, replacing an open file gives EPERM/EACCES/EEXIST, so delete our temporary file if the target is now present.
- * If rename fails and the target is not a regular file (e.g. a directory), rethrow unchanged; the caller removes the temporary file.
+ * Another process may create the target after the check: POSIX rename replaces it atomically with identical bytes,
+ * leaving readers unaffected; on Windows replacing an open file gives EPERM/EACCES/EEXIST, so the temporary file is
+ * deleted once the target is present.
  */
 function moveIntoPlace(temp: string, target: string): void {
   if (lstatOrNull(target)?.isFile()) {
@@ -205,17 +148,8 @@ function moveIntoPlace(temp: string, target: string): void {
 }
 
 /**
- * Read a blob's bytes and verify its SHA-256.
- *
- * Parameters: `dir` is the blob directory; `hash` is 64 lowercase hex characters.
- * Returns a newly allocated plain Uint8Array (not Buffer), free for callers to modify.
- * Throws:
- * - InvalidEvent: malformed hash.
- * - MissingBlob: target is absent, a directory, or a symlink, matching hasBlob; never follows symlinks outside dir.
- * - CorruptBlob: content SHA-256 differs from hash (modified, truncated, or extended), or file exceeds 2 GiB (put cannot produce it).
- *   details.hash contains the hash.
- * - StorageFailed: any other filesystem error (no read permission, I/O), naming the blob's path (blobFailure).
- * Read-only, no lock required. Reads the entire blob into memory with no streaming.
+ * Returns a new plain Uint8Array, free for callers to modify. Never follows a symlink. A file over 2 GiB is
+ * CorruptBlob, since put cannot produce one.
  */
 export function getBlob(dir: string, hash: string): Uint8Array {
   const path = blobPath(dir, hash);
@@ -243,10 +177,7 @@ export function getBlob(dir: string, hash: string): Uint8Array {
   return bytes;
 }
 
-/**
- * Read at most size bytes from fd. If the file shrank after lstat, return only the bytes read (hash mismatch makes the caller throw CorruptBlob);
- * if it grew, ignore extra bytes (also a mismatch). Each iteration reads at least one byte or stops, bounding iterations by size.
- */
+/** A file that shrank or grew after lstat gives bytes whose hash does not match, so the caller reports CorruptBlob. */
 function readAll(fd: number, size: number): Uint8Array {
   const out = new Uint8Array(size);
   let offset = 0;
@@ -258,14 +189,7 @@ function readAll(fd: number, size: number): Uint8Array {
   return out;
 }
 
-/**
- * Check whether a blob file exists, without reading content or verifying its hash.
- *
- * Parameters match getBlob. Returns true only for a regular file at the target path; does not follow symlinks.
- * Throws InvalidEvent for malformed hashes, StorageFailed when the path cannot be inspected (blobFailure). Read-only,
- * no lock required.
- * Append and ingest use this to check required blobs; getBlob checks content rather than reading entire files before commit.
- */
+/** Neither reads content nor verifies the hash. */
 export function hasBlob(dir: string, hash: string): boolean {
   const path = blobPath(dir, hash);
   try {
@@ -275,14 +199,7 @@ export function hasBlob(dir: string, hash: string): boolean {
   }
 }
 
-/**
- * List all blob hashes in ascending (byte) order.
- *
- * Accept only put's layout: `<dir>/<two hex characters>/<two hex characters>/<64 hex characters>`, regular files whose first four
- * filename characters match the directory names. Skip tmp/, malformed names, and files in the wrong shard.
- * No content reads or hash checks. `dir` is the blob directory. Read-only, no lock required; loops are bounded by directory entry count.
- * Throws StorageFailed when a directory cannot be listed or an entry inspected (blobFailure).
- */
+/** Only put's layout counts: malformed names and files in the wrong shard are skipped. No hash checks. */
 export function listBlobs(dir: string): string[] {
   try {
     return blobNames(dir);
@@ -291,7 +208,6 @@ export function listBlobs(dir: string): string[] {
   }
 }
 
-/** listBlobs' walk; filesystem errors propagate raw for listBlobs to map. */
 function blobNames(dir: string): string[] {
   const out: string[] = [];
   for (const first of readdirSync(dir)) {
@@ -309,16 +225,11 @@ function blobNames(dir: string): string[] {
 }
 
 /**
- * List blobs no event needs, in ascending hash order. Recognised document versions need only text and outline;
- * other events and unreadable version payloads retain every declared dependency.
- *
- * Parameters: `dir` is the blob directory; `journal` is this data directory's journal.db connection (no open transaction required).
- * Returns an array of hashes. Throws node:sqlite errors (database corruption) and listBlobs' StorageFailed. Read-only.
- *
- * List files before querying references deliberately: another process may be storing a blob before appending its referencing event.
- * Every listed blob is already on disk; the later query sees references committed in between, avoiding false unreferenced results.
- * Querying first could miss references committed after the query. Deleting unreferenced blobs depends on this ordering.
- * requires has primary key (seq, blob) and no blob index, so read all referenced hashes once instead of querying per file.
+ * A recognised document version needs only its text and outline; other events and unreadable version payloads keep
+ * every declared dependency.
+ * Files are listed before references are queried, deliberately: another process may be storing a blob before
+ * appending the event that references it, and the later query sees references committed in between. Deleting
+ * unreferenced blobs depends on this order. requires has no blob index, so all references are read once.
  */
 export function unreferencedBlobs(dir: string, journal: DatabaseSync): string[] {
   const present = listBlobs(dir);
@@ -400,12 +311,8 @@ function removeEmptyShards(dir: string, levels: number): void {
 }
 
 /**
- * A filesystem error of the blob store dir (one with an errno code and a syscall) as StorageFailed (db.ts's
- * fileSystemFailed): details.file is the path it failed on as the data directory names it, `truth/blobs/…` (dir itself
- * when the error names no path inside it), details.sqlite the errno code. Any other value, a StoreError or an
- * observer's own error included, is returned unchanged. Why here: every reader and writer of a blob (reads, search,
- * grep, the index's sync, ingest) reaches the files through this module, so a blob is the store's file everywhere.
- * Pure.
+ * Mapped here because every reader and writer of a blob (reads, search, grep, the index's sync, ingest) reaches the
+ * files through this module, so a blob is the store's file everywhere.
  */
 function blobFailure(error: unknown, dir: string): unknown {
   const failed = error instanceof Error ? (error as NodeJS.ErrnoException).path : undefined;

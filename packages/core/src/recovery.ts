@@ -1,6 +1,5 @@
-// The lock-free layout probe, cleanup of derived-store leftovers, and rebuilding the derived store under the
-// exclusive barrier. Nothing here writes a phase marker: every step checks whether its result is already in place,
-// so repeating an interrupted operation, or the next open, finishes it.
+// Nothing here writes a phase marker: every step checks whether its result is already in place, so repeating an
+// interrupted operation, or the next open, finishes it.
 import { randomBytes } from "node:crypto";
 import { readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -22,37 +21,19 @@ import { StoreError } from "./errors.ts";
 import { readIdentity, VECTORS_SCHEMA } from "./schema.ts";
 import { KERNEL_MAX_DIMS } from "./vector-kernel.ts";
 
-/** Directory-name prefix for a derived store moved aside: `<home>/derived.removing-<16 hex characters>`. */
 const DERIVED_REMOVING_PREFIX = "derived.removing-";
 
-// ---------------------------------------------------------------------------
-// Probe
-// ---------------------------------------------------------------------------
-
-/** Options for probeStore. */
 type ProbeStoreOptions = { home: string };
 
 /**
- * Checks, without opening a database or taking a lock, that home has the layout a store has before its lock:
- * home and maintenance/ are directories and store.lock is a regular file (lstat only: symbolic links do not count).
- * For callers that cannot wait for a lock, such as the pi extension at session start (waiting there would block
- * pi's event loop), and for status and doctor before they open the store.
- *
- * It does not see whether truth/ is complete (openStore checks that under the shared lock), whether a database is
- * damaged, or its version: only openStore knows those, so a store that passes may still fail to open.
- *
- * Parameter options.home: the data directory path, a non-empty string without U+0000.
- * Throws InvalidEvent (invalid home); NotAStore (incomplete layout, including a missing home), with details.missing
- * naming the first missing entry relative to home ("." for home itself); other lstat errors propagate as is (e.g.
- * permission denied).
- * No side effects: creates nothing and does not delete stale request files.
+ * Takes no lock, for callers that cannot wait for one (the pi extension at session start: waiting would block pi's
+ * event loop). It does not see truth/, damage or versions, so a store that passes may still fail to open.
  */
 export function probeStore(options: ProbeStoreOptions): void {
   const paths = storePaths(checkHome(options));
   requireLayout(paths, lockLayout(paths));
 }
 
-/** home in an options object: a non-empty string without U+0000. Throws InvalidEvent (same rule as store.ts's checkHome). */
 export function checkHome(options: unknown): string {
   if (typeof options !== "object" || options === null) {
     throw new StoreError("InvalidEvent", "options must be an object with home");
@@ -64,28 +45,11 @@ export function checkHome(options: unknown): string {
   return home;
 }
 
-// ---------------------------------------------------------------------------
-// Derived store
-// ---------------------------------------------------------------------------
-
 /**
- * Deletes directories under home whose names start with derived.removing- (step 3 of removeDerived, and
- * openStore's cleanup on open). Returns the deleted directory names.
- *
- * With options.keepVectors, while home/derived/ holds no vectors.db, a directory that holds a vectors.db regular file
- * is kept, with that file and its -wal, -shm and -journal, and only the rest of what it holds is deleted: it is a
- * derived/ a default repair moved aside and died before bringing the vectors back (removeDerived's steps 1 and 2),
- * and that repair, run again, finds them there (rescueVectors). Once derived/ holds a vectors.db again, or without
- * keepVectors (removeDerived's step 3), every such directory goes. openStore passes it: an ordinary open, as MCP, a
- * search or the service make once the dead repair's request is stale, must not lose the vectors the retry would keep.
- *
- * Deletes directories only (symlinks and regular files are left alone: removeDerived never moves those aside).
- * A directory already gone is not an error (rmSync's force). home is not synced: what is deleted is garbage, and
- * if a deletion is lost (power failure) the next run deletes it again with the same result.
- * Requires the maintenance barrier's shared or exclusive lock. The derived store is moved aside only inside the
- * barrier, so while a shared lock is held no maintainer is moving one, and any leftovers seen were left by a
- * maintainer that died; no process has a file of them open.
- * Throws: file-system errors from reading or deleting directories propagate as is (a missing home returns []).
+ * keepVectors spares, while derived/ holds no vectors.db, the vectors.db (with its -wal, -shm, -journal) of a
+ * directory that a default repair moved aside and died before bringing back: an ordinary open must not lose the
+ * vectors that repair, run again, would keep. home is not synced: what is deleted is garbage, and a lost deletion is
+ * redone. Needs the barrier's shared or exclusive lock, so any leftover seen was left by a maintainer that died.
  */
 export function removeDerivedLeftovers(home: string, options: { keepVectors?: boolean } = {}): string[] {
   let names: string[];
@@ -113,46 +77,19 @@ export function removeDerivedLeftovers(home: string, options: { keepVectors?: bo
   return removed;
 }
 
-/** Whether name is vectors.db or one of SQLite's files beside it (-wal, -shm, -journal). Pure. */
 function isVectorsFile(name: string): boolean {
   return name === VECTORS_SCHEMA.file || ["-wal", "-shm", "-journal"].some((end) => name === VECTORS_SCHEMA.file + end);
 }
 
 /**
- * Deletes the derived store, keeping a healthy derived/vectors.db unless dropVectors. Internal; called only inside
- * the maintenance barrier. Three steps, each first checking whether its result is already in place, so if a
- * maintenance operation dies at any point, calling it again from step 1 reaches the final state without relying on
- * openStore to clean up:
- *
- * 1. If <home>/derived/ is a directory, rename it to <home>/derived.removing-<16 hex characters> and sync home;
- *    if absent, skip. Crash point derived.renamed follows this step (whether or not it was skipped: it marks the
- *    position between steps 1 and 2).
- * 2. If <home>/derived/ is absent, create an empty one (0700) and sync home; if present, skip. Crash point
- *    derived.recreated follows this step. Then, unless dropVectors, a healthy vectors.db comes back into the new
- *    derived/ (rescueVectors): the one of the directory moved aside in step 1, or else, newest first, one that an
- *    earlier removal killed after its step 1 left in its own derived.removing-* (with no derived/ yet, or an empty one,
- *    which this step 1 then moved aside); otherwise they stay aside.
- * 3. Delete every derived.removing-* directory under home (removeDerivedLeftovers). Already gone is not an error.
- *
- * Why rename instead of deleting state.db, -wal and -shm one by one: dying midway through separate deletions can
- * leave a -wal without its main database, which a newly created state.db would then pair with, and a mismatched
- * database and log corrupt the database (per SQLite's documentation). One rename moves all three files together,
- * and the matched pair is deleted with the directory. Step 1 uses a fresh random name so it never collides with
- * one a previous crash left undeleted. The vectors come back as their main file alone, after its log was folded
- * into it, so no -wal is ever paired with another file. Dying before they come back leaves them aside, where calling
- * this again finds them; an openStore in between deletes the rest of that directory but keeps them while derived/
- * holds no vectors.db (removeDerivedLeftovers' keepVectors). Dying after leaves the aside directory for openStore's
- * cleanup.
- *
- * Parameter paths: the data directory paths (MaintenanceContext.paths); dropVectors: true to let vectors.db go with
- * the rest.
- * On return derived/ is an empty directory, or holds only a healthy vectors.db, and no derived.removing-* remains.
- * The next openStore creates an empty state.db, and the first state read rebuilds it in full.
- * Throws NotAStore when derived is a file or symlink rather than a directory (wrong layout; left untouched);
- * file-system errors propagate as is.
- * Requires the exclusive lock (inside withMaintenance's fn), so no other process has state.db open; otherwise
- * they would write into a file no longer in the directory (which is also why openStore does not delete it
- * directly).
+ * Each step first checks whether its result is already in place, so calling this again after a crash at any point
+ * reaches the same end without openStore's help.
+ * Why rename instead of deleting state.db, -wal and -shm one by one: dying midway can leave a -wal without its
+ * database, which a new state.db would pair with, and per SQLite's documentation a mismatched database and log
+ * corrupt the database. The fresh random name never collides with one a previous crash left. The vectors come back as
+ * their main file alone, log folded in, so no -wal is ever paired with another file.
+ * Needs the exclusive lock: a process with state.db open would write into a file no longer in the directory (which is
+ * also why openStore does not delete it directly).
  */
 function removeDerived(paths: StorePaths, dropVectors = false): void {
   // Step 1.
@@ -165,7 +102,7 @@ function removeDerived(paths: StorePaths, dropVectors = false): void {
     fsyncDir(paths.home);
   }
   crashPoint("derived.renamed");
-  // Step 2. ensurePrivateDir creates it as 0700 if absent and reports NotAStore if a file occupies it.
+  // Step 2.
   if (ensurePrivateDir(paths.derived)) fsyncDir(paths.home);
   crashPoint("derived.recreated");
   if (!dropVectors) rescueVectors(paths, aside);
@@ -174,12 +111,8 @@ function removeDerived(paths: StorePaths, dropVectors = false): void {
 }
 
 /**
- * Bring a healthy vectors.db back into paths.derived, the new derived/ of removeDerived's step 2: from aside (the
- * derived/ its step 1 moved aside, null when there was none), then from each other derived.removing-* directory under
- * home, the most recently changed first, stopping at the first that keepVectors brings back. The others come from a
- * removal killed after its step 1: its derived/ with the healthy vectors.db is there, and a retry's step 1 found no
- * derived/, or moved an empty one aside. Whatever is not brought back stays aside for step 3. Errors reading home or
- * a directory's status propagate (a missing home gives aside alone).
+ * The other derived.removing-* directories come from a removal killed after its step 1, whose moved-aside derived/
+ * may hold the healthy vectors.db; a retry's step 1 then found no derived/, or moved an empty one aside.
  */
 function rescueVectors(paths: StorePaths, aside: string | null): void {
   let names: string[];
@@ -205,10 +138,7 @@ function rescueVectors(paths: StorePaths, aside: string | null): void {
 }
 
 /**
- * Bring the vectors.db of aside (a derived/ moved aside) into derived when it is healthy (healthyVectors), its log
- * folded into the main file first, which alone is moved, and derived synced: true once it is there; else leave it
- * aside, where step 3 deletes it, and give false. A regular file only: a symlink, a directory or nothing there is left
- * as it is. A file that cannot be read, checked or moved stays aside too, since the vectors can always be made again;
+ * A file that cannot be read, checked or moved stays aside for step 3, since the vectors can always be made again;
  * only a failure to sync derived after the move propagates.
  */
 function keepVectors(aside: string, derived: string): boolean {
@@ -226,13 +156,8 @@ function keepVectors(aside: string, derived: string): boolean {
 }
 
 /**
- * Whether the vectors.db at path is one this code reads as it stands, with its log folded into the main file: the
- * identity of VECTORS_SCHEMA (its application id and exactly its user_version, so neither an older file nor a newer
- * one), meta and doc_vectors present, PRAGMA quick_check ok, meta's dims, when present, a whole number from 1 to
- * KERNEL_MAX_DIMS, and every row either failed without vectors or embedded with chunks whole rows of the width dims
- * pads to plus a float32 inverse norm each (an embedded row needs dims and model in meta). Then
- * wal_checkpoint(TRUNCATE) must leave nothing behind (busy 0). Opens one read-write connection, closed on return;
- * SQLite's errors propagate (a file that is no database, damage), for the caller to treat as unhealthy.
+ * Healthy means readable by this code as it stands, so neither an older nor a newer version, and with its log folded
+ * into the main file. SQLite's errors propagate for the caller to treat as unhealthy.
  */
 function healthyVectors(path: string): boolean {
   const db = new DatabaseSync(path);
@@ -275,44 +200,13 @@ function healthyVectors(path: string): boolean {
   }
 }
 
-/**
- * Options for rebuildDerived: home, and dropVectors true to delete derived/vectors.db with the rest of derived/ even
- * when it is healthy (left out: a healthy one is kept).
- */
 type RebuildDerivedOptions = { home: string; dropVectors?: boolean };
 
 /**
- * Repairs a broken derived file: deletes the derived store inside the maintenance barrier, keeping a healthy
- * derived/vectors.db unless options.dropVectors; the next state read rebuilds state.db, the next index sync index.db
- * and the next session sync derived/sessions.db. The CLI's `agent-whisker index repair` calls it and then runs those
- * three, and with the semantic stage configured the vector sync, which a kept vectors.db spares every document whose
- * vectors still match the rebuilt index.
- *
- * Runs through withMaintenance: creates a request file, waits for the exclusive lock (30-second deadline), opens
- * truth/journal.db when it is there, without the integrity check, so that its version gate refuses a journal this code
- * cannot open before derived/ is touched, then calls removeDerived.
- * Writes no phase marker: if it dies at any point, what remains is either derived/ still in place, or a moved-aside
- * derived.removing-* plus (possibly) a new derived/, empty or holding the kept vectors.db, both of which openStore's
- * cleanup on open handles by deleting the leftovers and creating derived/. Called again before any open, without
- * dropVectors, it keeps the healthy vectors.db the killed call had moved aside (removeDerived's rescueVectors).
- *
- * Does not check whether state.db, index.db or sessions.db is actually broken: deleting and rebuilding a healthy
- * derived store gives the same result at the cost of one replay and full index builds. vectors.db is checked, since
- * only an embedding endpoint makes it again, and slowly: one of another identity or version, damaged, or holding a
- * row whose vectors are not of the length meta's dims gives goes with the rest (healthyVectors).
- *
- * Throws:
- * - InvalidEvent: home is not a non-empty string.
- * - NotAStore: home is not a data directory, journal.db is of a format this code does not open (openJournalDb), or a
- *   file occupies derived.
- * - Corrupt: journal.db is damaged or has no meta.journal_id (openJournalDb).
- * - StorageFailed: journal.db or a directory of the store cannot be opened, read or written (openJournalDb).
- * - StoreTooNew: store.lock's version is newer than the code.
- * - BarrierTimeout: the exclusive lock was not obtained within 30 seconds (some handle never gave way).
- * Requires that the calling process holds no handle on this data directory, or it would wait for its own shared
- * lock until the timeout.
- * Side effects: the derived store is replaced by an empty derived/, or one holding only the kept vectors.db; a request
- * file under maintenance/ (deleted at the end).
+ * Does not check whether state.db, index.db or sessions.db is broken: rebuilding a healthy one costs one replay and
+ * full index builds. vectors.db is checked, since only an embedding endpoint makes it again, and slowly. journal.db is
+ * opened first so its version gate refuses a journal this code cannot read before derived/ is touched.
+ * The calling process must hold no handle on this home, or it waits for its own shared lock until the timeout.
  */
 export function rebuildDerived(options: RebuildDerivedOptions): void {
   const home = checkHome(options);

@@ -1,9 +1,8 @@
-// Crash points and process-exit injection for retained operations. The names and their order match the crash matrix
-// in tests/fixtures/crash-points.json, which tests/core/crash.test.ts checks against this list.
-// No production side effects unless AGENT_WHISKER_CRASH_AT is set.
+// The names and their order must match the crash matrix in tests/fixtures/crash-points.json. No production side
+// effects unless AGENT_WHISKER_CRASH_AT is set.
 import { InternalError } from "./errors.ts";
 
-/** Crash-point names in the crash matrix's order. Each comment means "completed → not yet started". */
+/** Each comment means "completed → not yet started". */
 export const CRASH_POINTS = [
   // initStore
   "init.building", // Temporary directory and BUILDING created → write databases
@@ -29,29 +28,19 @@ export const CRASH_POINTS = [
   "derived.recreated", // New derived/ created → remove renamed directory
 ] as const;
 
-/** Crash-point name. Used by crashPoint so misspelled names fail type checking. */
 export type CrashPointName = (typeof CRASH_POINTS)[number];
 
-/** Environment variable tests use to select a crash point. */
 export const CRASH_ENV = "AGENT_WHISKER_CRASH_AT";
 
-/** Crash-point exit code: 137, the shell exit status of a process killed by SIGKILL (128 + 9). */
+/** The shell exit status of a process killed by SIGKILL (128 + 9). */
 export const CRASH_EXIT_CODE = 137;
 
 const KNOWN: ReadonlySet<string> = new Set(CRASH_POINTS);
 
 /**
- * Mark a crash point.
- *
- * - Unknown name: throw InternalError (a core bug, not caller misuse).
- *   Validate before reading the environment, so even a matching invalid name throws rather than exits.
- * - AGENT_WHISKER_CRASH_AT matches the name: `process.exit(137)` ends the process immediately.
- *   process.exit neither waits for async work nor commits open transactions. Committed SQLite transactions and synced
- *   files remain on disk; SQLite rolls back uncommitted work on next open. Tests rely on this to simulate a killed process.
- * - Otherwise return without doing anything.
- *
- * Read the environment on every call rather than caching at module load so tests can change it within one process.
- * No caller-held lock required; calls inside transactions are intentional (e.g. append.inserted runs after insertion, before commit).
+ * process.exit neither waits for async work nor commits open transactions, so it stands in for a killed process. The
+ * name is validated before the environment is read, so a matching invalid name throws rather than exits. The
+ * environment is read on every call so tests can change it within one process.
  */
 export function crashPoint(name: CrashPointName): void {
   if (!KNOWN.has(name)) throw new InternalError(`unknown crash point ${JSON.stringify(name)}`);

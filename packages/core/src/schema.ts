@@ -1,30 +1,16 @@
-// Defines DDL, file identities, and journal modes for the journal, state, maintenance
-// barrier, document index, document vectors, and authoritative and derived session databases.
-// Creates schema, or upgrades truth/sessions.db in place, in the caller's write transaction;
-// does not open connections or classify identity errors. Regular tables are STRICT; FTS5
-// virtual tables cannot be.
+// Schema is applied in the caller's write transaction. Regular tables are STRICT; FTS5 virtual tables cannot be.
 import type { DatabaseSync } from "node:sqlite";
 import { StoreError } from "./errors.ts";
 
-/** Schema and identity of one database. */
 export type Schema = {
-  /** Filename exposed as details.file in errors such as Corrupt. */
   readonly file: "journal.db" | "state.db" | "store.lock" | "index.db" | "sessions.db" | "vectors.db";
-  /** PRAGMA application_id for this database. */
   readonly applicationId: number;
-  /** PRAGMA user_version for this schema. */
   readonly userVersion: number;
-  /** Journal mode. Data databases use WAL; the maintenance lock uses DELETE. */
   readonly journalMode: "wal" | "delete";
-  /** CREATE statements in execution order. */
   readonly ddl: string;
-  /** Declared table names, excluding indexes. Tests verify the table set and the projector clears tables by name. */
+  /** Excludes indexes and FTS5 shadow tables. The projector clears tables by these names. */
   readonly tables: readonly string[];
 };
-
-// ---------------------------------------------------------------------------
-// journal.db
-// ---------------------------------------------------------------------------
 
 // SQLite does not store comments between DDL statements. Comments within a DDL
 // statement are kept in sqlite_schema without affecting its meaning.
@@ -58,10 +44,6 @@ CREATE TABLE requires(
   PRIMARY KEY(seq, blob)
 ) WITHOUT ROWID, STRICT;
 `;
-
-// ---------------------------------------------------------------------------
-// state.db: projection tables and metadata
-// ---------------------------------------------------------------------------
 
 const STATE_DDL = `
 CREATE TABLE cursor(
@@ -148,10 +130,6 @@ CREATE INDEX locations_current ON locations(max_tier, device, scope, path) WHERE
 CREATE INDEX locations_fold ON locations(max_tier, device, scope, path_fold) WHERE until_seq IS NULL;
 `;
 
-// ---------------------------------------------------------------------------
-// store.lock
-// ---------------------------------------------------------------------------
-
 // A read from lock acquires the shared lock. The empty STRICT table needs one
 // column to satisfy SQLite, so it declares an integer primary key.
 const LOCK_DDL = `
@@ -160,11 +138,7 @@ CREATE TABLE lock(
 ) STRICT;
 `;
 
-/**
- * journal.db holds the events in seq order, the blobs each needs, and the store's identity. Version 3 is the
- * single-machine format; versions 1 and 2 are every journal written before it,
- * which openJournalDb refuses.
- */
+/** Version 3 is the single-machine format; openJournalDb refuses versions 1 and 2. */
 export const JOURNAL_SCHEMA: Schema = {
   file: "journal.db",
   applicationId: 1095586644,
@@ -174,11 +148,6 @@ export const JOURNAL_SCHEMA: Schema = {
   tables: ["meta", "events", "requires"],
 };
 
-/**
- * state.db holds rebuildable replay output. The first two tables track the projection;
- * the others belong to individual streams and use (max_tier, scope) as their key prefix.
- * An older version with this application id is rebuilt at open; a newer one is refused (db.ts).
- */
 export const STATE_SCHEMA: Schema = {
   file: "state.db",
   applicationId: 1095586645,
@@ -188,27 +157,15 @@ export const STATE_SCHEMA: Schema = {
   tables: ["cursor", "skipped", "projects", "project_aliases", "documents", "versions", "locations"],
 };
 
-// ---------------------------------------------------------------------------
-// Document index
-// ---------------------------------------------------------------------------
-
 /**
- * FTS5 virtual table for chunk search. It stores only the inverted index; its text
- * columns read as NULL, and callers retrieve text by blob range. contentless_delete
- * allows deletion by rowid, which equals chunks.chunk_id.
- *
- * Index terms and pairs for both body and title using unicode61. JavaScript
- * handles CJK splitting before insertion. SQLite does not allow STRICT on virtual tables.
- *
- * Export the same DDL for production and in-memory tokenizer tests.
+ * Contentless: text columns read as NULL, and callers read text by blob range. contentless_delete allows deletion by
+ * rowid, which equals chunks.chunk_id. JavaScript splits CJK before insertion.
  */
 export const CHUNK_FTS_DDL = `CREATE VIRTUAL TABLE chunk_fts USING fts5(
   terms, pairs, h_terms, h_pairs,
   content='', contentless_delete=1, tokenize='unicode61'
 );`;
 
-// As with journal DDL, SQLite preserves inline SQL comments in sqlite_schema,
-// but not comments between DDL statements.
 const INDEX_DDL = `
 CREATE TABLE index_meta(
   key   TEXT PRIMARY KEY,
@@ -254,16 +211,7 @@ CREATE TABLE chunks(
 ${CHUNK_FTS_DDL}
 `;
 
-/**
- * derived/index.db is rebuildable. openIndexDb opens it lazily for the first index
- * read or write and initializes a missing or empty database, and rebuilds an older
- * version with the expected application ID. Invalid identity, damage, or a failed
- * integrity check reports Corrupt with index.db as the file, a file that cannot be
- * opened, read or written StorageFailed, and a newer schema with the expected
- * application ID StoreTooNew.
- *
- * tables excludes FTS5 shadow tables. Clear those through chunk_fts with delete-all.
- */
+/** Clear the FTS5 shadow tables through chunk_fts with delete-all. */
 export const INDEX_SCHEMA: Schema = {
   file: "index.db",
   applicationId: 1095586647,
@@ -272,10 +220,6 @@ export const INDEX_SCHEMA: Schema = {
   ddl: INDEX_DDL,
   tables: ["index_meta", "sync", "docs", "chunks", "chunk_fts"],
 };
-
-// ---------------------------------------------------------------------------
-// Document vectors
-// ---------------------------------------------------------------------------
 
 const VECTORS_DDL = `
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID, STRICT;
@@ -298,10 +242,8 @@ CREATE TABLE doc_vectors(
 `;
 
 /**
- * derived/vectors.db is rebuildable and optional: it holds the document vectors of the semantic stage (vectors.ts),
- * one row per document, and exists only once a store has embedded. It is opened and gated as index.db is (older
- * version rebuilt, newer refused), and a lexical rebuild leaves it alone: its rows name the documents they were made
- * from, so only a change of the text, the model or the code drops them.
+ * A lexical rebuild leaves vectors.db alone: its rows name the documents they were made from, so only a change of the
+ * text, the model or the code drops them.
  */
 export const VECTORS_SCHEMA: Schema = {
   file: "vectors.db",
@@ -312,20 +254,13 @@ export const VECTORS_SCHEMA: Schema = {
   tables: ["meta", "doc_vectors"],
 };
 
-// ---------------------------------------------------------------------------
-// Authoritative session database
-// ---------------------------------------------------------------------------
-
 // The retained database keeps of tool results only the excerpts of failed and web-lookup results. A replacement gets
 // a new internal session key and entry row IDs so stale index hits cannot refer to unrelated text.
 
 /**
- * Optional resume state: last parsed byte offset, prefix SHA-256, and most recent
- * line timestamp. syncSessions creates it on write without changing database
- * identity or parser version, and adds the nullable column title (the source's titles
- * in the parsed prefix, installPrefixes in sessions.ts). Resume only if session_key and
- * parsed still match and title is set; otherwise reparse. Older writers can replace
- * sessions without updating this table because a new session key invalidates the old row.
+ * Optional resume state, created on write without changing the database's identity; a nullable title column is added
+ * later. Resume only if session_key and parsed still match and title is set. Older writers can replace sessions
+ * without updating this table because a new session key invalidates the old row.
  */
 export const KEPT_SESSION_PREFIXES_DDL = `CREATE TABLE IF NOT EXISTS session_prefixes(
   id TEXT PRIMARY KEY,
@@ -335,10 +270,7 @@ export const KEPT_SESSION_PREFIXES_DDL = `CREATE TABLE IF NOT EXISTS session_pre
   last_ts INTEGER NOT NULL
 ) STRICT`;
 
-/**
- * Optional list index, installed with new databases or by catch-up for older ones,
- * without changing database identity.
- */
+/** Catch-up installs it in older databases without changing their identity. */
 export const KEPT_SESSIONS_RECENT_INDEX = "CREATE INDEX IF NOT EXISTS sessions_recent ON sessions(last_ms DESC, id)";
 
 const KEPT_SESSIONS_DDL = `
@@ -412,9 +344,8 @@ CREATE TABLE forgotten(
 `;
 
 /**
- * truth/sessions.db retains sessions and forgotten IDs outside the journal. Create it on the first catch-up. It is
- * authoritative, so an older version is upgraded in place (upgradeKeptSessions), never rebuilt; version 2 added
- * entries.origin, the last column of entries in new and upgraded files alike.
+ * Authoritative, so an older version is upgraded in place, never rebuilt. entries.origin is the last column of entries
+ * in new and upgraded files alike.
  */
 export const KEPT_SESSIONS_SCHEMA: Schema = {
   file: "sessions.db",
@@ -426,10 +357,8 @@ export const KEPT_SESSIONS_SCHEMA: Schema = {
 };
 
 /**
- * Upgrade truth/sessions.db from version 1 in the caller's BEGIN IMMEDIATE transaction, which has read version 1
- * under its write lock: add the nullable entries.origin column and set user_version to 2. Nothing is deleted or
- * rewritten: SQLite adds such a column by editing the table's schema text, and every existing row reads NULL there.
- * SQLite errors propagate unchanged.
+ * The caller has read version 1 under its write lock. Nothing is rewritten: SQLite adds a nullable column by editing
+ * the table's schema text, and every existing row reads NULL there.
  */
 export function upgradeKeptSessions(db: DatabaseSync): void {
   db.exec("ALTER TABLE entries ADD COLUMN origin TEXT; PRAGMA user_version = 2;");
@@ -448,11 +377,7 @@ CREATE TABLE indexed_sessions(
 ${CHUNK_FTS_DDL.replace("chunk_fts", "entry_fts")}
 `;
 
-/**
- * derived/sessions.db is rebuilt solely from retained sessions. Writers create
- * it and rebuild version 1; search only checks whether it exists. The table list
- * excludes internal FTS5 shadow tables.
- */
+/** Writers create it and rebuild version 1; search only checks whether it exists. */
 export const SESSIONS_SCHEMA: Schema = {
   file: "sessions.db",
   applicationId: 1095586648,
@@ -462,7 +387,6 @@ export const SESSIONS_SCHEMA: Schema = {
   tables: ["session_meta", "indexed_sessions", "entry_fts"],
 };
 
-/** store.lock is the maintenance barrier and holds no data. */
 export const LOCK_SCHEMA: Schema = {
   file: "store.lock",
   applicationId: 1095586646,
@@ -472,14 +396,11 @@ export const LOCK_SCHEMA: Schema = {
   tables: ["lock"],
 };
 
-/** Database file-header identity: PRAGMA application_id and PRAGMA user_version. */
 export type Identity = { applicationId: number; userVersion: number };
 
 /**
- * Read database identity from page 1 without touching tables, even if a table
- * page is damaged. SQLite throws SQLITE_NOTADB (26) for a non-database; callers
- * classify it as NotAStore or Corrupt. In an active transaction this read pins
- * the read lock, which provides the shared barrier.
+ * Reads page 1 only, so it works even when a table page is damaged. In an active transaction this read pins the read
+ * lock, which provides the shared barrier.
  */
 export function readIdentity(db: DatabaseSync): Identity {
   return {
@@ -489,11 +410,8 @@ export function readIdentity(db: DatabaseSync): Identity {
 }
 
 /**
- * Create the declared tables and indexes and write the file-header identity in the
- * caller's BEGIN IMMEDIATE transaction on an empty database. A crash before
- * commit leaves an empty database with zero identity, so openStateDb can retry
- * without accepting a partially initialized schema. SQLite errors, such as an
- * existing table, propagate unchanged.
+ * Tables and identity go in one transaction: a crash before commit leaves an empty database with zero identity, which
+ * the open retries, never a partial schema.
  */
 export function applySchema(db: DatabaseSync, schema: Schema): void {
   db.exec(schema.ddl);
