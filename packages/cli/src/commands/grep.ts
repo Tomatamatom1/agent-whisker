@@ -1,19 +1,6 @@
-// `agent-whisker grep [options] <pattern> [<path>]` (or `-e <pattern>` and then `[<path>]` alone): prints every line
-// of the visible documents' extracted text that a pattern matches, over store.grep, which owns the rules of matching.
-//
-// The view is search's and catalog's (currentView). The shared options (grep-options.ts) map onto the query: -F fixed,
-// -i/-s ignoreCase (neither: core's smart case), -w word, -m perDocument, --limit limit, -l and -c list documents.
-// Its own: -A/-B/-C after/before (an explicit -A or -B wins over -C), --kind docKinds, --folder path as given across
-// the view, and the path argument, a place in the file system as a shell caller means it (pathArgument), which core
-// takes as at and selects by where each document's file is, in every scope of the view, with the directory the view's
-// project was resolved at as root (a worktree or clone need be no registered path). Core reports invalid values (a
-// range, a pattern that does not compile) as InvalidArgument, exit code 1.
-//
-// Output: with --json, the object store.grep returns; otherwise a block per document (`<source>  [<doc id>]`, then
-// `p<page>:` or `<line>:` lines, context lines as `  | <text>`), an empty line and the counts, control characters as
-// `?`. Exit code 0 whether or not anything matched. Usage errors (exit code 2): no pattern, -e given twice or beside a
-// pattern argument, -i with -s, -l with -c, --folder with a path argument, an empty path argument, more than two
-// arguments, an unknown --kind, a count option that is not a non-negative integer.
+// The path argument selects by where each document's file is, in every scope of the view, with the directory the
+// view's project was resolved at as root, so a worktree or clone need be no registered path. Exit code 0 whether or not
+// anything matched.
 import { isAbsolute, join, resolve, sep, win32 } from "node:path";
 import { GREP_DEFAULT_LIMIT, type GrepQuery, type GrepResult, onDiskPath } from "@agent-whisker/core";
 import { type Command, counted, displayField, EXIT, integerOption, UsageError, writeResult } from "../command.ts";
@@ -30,7 +17,6 @@ const OPTIONS = {
   folder: { type: "string" },
 } as const;
 
-/** The `grep` entry in the command table. */
 export const grepCommand: Command = {
   name: "grep",
   summary: "Print every line of the documents' text that matches a pattern",
@@ -79,29 +65,21 @@ export const grepCommand: Command = {
 };
 
 /**
- * The place a path argument names, as a shell caller means it: `~` and `~/…` (or `~` and the separator of this
- * platform) under homeDir, as the command expands them itself since a quoted `~` reaches it unexpanded; a relative
- * path against cwd; and the result as the file system resolves it (onDiskPath: a missing path through its nearest
- * existing ancestor), because a document's location was recorded through its real path. Absolute. Reads the file
- * system only.
+ * `~` is expanded here since a quoted `~` reaches the command unexpanded. The result is the path as the file system
+ * resolves it, because a document's location was recorded through its real path.
  */
 export function pathArgument(argument: string, cwd: string, homeDir: string): string {
   const home = argument === "~" || argument.startsWith("~/") || argument.startsWith(`~${sep}`);
   return onDiskPath(home ? join(homeDir, argument.slice(1)) : resolve(cwd, argument));
 }
 
-/** The first line of a document's block: its source (with `~/` for a user-scope one relative to home) and id. */
 function blockHead(doc: GrepResult["documents"][number]): string {
   const absolute = isAbsolute(doc.source) || win32.isAbsolute(doc.source);
   const source = doc.scope === "user" && !absolute ? `~/${doc.source}` : doc.source;
   return `${displayField(source)}  [${doc.docId}]`;
 }
 
-/**
- * Text output of grep, as the file header describes it. mode picks what each document lists; folder is the path or
- * folder as the caller gave it (named when nothing lies there), and kind the --kind it ran with, named beside it;
- * limit is the limit the query ran with, to tell a listing it cut from one -m shortened. Pure.
- */
+/** limit tells a listing it cut from one -m shortened. */
 export function grepText(
   result: GrepResult,
   mode: GrepMode,

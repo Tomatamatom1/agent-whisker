@@ -1,7 +1,5 @@
-// Commands to catch up the full-text index, query its status read-only, rebuild it, repair every derived file (the
-// document vectors of the semantic stage kept when healthy, or made again when it is configured), make those vectors,
-// and correct document kinds. The status query never builds an index. Repair and kind correction run through core's
-// exclusive maintenance entry points, which this process may enter only while it holds no handle on the store.
+// Repair and kind correction run through core's exclusive maintenance entry points, which this process may enter only
+// while it holds no handle on the store. The status query never builds an index.
 import {
   DEFAULT_PASSAGE_TEMPLATE,
   EMBED_ENV,
@@ -43,7 +41,6 @@ const OPTIONS = {
   vectors: { type: "boolean" },
 } as const;
 
-/** The `index` entry in the command table. */
 export const indexCommand: Command = {
   name: "index",
   summary: "Sync, inspect or repair the index, make document vectors, reclassify documents, or remove unused blobs",
@@ -100,10 +97,7 @@ export const indexCommand: Command = {
   },
 };
 
-/**
- * store.vectorStatus() for `index status`, or the error that keeps vectors.db from being read (newer than this code,
- * damaged) as text: an optional file's damage must not hide the index's status. Throws what is not a StoreError.
- */
+/** An optional file's damage must not hide the index's status. */
 function heldVectors(store: Store): VectorStatus | { unreadable: string } {
   try {
     return store.vectorStatus();
@@ -114,13 +108,8 @@ function heldVectors(store: Store): VectorStatus | { unreadable: string } {
 }
 
 /**
- * `index embed`: catch the index up, then make the vectors of what it holds that the stage lacks, to completion
- * (syncWithProgress); with retry, the documents recorded as failed and those embedded from shortened text are made
- * again first. Prints the result (the sync's own object with --json) and exits 0 when done. Not configured and refused
- * are usage errors with the reason; failed (the endpoint failed three times in a row) prints what was embedded and what
- * is pending and exits 1; an interrupt (SIGINT or SIGTERM) ends it between two documents, prints the same and exits 130
- * or 143. What was embedded stays whatever happens, so the next run goes on from there. The store is opened first, so
- * an uninitialised data directory is NotAStore before anything else is looked at.
+ * What was embedded stays whatever happens, so the next run goes on from there. The store is opened first, so an
+ * uninitialised data directory is NotAStore before anything else is looked at.
  */
 async function embed(ctx: CommandContext, retry: boolean): Promise<number> {
   const settings = embedSettings(ctx.host.env);
@@ -136,18 +125,14 @@ async function embed(ctx: CommandContext, retry: boolean): Promise<number> {
   return syncExit(result, interrupted);
 }
 
-/** Exit codes after the signals that end a sync: 128 and the signal's number, as a shell reports them. */
+/** 128 and the signal's number, as a shell reports them. */
 const SIGNAL_EXIT = { SIGINT: 130, SIGTERM: 143 } as const;
 
-/** The signal that ended a sync early, or null when none did. */
 type Interrupt = keyof typeof SIGNAL_EXIT | null;
 
 /**
- * syncVectors to the end for settings that are on, one store step at a time (withStore), so no lock is held while the
- * endpoint works, passing retry on. Progress goes to stderr when the terminal is interactive. A SIGINT or SIGTERM
- * aborts the sync, which ends it between two documents with what it embedded kept (state paused); the handlers go once
- * one has come, so a second signal stops the process at once. interrupted names that signal. Throws what a store step
- * throws.
+ * One store step at a time, so no lock is held while the endpoint works. The signal handlers go once one has come, so
+ * a second signal stops the process at once.
  */
 async function syncWithProgress(
   ctx: CommandContext,
@@ -187,17 +172,11 @@ async function syncWithProgress(
   }
 }
 
-/** The exit status of a vector sync that ran: 0 when done, 1 when the endpoint failed, a signal's when it stopped it. */
 function syncExit(result: VectorSyncResult, interrupted: Interrupt): number {
   if (interrupted !== null) return SIGNAL_EXIT[interrupted];
   return result.state === "failed" ? EXIT.failure : EXIT.ok;
 }
 
-/**
- * The lines of a finished or stopped sync: what was embedded (and how much of it from shortened text, with the fix) and
- * failed (with the command that tries again), how long it took, why it stopped when it did not finish, and what is
- * left.
- */
 function embedText(result: VectorSyncResult, interrupted: Interrupt): string[] {
   const seconds = (result.ms / 1000).toFixed(1);
   const lines = [
@@ -223,11 +202,6 @@ function embedText(result: VectorSyncResult, interrupted: Interrupt): string[] {
   return lines;
 }
 
-/**
- * The vectors lines of --status: none when no vectors exist; else the model, its length, the counts (those embedded
- * from shortened text only when there are any), the passage template when it is not the default one, and a note when
- * stale.
- */
 function vectorsText(vectors: VectorStatus): string[] {
   if (!vectors.present) return [];
   const template =
@@ -244,27 +218,10 @@ function vectorsText(vectors: VectorStatus): string[] {
 }
 
 /**
- * `index repair`, for derived files an error or doctor reports damaged: rebuildDerived deletes derived/ under the
- * exclusive maintenance barrier, waiting up to 30 seconds for other processes to give the store up, and keeps the
- * document vectors when core finds them healthy, unless dropVectors (--vectors) lets them go too; then, on a handle
- * opened afterwards with the host's clock (rebuildLexical), syncIndex replays the journal into a new state.db and
- * builds index.db, and syncSessions builds derived/sessions.db from truth/sessions.db, collecting the session files as
- * `sessions sync` does. Without retained sessions it syncs none, so it starts no retention. Then, when the semantic
- * stage is configured, the vectors are brought up to the rebuilt index (syncWithProgress, as `index embed` does, with
- * no handle open while the endpoint works): kept vectors that still match it cost no request, and only what is missing
- * is embedded, everything when they went with derived/.
- * Prints { index, sessions } (sessions null without retained sessions), or a line for each of the three steps. With the
- * stage on, the lines of the lexical part come at once, before the vectors start, then the sync's lines, and --json
- * adds the sync's own object as vectors; refused, { state: "refused", reason } and one line saying the vectors were not
- * rebuilt; not configured, nothing more, so the command is what it was before the stage, kept vectors staying as they
- * were.
- * The exit status is 0 when the lexical part succeeded and the vectors are whole (a document the endpoint refused for
- * good is recorded as failed, as `index embed` does), or the stage is off or refused. When the vectors are not whole
- * the store is usable but derived/ is not back, so the status is the sync's own (1 when the endpoint failed, 130 or 143
- * after SIGINT or SIGTERM) and the output says so plainly (INCOMPLETE); a script that runs the repair sees that it did
- * not finish, and what was embedded stays for `index embed`. Throws rebuildDerived's errors (NotAStore → 3;
- * BarrierTimeout saying what holds the store, see underBarrier) and the handle's (Busy, Corrupt of truth/, …); a
- * failure after the deletion leaves derived/ for the next open to rebuild.
+ * Kept vectors that still match the rebuilt index cost no request. Without the stage configured the command is what it
+ * was before the stage, kept vectors staying as they were. When the vectors are not whole the store is usable but
+ * derived/ is not back, so the exit status is the sync's own: a script that runs the repair sees that it did not
+ * finish. A failure after the deletion leaves derived/ for the next open to rebuild.
  */
 async function repair(ctx: CommandContext, dropVectors: boolean): Promise<number> {
   underBarrier(ctx, () => rebuildDerived({ home: ctx.home, dropVectors }));
@@ -294,14 +251,9 @@ async function repair(ctx: CommandContext, dropVectors: boolean): Promise<number
   return syncExit(result, interrupted);
 }
 
-/** What `index repair` says after a sync that did not finish: the rest of derived/ is whole, the vectors are not. */
 const INCOMPLETE =
   "the vectors are incomplete: the rest of derived/ is rebuilt and search works, finding by meaning only among the documents embedded so far";
 
-/**
- * The lexical part of `index repair`, on a handle opened after rebuildDerived and closed before the vectors start:
- * syncIndex, and syncSessions when the store has retained sessions.
- */
 function rebuildLexical(ctx: CommandContext): { index: SyncIndexResult; sessions: SyncSessionsResult | null } {
   const store = openStore({
     observers: ctx.observers,
@@ -322,20 +274,13 @@ function rebuildLexical(ctx: CommandContext): { index: SyncIndexResult; sessions
   }
 }
 
-/** The session line of `index repair`: the sync totals, or that there was nothing to index. */
 function sessionsText(result: SyncSessionsResult | null): string {
   if (result === null) return "no retained sessions, so there is no session index to rebuild";
   const files = `${result.files} file${result.files === 1 ? "" : "s"}`;
   return `session index rebuilt; synced ${files}: ${result.parsed} parsed, ${result.unchanged} unchanged, ${result.removed} removed`;
 }
 
-/**
- * Runs a maintenance operation (rebuildDerived, reclassifyDocumentKinds) and returns its result. Its BarrierTimeout,
- * thrown when another process kept the store open for the whole 30-second wait, gets what keeps a store open, as far
- * as this process can tell: the background service when its lock says it is running (serviceStatus; when that cannot
- * be told, the service is left out), then the holders no lock shows. Code and details stay; other errors propagate
- * unchanged.
- */
+/** A BarrierTimeout gets what keeps the store open, as far as this process can tell; code and details stay. */
 function underBarrier<T>(ctx: CommandContext, operation: () => T): T {
   try {
     return operation();
@@ -360,7 +305,6 @@ function underBarrier<T>(ctx: CommandContext, operation: () => T): T {
   }
 }
 
-/** Text output of catch-up and rebuild. */
 function syncText(result: SyncIndexResult): string[] {
   if ("upToDate" in result) return ["the index is up to date"];
   if ("superseded" in result) {
@@ -373,10 +317,7 @@ function syncText(result: SyncIndexResult): string[] {
   return lines;
 }
 
-/**
- * Text output of --status. A line after the revisions says when the index was built on another Unicode version than
- * this Node's: information only, since core neither refuses nor rebuilds the index for it.
- */
+/** A different Unicode version is information only: core neither refuses nor rebuilds the index for it. */
 function statusText(status: IndexStatus): string[] {
   if (!status.present) return ["no index yet: the first search or agent-whisker index builds it"];
   const revs = status.revs;
@@ -403,7 +344,6 @@ function statusText(status: IndexStatus): string[] {
   return lines;
 }
 
-/** Describes a snapshot { seq }; null (stored as -1, none yet) reads as `none`. */
 function snapshotText(snapshot: IndexSnapshot | null): string {
   return snapshot === null ? "none" : `seq ${snapshot.seq}`;
 }
