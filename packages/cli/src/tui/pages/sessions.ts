@@ -1,18 +1,10 @@
-// The Sessions page: the five programs' sessions agent-whisker keeps, filtered by program, time range and a search,
-// each marked when its file is gone and only the kept copy remains, and linked both ways with the task whose
-// sessions name it (↔T#); under each title its matching text (after its role and origin when no person typed it), or
-// without a search the start of its latest request.
-// The reader shows a session's entries wrapped to the width, never cutting a character, each head naming the origin
-// of an entry no person typed.
 import type { Model, SessionJson } from "../model.ts";
 import type { Row } from "../term/screen.ts";
 import { displayWidth, fit } from "../term/width.ts";
 import { fitRow, type Item, line, listRows, wrapped } from "../ui/widgets.ts";
 import { ago, noteRow, tilde, titleRow } from "./common.ts";
 
-/** The time ranges ←/→ step through, in days; 0 means any time. */
 export const RANGES = [7, 30, 90, 0, 1] as const;
-/** The programs h steps through; null means all. */
 export const HARNESS_FILTERS = [null, "claude", "codex", "pi", "antigravity", "dsh"] as const;
 
 export function sessionItems(model: Model, width: number, nowMs: number): Item[] {
@@ -80,7 +72,6 @@ export function sessionListRows(model: Model, width: number, height: number, now
   ];
 }
 
-/** The reader: a head line and every entry, its own head then its text wrapped. All rows; the caller scrolls. */
 export function readerRows(model: Model, width: number, focused: boolean): Row[] {
   const reader = model.sessions.reader;
   if (reader === null) return [];

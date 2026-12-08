@@ -1,11 +1,10 @@
-// The interface's widgets, each a pure function from state to rows: a list whose viewport counts every row an item
-// takes (group headings and wrapped lines included, so the selected item can never scroll out of sight), the key-hint
-// bar packed by priority, the confirmation bar, a one-line text input, and joining two panes side by side.
+// A list's viewport counts every row an item takes (group headings and wrapped lines included), so the selected item
+// can never scroll out of sight.
 import type { Glyphs } from "../glyphs.ts";
 import type { Paint, Row, Span, Style } from "../term/screen.ts";
 import { type Ambiguous, displayWidth, fit, sliceColumns, wrap } from "../term/width.ts";
 
-/** A row of spans cut or padded to width columns (the encoder does it too; panes need it before joining). */
+/** The encoder fits rows too; panes need it before joining. */
 export function fitRow(row: Row, width: number, ambiguous: Ambiguous): Row {
   const out: Row = [];
   let col = 0;
@@ -25,40 +24,31 @@ export function fitRow(row: Row, width: number, ambiguous: Ambiguous): Row {
   return out;
 }
 
-/** A horizontal rule of glyph exactly width columns wide (a glyph drawn two columns wide is repeated half as often). */
+/** A glyph drawn two columns wide is repeated half as often. */
 export function rule(glyph: string, width: number, ambiguous: Ambiguous): string {
   const each = Math.max(1, displayWidth(glyph, ambiguous));
   const count = Math.max(0, Math.floor(width / each));
   return glyph.repeat(count) + " ".repeat(Math.max(0, width - count * each));
 }
 
-/** A row's spans with style added to each (the selection's inverse). */
 function styled(row: Row, style: Style): Row {
   return row.map((span) => ({ text: span.text, style: { ...span.style, ...style } }));
 }
 
-/** A row of one span. */
 export function line(text: string, style?: Style): Row {
   return [style ? { text, style } : { text }];
 }
 
-/** Text wrapped to width, each line a row in style, indented by indent spaces. */
 export function wrapped(text: string, width: number, ambiguous: Ambiguous, style?: Style, indent = 0): Row[] {
   const room = Math.max(1, width - indent);
   return wrap(text, room, ambiguous).map((piece) => line(" ".repeat(indent) + piece, style));
 }
 
-/** One list item: its rows (the first is the one the cursor marks), and whether it can be selected (a heading cannot). */
 export type Item = { rows: Row[]; selectable: boolean; key?: string };
 
-/** Where a list's viewport starts: kept in the page's state so moving the cursor does not jump the view. */
+/** Kept in the page's state so moving the cursor does not jump the view. */
 export type Viewport = { top: number };
 
-/**
- * The rows of a list in height rows: items from viewport.top (moved so the selected item is wholly visible), with
- * `↑ N more` and `↓ N more` rows taking a line each when items lie above or below. The selected item's rows are drawn
- * inverse with the cursor glyph. Updates viewport.top.
- */
 export function listRows(
   items: readonly Item[],
   selected: number,
@@ -113,7 +103,6 @@ export function listRows(
   return out.slice(0, height);
 }
 
-/** Moves a selection by delta among selectable items, without wrapping around; -1 when none is selectable. */
 export function moveSelection(items: readonly Item[], selected: number, delta: number): number {
   const selectable = items.map((item, index) => (item.selectable ? index : -1)).filter((index) => index >= 0);
   if (selectable.length === 0) return -1;
@@ -123,7 +112,7 @@ export function moveSelection(items: readonly Item[], selected: number, delta: n
   return selectable[next] ?? -1;
 }
 
-/** The first selectable index at or after selected (clamped), so a list that shrank keeps a valid cursor. */
+/** So a list that shrank keeps a valid cursor. */
 export function clampSelection(items: readonly Item[], selected: number): number {
   if (items[selected]?.selectable) return selected;
   for (let index = Math.min(selected, items.length - 1); index >= 0; index--)
@@ -131,13 +120,8 @@ export function clampSelection(items: readonly Item[], selected: number): number
   return items.findIndex((item) => item.selectable);
 }
 
-/** A key hint: the key as shown, its label, and its priority (higher stays longer on a narrow screen). */
 export type Hint = { key: string; label: string; prio: number };
 
-/**
- * The hint bar: hints in their given order, keeping the highest priorities that fit width columns; when any is left
- * out, `?more` ends the bar. Never wider than width.
- */
 export function hintBar(hints: readonly Hint[], width: number, ambiguous: Ambiguous, moreLabel: string): Row {
   const cell = (hint: Hint) => `${hint.key} ${hint.label}`;
   const widthOf = (chosen: readonly Hint[], more: boolean) =>
@@ -160,17 +144,15 @@ export function hintBar(hints: readonly Hint[], width: number, ambiguous: Ambigu
   return fitRow(spans, width, ambiguous);
 }
 
-/** Shell quoting for the confirmation bar's command: a word of safe characters as is, anything else in single quotes. */
 export function shellQuote(argv: readonly string[]): string {
   return argv
     .map((word) => (/^[A-Za-z0-9_/.:=@%+,~-]+$/u.test(word) ? word : `'${word.replace(/'/gu, `'\\''`)}'`))
     .join(" ");
 }
 
-/** A one-line text input: its text and the cursor's position in clusters (code units of text, at cluster bounds). */
+/** cursor counts code units of text, at cluster bounds. */
 export type Input = { text: string; cursor: number };
 
-/** The input after a key: printable characters and pastes insert (control characters dropped), and editing keys. */
 export function editInput(input: Input, key: { name: string; ctrl?: boolean; alt?: boolean; paste?: string }): Input {
   const { text, cursor } = input;
   const insert = (more: string) => {
@@ -209,7 +191,6 @@ export function editInput(input: Input, key: { name: string; ctrl?: boolean; alt
   return input;
 }
 
-/** An input drawn in width columns after a prompt, the cursor as an inverse cell, scrolled to keep it in view. */
 export function inputRow(prompt: string, input: Input, width: number, ambiguous: Ambiguous): Row {
   const room = Math.max(1, width - displayWidth(prompt, ambiguous) - 1);
   const before = input.text.slice(0, input.cursor);
@@ -225,7 +206,6 @@ export function inputRow(prompt: string, input: Input, width: number, ambiguous:
   );
 }
 
-/** Two panes side by side, left then a separator then right, each row exactly width columns. */
 export function besideRows(
   left: Row[],
   right: Row[],

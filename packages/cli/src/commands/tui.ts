@@ -1,7 +1,5 @@
-// `agent-whisker tui [--page tasks|library|sessions|agents|doctor]`: the terminal interface (src/tui/). It needs an
-// interactive terminal: Host.tty present, stdin and stdout both terminals, and TERM not `dumb`; otherwise it fails
-// with NotATerminal before writing a byte to stdout. It opens no store itself: every read and write is one of the
-// CLI's own commands with --json, run in this process (runCli), or taskstate's, so an idle interface holds no lock.
+// It opens no store itself: every read and write is one of the CLI's own commands with --json, run in this process, or
+// taskstate's, so an idle interface holds no lock.
 import { join } from "node:path";
 import { CliError, type Command, EXIT, parseCommandArgs, UsageError } from "../command.ts";
 import { CLAUDE_PLUGIN_DIR } from "../install/claude-plugin.ts";
@@ -10,10 +8,9 @@ import { hostRunner } from "../tui/data/call.ts";
 import { PAGES, type PageId } from "../tui/model.ts";
 import { runTui } from "../tui/run.ts";
 
-/** The taskstate script of this checkout or package, run with this Node (never looked up on the PATH). */
+/** Run with this Node, never looked up on the PATH. */
 const TASKSTATE_PATH = join(CLAUDE_PLUGIN_DIR, "bin", "taskstate");
 
-/** The `tui` entry in the command table. */
 export const tuiCommand: Command = {
   name: "tui",
   summary: "Open the terminal interface: tasks, library, sessions, agents, and models and doctor",

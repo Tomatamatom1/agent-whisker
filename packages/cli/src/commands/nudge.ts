@@ -10,14 +10,10 @@ import {
   writeResult,
 } from "../command.ts";
 
-/** The agent states that mean the agent is still busy: Herdr's own `working` and `blocked`, and older spellings. */
+/** Herdr's own `working` and `blocked`, and older spellings. */
 const ACTIVE_HERDR_STATUSES = new Set(["working", "blocked", "running", "starting", "thinking"]);
 
-/**
- * Whether a Herdr `pane.agent_status_changed` payload names an active (non-idle) state that needs no nudge yet. Herdr
- * puts the state in `agent_status` (its event schema, events.rs), at the top level or under `data`; `status` is read
- * where `agent_status` is missing.
- */
+/** Herdr puts the state in `agent_status` (its event schema, events.rs), at the top level or under `data`. */
 function isActiveHerdrStatus(raw: string | undefined): boolean {
   if (raw === undefined || raw === "") return false;
   try {
@@ -32,8 +28,8 @@ function isActiveHerdrStatus(raw: string | undefined): boolean {
 }
 
 /**
- * On Windows nothing starts the service at logon: a nudge starts it when it is not running (ensureService, best
- * effort: a failure changes neither the output nor the exit code). Other platforms have a LaunchAgent or none.
+ * On Windows nothing starts the service at logon. Best effort: a failure changes neither the output nor the exit
+ * code.
  */
 function startIfStopped(host: Host): void {
   try {

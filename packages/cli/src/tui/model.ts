@@ -1,6 +1,5 @@
-// The interface's state, and the shapes of the --json answers it reads. Answers are checked field by field when they
-// arrive (shape.ts); every string in them has had its control characters replaced (sanitizeDeep), so nothing drawn
-// can be a terminal escape.
+// Every string in an answer has had its control characters replaced (sanitizeDeep), so nothing drawn can be a terminal
+// escape.
 import type { Glyphs } from "./glyphs.ts";
 import type { Lang, Key as TextKey } from "./i18n.ts";
 import type { Paint } from "./term/screen.ts";
@@ -10,7 +9,6 @@ import type { Input, Viewport } from "./ui/widgets.ts";
 export const PAGES = ["tasks", "library", "sessions", "agents", "doctor"] as const;
 export type PageId = (typeof PAGES)[number];
 
-/** A taskstate run as `show --json` gives it. */
 type RunJson = {
   id: string;
   exit: number;
@@ -111,7 +109,6 @@ export type SessionJson = {
   /** The start of the session's latest request, on a listing without a query, when its title does not begin with it. */
   recent?: string;
 };
-/** One hit of a session group in `sessions search <query> --group session`'s answer. */
 export type SessionHitJson = { excerpt: string; role: string; origin?: string; at: number };
 /** A session item of `sessions read`'s answer; origin on an entry no person typed (a notice, a message, a marker). */
 export type SessionItemJson = {
@@ -130,13 +127,12 @@ export type CheckJson = {
   commands?: string[][];
 };
 
-/** A write the confirmation bar offers: what it says, the command, and how it may be confirmed. */
 export type Confirm = {
   title: string;
   /** "cli": agent-whisker argv; "taskstate": taskstate argv. The bar shows exactly this argv. */
   runner: "cli" | "taskstate";
   argv: string[];
-  /** Only `y` confirms (a write that cannot be undone); Enter does nothing. */
+  /** Only `y` confirms: a write that cannot be undone. */
   yOnly: boolean;
   /** A flag the space bar adds or removes, shown as a checkbox line. */
   toggle?: { label: string; flag: string; on: boolean };
@@ -150,7 +146,7 @@ export type Confirm = {
   doneText: string;
 };
 
-/** The argv a confirmation runs: its argv, the toggle's flag when on, the chosen tier. Shown and run from this one value. */
+/** Shown and run from this one value. */
 export function confirmArgv(confirm: Confirm): string[] {
   return [
     ...confirm.argv,
@@ -159,7 +155,6 @@ export function confirmArgv(confirm: Confirm): string[] {
   ];
 }
 
-/** One write the interface ran, for the audit printed on exit. */
 type Audit = { command: string; ok: boolean };
 
 type Status = { text: string; kind: "ok" | "fail" | "busy" | "paused" | "info" } | null;
@@ -232,13 +227,10 @@ export type Model = {
   prompt: { label: string; input: Input; purpose: "add" | "query" } | null;
   help: boolean;
   search: SearchOverlay | null;
-  /** Wide layout: whether the right pane has the focus. */
   right: boolean;
-  /** Pages whose data changed since they were read. */
   stale: Set<PageId>;
   /** What `status --json` said: whether the store is set up, the project. */
   store: { initialised: boolean; project: string | null; documents: number } | null;
-  /** taskstate's state file, from `taskstate where --json`. */
   taskstateState: string | null;
   taskstateRuns: string | null;
   audit: Audit[];
@@ -248,11 +240,10 @@ export type Model = {
   sessions: SessionsPage;
   agents: AgentsPage;
   doctor: DoctorPage;
-  /** The model paths, from the environment (only whether each is set and the endpoint's host). */
+  /** Only whether each is set and the endpoint's host. */
   models: { decide: string | null; extract: string | null; embed: string | null };
 };
 
-/** Every string in value with sanitize applied, at any depth: what each answer goes through before it is kept. */
 export function sanitizeDeep<T>(value: T): T {
   if (typeof value === "string") return sanitize(value) as T;
   if (Array.isArray(value)) return value.map((item) => sanitizeDeep(item)) as T;

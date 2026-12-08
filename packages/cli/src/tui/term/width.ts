@@ -1,10 +1,6 @@
-// Display width of terminal text: grapheme clusters (Intl.Segmenter), East Asian Wide and Fullwidth as two columns,
-// emoji sequences as two, combining marks and format characters as none, and East Asian Ambiguous characters
-// (◆◇◎●◯ ─│ and the like) as the width the terminal was measured to draw them (term.ts asks it with a cursor
-// position report). sliceColumns never cuts a wide character in half: a cluster crossing an edge becomes a space.
+// East Asian Ambiguous characters (◆◇◎●◯ ─│ and the like) take the width the terminal was measured to draw them.
 // Imports nothing but the language itself, so the kernel under term/ stays free of the product.
 
-/** How wide this terminal draws East Asian Ambiguous characters: 1 (most terminals) or 2 (CJK-configured ones). */
 export type Ambiguous = 1 | 2;
 
 const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
@@ -12,7 +8,7 @@ const ZERO = /^[\p{Mn}\p{Me}\p{Cf}\u200B]+$/u;
 const EMOJI = /\p{Extended_Pictographic}|\p{Regional_Indicator}/u;
 const EMOJI_PRESENTATION = /\p{Emoji_Presentation}/u;
 
-/** East Asian Wide and Fullwidth ranges (Unicode 16, merged), sorted, as [first, last] code points. */
+/** Unicode 16, merged. */
 const WIDE: readonly (readonly [number, number])[] = [
   [0x1100, 0x115f],
   [0x231a, 0x231b],
@@ -78,7 +74,7 @@ const WIDE: readonly (readonly [number, number])[] = [
   [0x30000, 0x3fffd],
 ];
 
-/** East Asian Ambiguous ranges that this interface draws or that commonly appear in text, as [first, last]. */
+/** Only those this interface draws or that commonly appear in text. */
 const AMBIGUOUS: readonly (readonly [number, number])[] = [
   [0x00a1, 0x00a1],
   [0x00a7, 0x00a8],
@@ -158,7 +154,7 @@ function inRanges(cp: number, ranges: readonly (readonly [number, number])[]): b
   return false;
 }
 
-/** The columns one grapheme cluster takes: 0, 1 or 2. Control characters count 0 (sanitize removes them first). */
+/** Control characters count 0: sanitize removes them first. */
 function clusterWidth(cluster: string, ambiguous: Ambiguous): 0 | 1 | 2 {
   const cp = cluster.codePointAt(0) ?? 0;
   if (cp < 0x20 || (cp >= 0x7f && cp < 0xa0)) return 0;
@@ -172,7 +168,6 @@ function clusterWidth(cluster: string, ambiguous: Ambiguous): 0 | 1 | 2 {
   return 1;
 }
 
-/** The grapheme clusters of text with their widths. */
 export function clusters(text: string, ambiguous: Ambiguous): { text: string; width: 0 | 1 | 2 }[] {
   const out: { text: string; width: 0 | 1 | 2 }[] = [];
   for (const { segment } of segmenter.segment(text))
@@ -180,7 +175,6 @@ export function clusters(text: string, ambiguous: Ambiguous): { text: string; wi
   return out;
 }
 
-/** The columns text takes on this terminal. */
 export function displayWidth(text: string, ambiguous: Ambiguous): number {
   // ASCII fast path: most of what an interface draws.
   if (/^[ -~]*$/u.test(text)) return text.length;
@@ -189,10 +183,7 @@ export function displayWidth(text: string, ambiguous: Ambiguous): number {
   return width;
 }
 
-/**
- * The part of text from column start, width columns wide at most. A wide cluster crossing either edge becomes a
- * space, so the result never holds half a character; it may be narrower than width when text ends first.
- */
+/** A wide cluster crossing either edge becomes a space, so the result never holds half a character. */
 export function sliceColumns(text: string, start: number, width: number, ambiguous: Ambiguous): string {
   let col = 0;
   let out = "";
@@ -220,7 +211,6 @@ export function sliceColumns(text: string, start: number, width: number, ambiguo
   return out;
 }
 
-/** text cut or padded with spaces to exactly width columns; a cut text ends in `…` when ellipsis is true. */
 export function fit(text: string, width: number, ambiguous: Ambiguous, ellipsis = true): string {
   if (width <= 0) return "";
   const have = displayWidth(text, ambiguous);
@@ -232,16 +222,11 @@ export function fit(text: string, width: number, ambiguous: Ambiguous, ellipsis 
   return pad(`${cut}…`, width, ambiguous);
 }
 
-/** text padded with spaces on the right to width columns (unchanged when it is already as wide or wider). */
 function pad(text: string, width: number, ambiguous: Ambiguous): string {
   const have = displayWidth(text, ambiguous);
   return have >= width ? text : text + " ".repeat(width - have);
 }
 
-/**
- * text broken into lines of at most width columns: at spaces when a word fits, inside a word (between clusters,
- * never inside one) when it does not; CJK text breaks between any two characters. Newlines in text start new lines.
- */
 export function wrap(text: string, width: number, ambiguous: Ambiguous): string[] {
   if (width <= 0) return [];
   const lines: string[] = [];
@@ -279,11 +264,9 @@ export function wrap(text: string, width: number, ambiguous: Ambiguous): string[
 const CONTROL = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu;
 
 /**
- * Untrusted text made safe to draw: C0, C1 and DEL control characters and the bidirectional overrides and isolates
- * become `?`, a tab a space, CR LF and a lone CR a newline. Newlines are kept for the wrapping views (a session's
- * entries, a claim) to break lines at; a row that draws text on one line shows each as a space (screen.ts). So a
+ * Newlines are kept for the wrapping views to break lines at; a one-line row shows each as a space (screen.ts). So a
  * session's text, a claim, a gap's command or a file name can never move the cursor, set the clipboard (OSC 52),
- * retitle the window, reset the terminal or reverse how a path reads. Lone surrogates become U+FFFD. Pure.
+ * retitle the window, reset the terminal or reverse how a path reads.
  */
 export function sanitize(text: string): string {
   return String(text).toWellFormed().replace(/\r\n?/gu, "\n").replace(/\t/gu, " ").replace(CONTROL, "?");
