@@ -1,6 +1,6 @@
 # Synthetic tests for freeze_candidates.py, score_candidates.py and tune_threshold.py.
 # Everything runs on temporary directories: the CLI search is a stub, and the scoring backend is an HTTP server bound
-# to an ephemeral 127.0.0.1 port inside this process. No corpus, store, gateway or model is touched.
+# to an ephemeral 127.0.0.1 port inside this process. No corpus, store, reranker or model is touched.
 import contextlib
 import hashlib
 import http.server
@@ -284,7 +284,7 @@ def write_freeze(directory, pools, kinds=None):
     return directory
 
 
-def write_scores(path, values, model='m-1', backend='gateway', query='zh'):
+def write_scores(path, values, model='m-1', backend='rerank', query='zh'):
     """values: {(question id, key): score or an error string}."""
     rows = []
     for n, ((qid, key), value) in enumerate(values.items()):
@@ -336,11 +336,11 @@ class FakeBackend:
 SECRET = 'sentinel-key-6f1d'
 
 
-def gateway_answer(path, body):
-    """Score a passage by its key so tests know every expected score."""
-    passage = json.loads(body)['state']['passages']['p0']['passage']
-    key = passage.split()[1]
-    return 200, json.dumps({'answers': {'p0': {'noul': int(key[1:]) / 10}}, 'usage': {'input_tokens': 321}}).encode()
+def rerank_answer(path, body):
+    """Score each passage by its key so tests know every expected score."""
+    keys = [document.split('\n')[2].split()[1] for document in json.loads(body)['documents']]
+    results = [{'index': index, 'relevance_score': int(key[1:]) / 10} for index, key in enumerate(keys)]
+    return 200, json.dumps({'results': results, 'usage': {'input_tokens': 321}}).encode()
 
 
 class ScoreTests(unittest.TestCase):
@@ -353,14 +353,14 @@ class ScoreTests(unittest.TestCase):
             'r002': [('k3', False), ('k4', True)]})
         self.scores = self.freeze / 'scores-arm.jsonl'
 
-    def backend(self, respond=gateway_answer):
+    def backend(self, respond=rerank_answer):
         server = FakeBackend(respond)
         self.addCleanup(server.close)
         return server
 
     def run_score(self, *argv, url=None, env=None):
         command = [sys.executable, '-I', str(TOOLS / 'score_candidates.py'), str(self.freeze), '--name', 'arm',
-                   '--backend', 'gateway', '--query', 'zh', '--model', 'judge-1', *argv]
+                   '--query', 'zh', '--model', 'judge-1', *argv]
         if url:
             command += ['--url', url]
         environ = {k: v for k, v in os.environ.items() if not k.startswith('EVAL_SCORE')}
@@ -373,23 +373,21 @@ class ScoreTests(unittest.TestCase):
 
     def test_dry_run_sends_nothing(self):
         server = self.backend()
-        result = self.run_score(url=server.url + '/v1/judge')
+        result = self.run_score(url=server.url + '/v1/rerank')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(server.requests, [])
         self.assertFalse(self.scores.exists())
         self.assertIn('dry run', result.stdout)
-        self.assertIn('requests 4', result.stdout, 'four open candidates, one request each')
+        self.assertIn('requests 2', result.stdout, 'one request per question')
         self.assertIn('skipped (not open) 1', result.stdout)
         self.assertIn('estimated input tokens', result.stdout)
         self.assertIn('estimate:', result.stdout, 'the estimate states its method')
-        rerank = self.run_score('--backend', 'rerank')
-        self.assertIn('requests 2', rerank.stdout, 'one request per question')
 
     def test_send_requires_max_calls(self):
         server = self.backend()
         for argv in (('--send',), ('--send', '--max-calls', '0')):
             with self.subTest(argv=argv):
-                result = self.run_score(*argv, url=server.url + '/v1/judge')
+                result = self.run_score(*argv, url=server.url + '/v1/rerank')
                 self.assertEqual(result.returncode, 2)
                 self.assertIn('--max-calls', result.stderr)
         self.assertEqual(server.requests, [])
@@ -397,30 +395,30 @@ class ScoreTests(unittest.TestCase):
 
     def test_cap_and_resume(self):
         server = self.backend()
-        url = server.url + '/v1/judge'
-        result = self.run_score('--send', '--max-calls', '2', url=url)
+        url = server.url + '/v1/rerank'
+        result = self.run_score('--send', '--max-calls', '1', url=url)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(server.requests), 2)
+        self.assertEqual(len(server.requests), 1)
         self.assertEqual(len(read_jsonl(self.scores)), 2)
         result = self.run_score('--send', '--max-calls', '10', url=url)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(server.requests), 4)
+        self.assertEqual(len(server.requests), 2)
         rows = read_jsonl(self.scores)
         self.assertEqual(sorted((r['id'], r['key']) for r in rows),
                          [('r001', 'k1'), ('r001', 'k2'), ('r002', 'k3'), ('r002', 'k4')])
         self.assertEqual({(r['key'], r['score']) for r in rows}, {('k1', 0.1), ('k2', 0.2), ('k3', 0.3), ('k4', 0.4)})
         for row in rows:
             self.assertEqual((row['backend'], row['model'], row['query'], row['input_tokens']),
-                             ('gateway', 'judge-1', 'zh', 321))
+                             ('rerank', 'judge-1', 'zh', 321))
             self.assertIsInstance(row['ms'], int)
         result = self.run_score('--send', '--max-calls', '10', url=url)
-        self.assertEqual(len(server.requests), 4, 'scored candidates are never sent again')
+        self.assertEqual(len(server.requests), 2, 'scored candidates are never sent again')
         self.assertIn('requests 0', result.stdout)
         self.assertNotIn('k9', {r['key'] for r in rows}, 'only open passages are sent')
 
     def test_resume_refuses_a_different_arm_configuration(self):
         server = self.backend()
-        url = server.url + '/v1/judge'
+        url = server.url + '/v1/rerank'
         self.run_score('--send', '--max-calls', '1', url=url)
         result = self.run_score('--send', '--max-calls', '5', '--model', 'judge-2', url=url)
         self.assertNotEqual(result.returncode, 0)
@@ -428,26 +426,20 @@ class ScoreTests(unittest.TestCase):
 
     def test_resume_refuses_a_saved_backend_the_kit_does_not_write(self):
         server = self.backend()
-        write_scores(self.scores, {('r001', 'k1'): 0.5}, model='judge-1', backend='retired')
-        result = self.run_score('--send', '--max-calls', '5', url=server.url + '/v1/judge')
+        write_scores(self.scores, {('r001', 'k1'): 0.5}, model='judge-1', backend='gateway')
+        result = self.run_score('--send', '--max-calls', '5', url=server.url + '/v1/rerank')
         self.assertEqual(result.returncode, 1)
-        self.assertIn("scores-arm.jsonl:1: backend 'retired' is not one this kit writes (gateway or rerank)",
+        self.assertIn("scores-arm.jsonl:1: backend 'gateway' is not one this kit writes (rerank)",
                       result.stderr)
         self.assertEqual(server.requests, [])
 
-    def test_gateway_request_and_key(self):
+    def test_request_and_key(self):
         server = self.backend()
-        self.run_score('--send', '--max-calls', '1', url=server.url + '/v1/judge')
+        self.run_score('--send', '--max-calls', '1', url=server.url + '/v1/rerank')
         request = server.requests[0]
-        self.assertEqual(request['path'], '/v1/judge')
+        self.assertEqual(request['path'], '/v1/rerank')
         self.assertEqual(request['headers']['authorization'], f'Bearer {SECRET}')
         self.assertEqual(request['headers']['content-type'], 'application/json')
-        body = json.loads(request['body'])
-        self.assertEqual(body, {'model': 'judge-1',
-                                'state': {'query': '问题 r001',
-                                          'passages': {'p0': {'document': 'Title k1', 'section': 'H1 > k1',
-                                                              'passage': 'passage k1 中文'}}},
-                                'questions': {'p0': {'type': 'noul', 'instructions': score.JUDGE_QUESTION}}})
 
     def questions_file(self, change=None):
         """Write a questions.jsonl matching the freeze, with en 'English <id>'; change(rows) edits it first."""
@@ -466,7 +458,7 @@ class ScoreTests(unittest.TestCase):
                 server = self.backend()
                 self.scores.unlink(missing_ok=True)
                 self.run_score('--send', '--max-calls', '1', '--query', form, '--questions', questions, url=server.url)
-                self.assertEqual(json.loads(server.requests[0]['body'])['state']['query'], expected)
+                self.assertEqual(json.loads(server.requests[0]['body'])['query'], expected)
                 self.assertEqual(read_jsonl(self.scores)[0]['query'], form)
 
     def test_query_en_needs_a_matching_questions_file(self):
@@ -499,16 +491,16 @@ class ScoreTests(unittest.TestCase):
             'const { query, hit } = JSON.parse(input); const seen = [];\n'
             'const found = { hits: [hit], stale: false, dropped: 0 };\n'
             'await finishLibrarySearch({ found, fallback: found, limit: 8, query, wanted: true }, {\n'
-            '  env: { AGENT_WHISKER_RERANK_URL: "http://synthetic.invalid/v1/judge",\n'
+            '  env: { AGENT_WHISKER_RERANK_URL: "http://synthetic.invalid/v1/rerank",\n'
             '         AGENT_WHISKER_RERANK_MODEL: "judge-1", AGENT_WHISKER_RERANK_KEY: "k" }, now: () => 0,\n'
             '  fetch: async (url, init) => { seen.push(init.body);\n'
-            '    return { status: 200, text: async () => \'{"answers":{"p0":{"noul":0.5}}}\' }; } });\n'
+            '    return { status: 200, text: async () => \'{"results":[{"index":0,"relevance_score":0.5}]}\' }; } });\n'
             'process.stdout.write(seen[0]);\n')
         node = subprocess.run(['node', '--input-type=module', '-e', script], input=json.dumps({'query': query, 'hit': tricky}),
                               capture_output=True, encoding='utf-8', timeout=60, cwd=REPO)
         self.assertEqual(node.returncode, 0, node.stderr)
         candidate = {'title': tricky['title'], 'headings': tricky['headings'], 'text': tricky['text']}
-        self.assertEqual(score.gateway_body('judge-1', query, candidate), node.stdout.encode('utf-8'))
+        self.assertEqual(score.rerank_body('judge-1', query, [candidate]), node.stdout.encode('utf-8'))
 
     def test_rerank_protocol(self):
         def answer(path, body):
@@ -517,7 +509,7 @@ class ScoreTests(unittest.TestCase):
             return 200, json.dumps({'results': results, 'usage': {'input_tokens': 77}}).encode()
 
         server = self.backend(answer)
-        result = self.run_score('--send', '--max-calls', '5', '--backend', 'rerank', url=server.url + '/v1/rerank')
+        result = self.run_score('--send', '--max-calls', '5', url=server.url + '/v1/rerank')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(server.requests), 2)
         body = json.loads(server.requests[0]['body'])
@@ -529,11 +521,10 @@ class ScoreTests(unittest.TestCase):
         self.assertEqual(rows['k1']['backend'], 'rerank')
 
     def test_failures_are_recorded_without_scores_and_retried(self):
-        broken = {'k1': (500, b'{}'), 'k2': (200, b'not json'), 'k3': (200, b'{"answers":{"p0":{"noul":1.5}}}')}
+        broken = {'问题 r001': (500, b'{}')}
 
         def answer(path, body):
-            key = json.loads(body)['state']['passages']['p0']['passage'].split()[1]
-            return broken.get(key) or gateway_answer(path, body)
+            return broken.get(json.loads(body)['query']) or rerank_answer(path, body)
 
         server = self.backend(answer)
         url = server.url
@@ -541,16 +532,14 @@ class ScoreTests(unittest.TestCase):
         result = self.run_score('--send', '--max-calls', '10', '--concurrency', '2', url=url)
         self.assertEqual(result.returncode, 1)
         rows = {r['key']: r for r in read_jsonl(self.scores)}
-        self.assertEqual(rows['k1']['error'], 'HTTP 500')
-        self.assertTrue(rows['k2']['error'].startswith('malformed'))
-        self.assertTrue(rows['k3']['error'].startswith('malformed'))
-        for key in ('k1', 'k2', 'k3'):
+        for key in ('k1', 'k2'):
+            self.assertEqual(rows[key]['error'], 'HTTP 500')
             self.assertNotIn('score', rows[key])
         self.assertEqual(rows['k4']['score'], 0.4)
         broken.clear()
         result = self.run_score('--send', '--max-calls', '10', url=url)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(server.requests), 7, 'only the three failures are sent again')
+        self.assertEqual(len(server.requests), 3, 'only the failed request is sent again')
         scored = {r['key']: r['score'] for r in read_jsonl(self.scores) if 'score' in r}
         self.assertEqual(scored, {'k1': 0.1, 'k2': 0.2, 'k3': 0.3, 'k4': 0.4})
 
@@ -562,14 +551,14 @@ class ScoreTests(unittest.TestCase):
             with self.subTest(payload=payload):
                 server = self.backend(lambda path, body, p=payload: (200, json.dumps(p).encode()))
                 self.scores.unlink(missing_ok=True)
-                result = self.run_score('--send', '--max-calls', '1', '--backend', 'rerank', url=server.url)
+                result = self.run_score('--send', '--max-calls', '1', url=server.url)
                 self.assertEqual(result.returncode, 1)
                 rows = read_jsonl(self.scores)
                 self.assertTrue(rows)
                 self.assertTrue(all('score' not in r and r['error'].startswith('malformed') for r in rows))
         server = self.backend(lambda path, body: (200, json.dumps({'results': [{'index': 1, 'relevance_score': 0.3}]}).encode()))
         self.scores.unlink()
-        self.run_score('--send', '--max-calls', '1', '--backend', 'rerank', url=server.url)
+        self.run_score('--send', '--max-calls', '1', url=server.url)
         rows = {r['key']: r for r in read_jsonl(self.scores)}
         self.assertEqual(rows['k2']['score'], 0.3)
         self.assertEqual(rows['k1']['error'], 'missing from response')
@@ -585,7 +574,7 @@ class ScoreTests(unittest.TestCase):
         for argv in (('--send', '--max-calls', '1'), ('--send', '--max-calls', '1', '--url', 'http://127.0.0.1:9')):
             with self.subTest(argv=argv):
                 command = [sys.executable, '-I', str(TOOLS / 'score_candidates.py'), str(self.freeze), '--name', 'arm',
-                           '--backend', 'gateway', '--query', 'zh', *argv]
+                           '--query', 'zh', *argv]
                 environ = {k: v for k, v in os.environ.items() if not k.startswith('EVAL_SCORE')}
                 result = subprocess.run(command, capture_output=True, text=True, env=environ, timeout=60)
                 self.assertEqual(result.returncode, 2)
@@ -830,7 +819,7 @@ class TuneTests(unittest.TestCase):
         with self.assertRaises(SystemExit) as raised:
             tune.load_arm(path, data)
         self.assertEqual(str(raised.exception),
-                         "scores-x.jsonl:1: backend 'retired' is not one this kit writes (gateway or rerank)")
+                         "scores-x.jsonl:1: backend 'retired' is not one this kit writes (rerank)")
         self.assertEqual(tune.BACKENDS, score.BACKENDS)
 
     def test_a_scores_file_that_does_not_exist_is_refused_in_one_line(self):

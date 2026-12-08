@@ -382,16 +382,9 @@ test("MCP rerank: false returns the first limit passages with text and sends not
   assert.match(bad.text, /^InvalidArgument: argument 'rerank' must be true or false$/);
 });
 
-test("library_search passes the question or the first keyword phrasing to both judge stages", async (t) => {
+test("library_search passes the question or the first keyword phrasing to the judge", async (t) => {
   const lib = library(t);
-  const host = lib.host(lib.alpha.dir, {
-    env: {
-      ...TEST_RERANK_ENV,
-      AGENT_WHISKER_RERANK_CHOICE_URL: "https://judge.test/v1/final",
-      AGENT_WHISKER_RERANK_CHOICE_MODEL: "test/choice",
-    },
-    fetch: judgeFetch(() => 0.9),
-  });
+  const host = lib.host(lib.alpha.dir, { env: TEST_RERANK_ENV, fetch: judgeFetch(() => 0.9) });
   const server = startServer(t, host);
   await server.initialize();
   const queries = ["lantern", "umbrella"];
@@ -399,12 +392,9 @@ test("library_search passes the question or the first keyword phrasing to both j
     const before = host.fetches.length;
     const outcome = await server.call("library_search", { question, queries });
     assert.equal(outcome.isError, false, outcome.text);
-    const requests = host.fetches
-      .slice(before)
-      .map(({ body }) => JSON.parse(body) as { state: { query: string }; questions: { best?: { type: string } } });
-    assert.ok(requests.length > 1);
-    assert.equal(requests.at(-1)?.questions.best?.type, "choice");
-    for (const { state } of requests) assert.equal(state.query, question?.trim() || queries[0]);
+    const requests = host.fetches.slice(before).map(({ body }) => JSON.parse(body) as { query: string });
+    assert.ok(requests.length > 0);
+    for (const { query } of requests) assert.equal(query, question?.trim() || queries[0]);
     const { note } = outcome.value as Passages;
     if (question?.trim()) assert.equal(note, undefined);
     else assert.match(note ?? "", /^No question was given, so the judge ranked by queries\[0\]\./);

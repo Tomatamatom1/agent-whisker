@@ -45,7 +45,7 @@ import time
 REPO = Path(__file__).resolve().parents[3]
 FOLDS = 5
 # score_candidates.py's BACKENDS: the backends a score row may name.
-BACKENDS = ('gateway', 'rerank')
+BACKENDS = ('rerank',)
 CLIP = 1e-6
 EPSILON = 1e-9
 

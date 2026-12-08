@@ -42,7 +42,7 @@ const PROGRAM_HOMES = new Map(
 
 /**
  * The settings the launcher carries besides the agent list, in the order it writes them: the rerank switch, URL, model
- * and threshold, the second stage's URL and model and the loopback tier switch, the extraction switch, URL and model,
+ * and threshold and the loopback tier switch, the extraction switch, URL and model,
  * the semantic stage's URL, model, loopback tier switch and its two templates, the library description, folder switch
  * and whisker line, the key-store selection, and any custom session roots. The launcher carries key-store selection,
  * not the keys themselves: neither RERANK_ENV.key nor EXTRACT_ENV.key. The semantic stage has no key to leave out: it
@@ -53,8 +53,6 @@ export const CARRIED = [
   RERANK_ENV.url,
   RERANK_ENV.model,
   RERANK_ENV.threshold,
-  RERANK_ENV.choiceUrl,
-  RERANK_ENV.choiceModel,
   RERANK_ENV.local,
   EXTRACT_ENV.enabled,
   EXTRACT_ENV.url,
@@ -223,7 +221,7 @@ function queryCredential(url: string | undefined): string | null {
 
 /**
  * A URL the launcher may carry: its variable, what the texts call it, and what to do instead of a credential in it (the
- * tail of install's refusal and doctor's warning, after "set <name> to the address without ..."). The rerank URLs have a
+ * tail of install's refusal and doctor's warning, after "set <name> to the address without ..."). The rerank URL has a
  * key, which install keeps in the key store; the semantic stage sends none, so its URL needs an address that needs none.
  */
 type LauncherUrl = { name: string; what: string; instead: string; queryNote?: string };
@@ -238,7 +236,6 @@ const EXTRACT_KEY_INSTEAD = `, and give any key in ${EXTRACT_ENV.key} at runtime
 /** The URLs the launcher may carry, each with what its texts call it, in the order they are looked at. */
 export const LAUNCHER_URLS: readonly LauncherUrl[] = [
   { name: RERANK_ENV.url, what: "a rerank URL", instead: RERANK_KEY_INSTEAD, queryNote: RERANK_KEY_SENT },
-  { name: RERANK_ENV.choiceUrl, what: "a rerank choice URL", instead: RERANK_KEY_INSTEAD, queryNote: RERANK_KEY_SENT },
   { name: EXTRACT_ENV.url, what: "an extraction URL", instead: EXTRACT_KEY_INSTEAD, queryNote: RERANK_KEY_SENT },
   {
     name: EMBED_ENV.url,
@@ -252,8 +249,8 @@ const queryCredentialFix = ({ name, instead, queryNote = "" }: LauncherUrl) =>
   `set ${name} to the address without that parameter${instead}${queryNote}`;
 
 /**
- * Why the launcher may not carry a URL it would carry (LAUNCHER_URLS in order: RERANK_ENV.url, RERANK_ENV.choiceUrl,
- * then EMBED_ENV.url; each the installing environment's when set, else the earlier launcher's kept value, as
+ * Why the launcher may not carry a URL it would carry (LAUNCHER_URLS in order: RERANK_ENV.url, EXTRACT_ENV.url, then
+ * EMBED_ENV.url; each the installing environment's when set, else the earlier launcher's kept value, as
  * wrapperContent picks it): null when none holds a user name or password and, when it is the installing environment's,
  * no credential in its query (queryCredential); otherwise the step's detail and refusal for the first that does. The
  * launcher is readable by every local user (0755), so a credential in a URL would be too; a rerank key goes through

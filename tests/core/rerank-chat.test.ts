@@ -1,8 +1,8 @@
 // Tests the chat request format (a URL whose path ends in /chat/completions, as DeepSeek's) with synthetic documents
 // and a fake chat endpoint: how the URL and its fragment choose the effort, the request body, the frozen system prompt,
 // the cache-friendly order of the passages, the json answer and its mapping to scores, the one retry, every fallback,
-// the doctor probe; and, beside it, the choice final's none verdict, the question a call without one is judged by and
-// the query a long question stands in as. No test reaches the network.
+// the doctor probe, the batches of a deeper pool; and, beside it, the question a call without one is judged by. No test
+// reaches the network.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
@@ -18,7 +18,6 @@ import {
 } from "../../packages/core/src/rerank.ts";
 import type { SearchHit } from "../../packages/core/src/search.ts";
 import type { Store } from "../../packages/core/src/store.ts";
-import { TEST_RERANK_ENV } from "../helpers/fake-gateway.ts";
 import { type FakeHost, fakeHost } from "../helpers/fake-host.ts";
 import { ingestScoped, setupSearch } from "./search-helpers.ts";
 
@@ -240,7 +239,7 @@ test("#none disables thinking at temperature 0 with 256 tokens; #low and #max se
   }
 });
 
-test("a chat URL with another fragment, a choice stage, or LOCAL to a remote address sends nothing", async (t) => {
+test("a chat URL with another fragment, or LOCAL to a remote address, sends nothing", async (t) => {
   const { dir, store } = setupSearch(t);
   ingestLamps(store, dir, 2);
   const refused = async (env: Record<string, string>) => {
@@ -257,21 +256,6 @@ test("a chat URL with another fragment, a choice stage, or LOCAL to a remote add
   for (const fragment of ["#choice", "#parallel", "#foo"]) {
     assert.match(await refused({ AGENT_WHISKER_RERANK_URL: `${CHAT_URL}${fragment}` }), /#none, #low, #high or #max/u);
   }
-  assert.match(
-    await refused({
-      AGENT_WHISKER_RERANK_CHOICE_URL: "http://127.0.0.1:18190/v1/systemone",
-      AGENT_WHISKER_RERANK_CHOICE_MODEL: "clef",
-    }),
-    /AGENT_WHISKER_RERANK_CHOICE_URL/u,
-  );
-  assert.match(
-    await refused({
-      ...TEST_RERANK_ENV,
-      AGENT_WHISKER_RERANK_CHOICE_URL: CHAT_URL,
-      AGENT_WHISKER_RERANK_CHOICE_MODEL: "deepseek-flash",
-    }),
-    /must be a judge gateway, not a chat endpoint/u,
-  );
   assert.equal(
     await refused({
       AGENT_WHISKER_RERANK_URL: "https://api.deepseek.com/chat/completions",
@@ -644,112 +628,53 @@ test("doctor's probe sends the same system prompt and reports the chat format an
 });
 
 // ---------------------------------------------------------------------------
-// The choice final's none verdict (a judge gateway)
+// A pool past 20
 // ---------------------------------------------------------------------------
 
-test("a none verdict keeps every passing passage under the threshold, not only the eight finalists", async (t) => {
+// A deeper pool goes in batches of 20. A later batch that fails leaves the first batch's judgment and its own candidates
+// unread; a loopback endpoint gets one batch at a time and no more once one fails.
+test("a pool past 20 goes in batches, and a later batch that fails leaves its candidates unread", async (t) => {
   const { dir, store } = setupSearch(t);
-  ingestLamps(store, dir, 20);
-  for (const none of [0.5, 0.79, 0.9]) {
-    const host = fakeHost({
-      homeDir: dir,
-      env: TEST_RERANK_ENV,
-      fetch: async (_url, { body }) => {
-        const batch = JSON.parse(body) as {
-          state: { passages: Record<string, unknown> };
-          questions: { best?: unknown };
-        };
-        const keys = Object.keys(batch.state.passages);
-        if (batch.questions.best) {
-          const rest = (1 - none) / keys.length;
-          return Response.json({
-            answers: {
-              best: { choice: "none", probabilities: { ...Object.fromEntries(keys.map((key) => [key, rest])), none } },
-            },
-          });
-        }
-        return Response.json({ answers: Object.fromEntries(keys.map((key) => [key, { noul: 0.97 }])) });
-      },
-    });
-    const result = await passages(store, host, { limit: 20 });
-    assert.equal(result.confident, false, `none ${none}: no passage outside the finals leapfrogs them`);
-    assert.deepEqual(result.hits, []);
-    for (const item of result.more ?? []) assert.ok((item.relevance ?? 1) < 0.5, `${item.relevance}`);
+  ingestLamps(store, dir, 45);
+  const before = baseline(store).map((hit) => markerIn(hit.text));
+  const scored = (view: ChatView): ChatReply => {
+    const markers = Object.values(view.markers);
+    if (markers.includes(before[20] ?? "")) return { status: 400 };
+    return { content: answerBy(view, markers[0] ?? "none", 0, Object.fromEntries(markers.map((name) => [name, 80]))) };
+  };
+  const remote = chatHost(dir, chatFetch(scored));
+  const result = await passages(store, remote, { limit: 45 });
+  assert.deepEqual(
+    remote.fetches.map((sent) => viewOf(sent.body).tags.length),
+    [20, 20, 5],
+  );
+  assert.ok(result.rerank.applied);
+  assert.equal(result.rerank.candidates, 25);
+  assert.equal(result.rerank.unsent, 20);
+  const judged = new Set([...before.slice(0, 20), ...before.slice(40)]);
+  assert.deepEqual(new Set(markersOf(result)), new Set(before), "every candidate is still returned");
+  for (const item of [...result.hits, ...(result.more ?? [])]) {
+    const name = "text" in item ? markerIn(item.text) : markerIn(item.source);
+    assert.equal(item.relevance !== null, judged.has(name), name);
   }
-});
 
-test("a final none at threshold 0 leaves two or more gateway passages unsure, never confident", async (t) => {
-  const { dir, store } = setupSearch(t);
-  ingestLamps(store, dir, 3);
-  let finals = 0;
-  const host = fakeHost({
-    homeDir: dir,
-    env: { ...TEST_RERANK_ENV, AGENT_WHISKER_RERANK_THRESHOLD: "0" },
-    fetch: async (_url, { body }) => {
-      const batch = JSON.parse(body) as {
-        state: { passages: Record<string, unknown> };
-        questions: { best?: unknown };
-      };
-      const keys = Object.keys(batch.state.passages);
-      if (batch.questions.best) {
-        finals++;
-        const rest = 0.1 / keys.length;
-        return Response.json({
-          answers: {
-            best: {
-              choice: "none",
-              probabilities: { ...Object.fromEntries(keys.map((key) => [key, rest])), none: 0.9 },
-            },
-          },
-        });
-      }
-      return Response.json({ answers: Object.fromEntries(keys.map((key) => [key, { noul: 0.9 }])) });
-    },
-  });
-  const result = await passages(store, host);
-  assert.equal(finals, 1, "the final ran over the passing passages");
-  assert.equal(result.rerank.applied, true);
-  assert.equal(result.confident, false);
-  assert.deepEqual(result.hits, []);
-  assert.equal(result.more?.length, 3);
-  for (const item of result.more ?? []) assert.ok((item.relevance ?? 0) < 0, `${item.relevance}`);
-});
-
-test("a #choice final none rejects all ten passages advancing from two slices, not only its eight finalists", async (t) => {
-  const { dir, store } = setupSearch(t);
-  ingestLamps(store, dir, 20);
-  for (const threshold of ["0.5", "0"]) {
-    const sent: number[] = [];
-    const host = fakeHost({
-      homeDir: dir,
-      env: {
-        ...TEST_RERANK_ENV,
-        AGENT_WHISKER_RERANK_URL: `${TEST_RERANK_ENV.AGENT_WHISKER_RERANK_URL}#choice`,
-        AGENT_WHISKER_RERANK_THRESHOLD: threshold,
-      },
-      fetch: async (_url, { body }) => {
-        const batch = JSON.parse(body) as { state: { passages: Record<string, unknown> } };
-        const keys = Object.keys(batch.state.passages);
-        sent.push(keys.length);
-        // A slice of ten advances its first five (each at 0.15); the final of eight answers none with certainty.
-        const probabilities =
-          keys.length === 8
-            ? { ...Object.fromEntries(keys.map((key) => [key, 0])), none: 1 }
-            : { ...Object.fromEntries(keys.map((key, i) => [key, i < 5 ? 0.15 : 0])), none: 0.25 };
-        return Response.json({
-          answers: { best: { choice: keys.length === 8 ? "none" : keys[0], probabilities } },
-        });
-      },
-    });
-    const result = await passages(store, host, { limit: 20 });
-    assert.deepEqual(sent, [10, 10, 8], `threshold ${threshold}: two slices of ten, a final of eight`);
-    assert.equal(result.rerank.applied, true);
-    assert.equal(result.confident, false, `threshold ${threshold}: the two non-finalists do not leapfrog`);
-    assert.deepEqual(result.hits, []);
-    for (const item of result.more ?? []) {
-      assert.ok((item.relevance ?? 1) < Number(threshold), `threshold ${threshold}: ${item.relevance}`);
-    }
-  }
+  const local = { AGENT_WHISKER_RERANK_URL: "http://127.0.0.1:9/chat/completions" };
+  const down = chatHost(
+    dir,
+    chatFetch(() => ({ status: 400 })),
+    local,
+  );
+  assert.equal((await passages(store, down, { limit: 45 })).rerank.applied, false);
+  assert.equal(down.fetches.length, 1);
+  const half = chatHost(
+    dir,
+    chatFetch((view, nth) => (nth === 0 ? scored(view) : { status: 400 })),
+    local,
+  );
+  const kept = await passages(store, half, { limit: 45 });
+  assert.equal(half.fetches.length, 2);
+  assert.equal(kept.rerank.applied && kept.rerank.candidates, 20);
+  assert.equal(kept.rerank.applied && kept.rerank.unsent, 25);
 });
 
 // ---------------------------------------------------------------------------

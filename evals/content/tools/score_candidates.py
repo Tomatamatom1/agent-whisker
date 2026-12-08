@@ -1,6 +1,6 @@
 """Score frozen candidates with one model arm and save every score, so thresholds can be tuned without new calls.
 
-python3 -I score_candidates.py <freeze-dir> --name NAME --backend gateway|rerank --query zh|en|agent|both
+python3 -I score_candidates.py <freeze-dir> --name NAME --query zh|en|agent|both
     [--questions questions.jsonl] [--model MODEL] [--url URL] [--key-env VAR] [--concurrency 8] [--timeout 20]
     [--send --max-calls N]
 
@@ -10,24 +10,21 @@ N requests. Real sends use the owner's quota and need the owner's approval first
 
 Resumable: an (id, key) pair that already has a score in <freeze-dir>/scores-NAME.jsonl is never sent again. A failed
 call is recorded with its reason and without a score, and the next run retries it. Every row of one file must share
-backend, model and query form. Only open-tier passages are sent, as in packages/core/src/rerank.ts. The first request
-goes alone; if the backend is unreachable or answers 4xx, the run stops there, as rerank.ts does.
+model and query form. Only open-tier passages are sent, as in packages/core/src/rerank.ts. The first request goes
+alone; if the server is unreachable or answers 4xx, the run stops there, as rerank.ts does.
 
-Backends (URL and model from --url/--model or EVAL_SCORE_URL/EVAL_SCORE_MODEL):
-  gateway    the judge gateway's request, as rerank.ts sends it byte for byte for one candidate: state {query,
-             passages: {p0: {document, section, passage}}} and one noul question p0; reads answers.p0.noul (0 to 1)
-             and usage.input_tokens. One candidate per request.
-  rerank     {model, query, documents}; reads results[].index and results[].relevance_score (any finite number),
-             and usage.input_tokens or usage.total_tokens. One request per question carrying all its open candidates;
-             each document is title, section path and passage joined by newlines.
+The request is a rerank server's, as rerank.ts sends it byte for byte, at --url (or EVAL_SCORE_URL) with --model (or
+EVAL_SCORE_MODEL): {model, query, documents}; it reads results[].index and results[].relevance_score (any finite
+number), and usage.input_tokens or usage.total_tokens. One request per question carrying all its open candidates; each
+document is title, section path and passage joined by newlines.
 The bearer key is read only from the environment variable named by --key-env (default EVAL_SCORE_KEY), never from an
 argument, and is never printed or saved; with no key no Authorization header is sent, as in rerank.ts.
 Query forms: zh is the Chinese question; en is the English question; agent is the English keywords joined by '; ';
 both is zh, a newline, agent. en needs --questions: the prepare.py questions.jsonl the freeze was made from, whose id,
 zh and agent must match pools.jsonl.
 
-Each output row: id, key, score, input_tokens (null when the backend reports none), ms, backend, model, query, call.
-A failed row has error instead of score. Rows of one rerank request share call, input_tokens and ms.
+Each output row: id, key, score, input_tokens (null when the server reports none), ms, backend (rerank), model, query,
+call. A failed row has error instead of score. Rows of one request share call, input_tokens and ms.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -42,17 +39,14 @@ import time
 import urllib.error
 import urllib.request
 
-# Single-candidate noul prompt in packages/core/src/rerank.ts; test_saved_scores.py compares whole request bodies.
-JUDGE_QUESTION = 'Passage p0 in state.passages contains the information needed to answer state.query'
-# The values of --backend and of a score row's backend; tune_threshold.py reads the same two.
-BACKENDS = ('gateway', 'rerank')
+# The values of a score row's backend; tune_threshold.py reads the same.
+BACKENDS = ('rerank',)
 NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}')
 # Characters counted as one token each by the estimate: CJK ideographs, kana, Hangul and full-width forms.
 WIDE = re.compile('[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef\U00020000-\U0003ffff]')
 ESTIMATE_METHOD = ('1 token per CJK, kana, Hangul or full-width character plus 1 per 4 other characters of the text '
-                   'the model reads (gateway: query, title, section, passage, judge instruction; rerank: query and '
-                   'documents); excludes JSON framing, the backend prompt template and retries, so treat it as a '
-                   'lower bound')
+                   'the model reads (query and documents); excludes JSON framing, the server prompt template and '
+                   'retries, so treat it as a lower bound')
 
 
 def read_jsonl(path):
@@ -109,22 +103,12 @@ def section(candidate):
     return ' > '.join(candidate['headings'])
 
 
-def gateway_body(model, query, candidate):
-    """Return the UTF-8 request body rerank.ts sends for one passage (JSON.stringify layout)."""
-    body = {'model': model,
-            'state': {'query': query,
-                      'passages': {'p0': {'document': candidate['title'], 'section': section(candidate),
-                                          'passage': candidate['text']}}},
-            'questions': {'p0': {'type': 'noul', 'instructions': JUDGE_QUESTION}}}
-    return json.dumps(body, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
-
-
 def rerank_document(candidate):
     return '\n'.join([candidate['title'], section(candidate), candidate['text']])
 
 
 def rerank_body(model, query, candidates):
-    """Return the UTF-8 body of a {model, query, documents} rerank request."""
+    """Return the UTF-8 body of a {model, query, documents} rerank request (JSON.stringify layout)."""
     body = {'model': model, 'query': query, 'documents': [rerank_document(c) for c in candidates]}
     return json.dumps(body, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
 
@@ -145,18 +129,6 @@ def is_number(value):
 
 def token_count(value):
     return int(value) if is_number(value) and value >= 0 else None
-
-
-def parse_gateway(payload):
-    """Return (score, input tokens or None) from a judge gateway answer, or an error string."""
-    try:
-        data = json.loads(payload)
-    except (ValueError, UnicodeDecodeError):
-        return 'malformed: not JSON'
-    score = field(field(field(data, 'answers'), 'p0'), 'noul')
-    if not is_number(score) or not 0 <= score <= 1:
-        return 'malformed: no answers.p0.noul from 0 to 1'
-    return float(score), token_count(field(field(data, 'usage'), 'input_tokens'))
 
 
 def parse_rerank(payload, count):
@@ -209,28 +181,22 @@ def post(url, key, body, timeout):
 def call(unit, settings):
     """Send one request for unit = (question id, candidates). Return (rows, stop, input tokens or None).
 
-    Rows cover the unit's candidates not yet scored; nothing is written here. stop is true when the backend is
+    Rows cover the unit's candidates not yet scored; nothing is written here. stop is true when the server is
     unreachable or answered 4xx, which rerank.ts treats as a configuration failure.
     """
     qid, candidates = unit
     query = query_text(settings['pools'][qid], settings['query'])
-    if settings['backend'] == 'gateway':
-        body = gateway_body(settings['model'], query, candidates[0])
-    else:
-        body = rerank_body(settings['model'], query, candidates)
+    body = rerank_body(settings['model'], query, candidates)
     status, payload, failure, ms = post(settings['url'], settings['key'], body, settings['timeout'])
-    base = {'ms': ms, 'backend': settings['backend'], 'model': settings['model'], 'query': settings['query'],
+    base = {'ms': ms, 'backend': 'rerank', 'model': settings['model'], 'query': settings['query'],
             'call': f"{settings['run']}-{secrets.token_hex(4)}"}
     stop = (failure is not None and failure != 'timeout') or (status is not None and 400 <= status < 500)
     error = failure or (f'HTTP {status}' if status != 200 else None)
     scores, tokens = {}, None
     if error is None:
-        parsed = (parse_gateway(payload) if settings['backend'] == 'gateway'
-                  else parse_rerank(payload, len(candidates)))
+        parsed = parse_rerank(payload, len(candidates))
         if isinstance(parsed, str):
             error = parsed
-        elif settings['backend'] == 'gateway':
-            scores, tokens = {0: parsed[0]}, parsed[1]
         else:
             scores, tokens = parsed
     rows = []
@@ -248,7 +214,7 @@ def call(unit, settings):
     return rows, stop, tokens
 
 
-def existing_scores(path, candidates, backend, query, model):
+def existing_scores(path, candidates, query, model):
     """Return the (id, key) pairs already scored in path; exit when a row names a backend not in BACKENDS or belongs
     to another arm or freeze."""
     if not path.exists():
@@ -261,19 +227,17 @@ def existing_scores(path, candidates, backend, query, model):
                              f"({' or '.join(BACKENDS)})")
         if (row.get('id'), row.get('key')) not in known:
             raise SystemExit(f'{path.name} has a row for a candidate this freeze does not hold')
-        if row.get('backend') != backend or row.get('query') != query or (model and row.get('model') != model):
-            raise SystemExit(f'{path.name} was written with another backend, model or query form; use another --name')
+        if row.get('query') != query or (model and row.get('model') != model):
+            raise SystemExit(f'{path.name} was written with another model or query form; use another --name')
         if is_number(row.get('score')):
             done.add((row['id'], row['key']))
     return done
 
 
-def plan(candidates, done, backend):
+def plan(candidates, done):
     """Return (units still to send, open candidate count, pending count). A unit is (question id, candidates)."""
     eligible = [c for c in candidates if c['tier'] == 'open']
     pending = [c for c in eligible if (c['id'], c['key']) not in done]
-    if backend == 'gateway':
-        return [(c['id'], [c]) for c in pending], len(eligible), len(pending)
     # A listwise model scores a candidate against the rest of its pool, so a request always carries the whole open pool.
     by_question = {}
     for c in eligible:
@@ -293,7 +257,6 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('freeze_dir', type=Path)
     parser.add_argument('--name', required=True, help='arm name; scores go to <freeze-dir>/scores-NAME.jsonl')
-    parser.add_argument('--backend', choices=BACKENDS, required=True)
     parser.add_argument('--query', choices=('zh', 'en', 'agent', 'both'), required=True,
                         help='query text given to the model')
     parser.add_argument('--questions', type=Path, help='prepare.py questions.jsonl of the freeze; supplies en')
@@ -320,20 +283,16 @@ def main(argv=None):
     if args.questions is not None:
         add_english(pools, args.questions)
     path = args.freeze_dir / f'scores-{args.name}.jsonl'
-    done = existing_scores(path, candidates, args.backend, args.query, args.model)
-    units, eligible, pending = plan(candidates, done, args.backend)
+    done = existing_scores(path, candidates, args.query, args.model)
+    units, eligible, pending = plan(candidates, done)
     budget = units[:args.max_calls] if args.max_calls else units
     model = args.model or ''
     texts, body_bytes = [], 0
     for qid, unit in budget:
         query = query_text(pools[qid], args.query)
-        if args.backend == 'gateway':
-            texts += [query, unit[0]['title'], section(unit[0]), unit[0]['text'], JUDGE_QUESTION]
-            body_bytes += len(gateway_body(model, query, unit[0]))
-        else:
-            texts += [query, *(rerank_document(c) for c in unit)]
-            body_bytes += len(rerank_body(model, query, unit))
-    print(f'arm {args.name}: backend {args.backend}, query {args.query}, model {args.model or "(unset)"}')
+        texts += [query, *(rerank_document(c) for c in unit)]
+        body_bytes += len(rerank_body(model, query, unit))
+    print(f'arm {args.name}: query {args.query}, model {args.model or "(unset)"}')
     print(f'candidates {len(candidates)} (open {eligible}, skipped (not open) {len(candidates) - eligible}); '
           f'already scored {len(done)}; pending {pending}')
     print(f'requests {len(budget)} of {len(units)} still to send; estimated input tokens {estimate_tokens(texts)}; '
@@ -345,7 +304,7 @@ def main(argv=None):
     if not budget:
         return 0
 
-    settings = {'pools': pools, 'query': args.query, 'backend': args.backend, 'model': args.model, 'url': args.url,
+    settings = {'pools': pools, 'query': args.query, 'model': args.model, 'url': args.url,
                 'key': os.environ.get(args.key_env, ''), 'timeout': args.timeout, 'done': done,
                 'run': secrets.token_hex(4)}
     reasons, scored, tokens, started = {}, 0, 0, time.monotonic()

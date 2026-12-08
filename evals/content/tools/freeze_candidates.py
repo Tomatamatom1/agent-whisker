@@ -6,7 +6,7 @@ eval-dir is a prepare.py work directory (questions.jsonl, manifest.json, texts/)
 this checkout's CLI (node packages/cli/src/main.ts) on the isolated store given by --store (AGENT_WHISKER_HOME); the real
 store ~/.agent-whisker is refused. Reranking is forced off twice, with --no-rerank and AGENT_WHISKER_RERANK=off, and the
 reranking gateway variables are removed from the child environment. Hits are deduplicated by the SHA-256 of their text;
-the first copy keeps its original rank. Labels use the rules of run_eval.py and rerank_eval.py:
+the first copy keeps its original rank. Each candidate gets two labels:
   strict  same source as the gold document and the byte range overlaps an evidence line;
   any     strict, or the text contains an evidence line verbatim (the same passage in another compilation).
 The CLI returns at most 50 hits (SEARCH_MAX_LIMIT in packages/core/src/search.ts), so the unanswerable pools cannot be
@@ -126,7 +126,7 @@ def search(store, queries):
 
 
 def label(hit, source, spans, evidence):
-    """Return (strict, any) for one hit; any includes strict, as in rerank_eval.py."""
+    """Return (strict, any) for one hit; any includes strict."""
     strict = hit['source'] == source and any(hit['start'] < end and start < hit['end'] for start, end in spans)
     return strict, strict or any(e['contains'] in hit['text'] for e in evidence)
 

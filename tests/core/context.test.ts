@@ -7,7 +7,6 @@ import type { Host } from "../../packages/core/src/host.ts";
 import { newProjectId, type Tier } from "../../packages/core/src/ids.ts";
 import {
   finishLibrarySearch,
-  JUDGE_QUESTION,
   type LibrarySearchQuery,
   type LibrarySearchResult,
   probeRerank,
@@ -252,7 +251,6 @@ test("the candidate the judge scores highest moves to first place", async (t) =>
     document: fifth.title,
     section: "",
     passage: fifth.text,
-    question: "Passage p4 in state.passages contains the information needed to answer state.query",
   });
   assert.ok(
     host.fetches.every((fetch) => fetch.url === RERANK_DEFAULT_URL),
@@ -408,9 +406,8 @@ test("an unreachable gateway, a 401 and a 404 each fall back after one request",
   }
 });
 
-// The overall deadline and failure of more than one fifth of candidates both trigger fallback.
-// Use a hanging gateway with a longer per-request deadline for the first case, and three 500 responses out of ten for the second.
-test("a rerank over its deadline or with more than a fifth of its calls failing falls back", async (t) => {
+// The overall deadline triggers fallback.
+test("a rerank over its deadline falls back", async (t) => {
   const { dir, store } = setupSearch(t);
   ingestMarked(store, dir, 10);
   const before = baseline(store);
@@ -420,59 +417,6 @@ test("a rerank over its deadline or with more than a fifth of its calls failing 
   assert.deepEqual(late.rerank, { applied: false, reason: "timed out after 30 ms" });
   assert.deepEqual(late.hits, before.slice(0, 8));
   assert.equal("more" in late, false);
-
-  let nth = 0;
-  const flaky = fakeHost({
-    homeDir: dir,
-    env: TEST_RERANK_ENV,
-    fetch: judgeFetch(() => (nth++ >= 1 && nth <= 4 ? { status: 500 } : 0.9)),
-  });
-  const failed = await librarySearch(store, flaky);
-  assert.deepEqual(failed.rerank, {
-    applied: false,
-    reason: "more than a fifth of the judge calls failed (3 of 10)",
-  });
-  assert.deepEqual(failed.hits, before.slice(0, 8));
-  assert.ok(flaky.fetches.length <= 10);
-});
-
-// With a few failures, rerank the rest and keep each failed candidate in its original slot, even outside limit.
-// Of 12 candidates with limit 5, the second returns 500 and the ninth times out; the remaining scores rise with original position.
-test("with one or two calls failing the rest are reranked and the failed ones keep their rank", async (t) => {
-  const { dir, store } = setupSearch(t);
-  ingestMarked(store, dir, 12);
-  const before = baseline(store).map((hit) => markerIn(hit.text));
-  const at = (i: number): string => before[i] ?? "";
-  const scores: Record<string, JudgeReply> = {};
-  before.forEach((name, i) => {
-    scores[name] = 0.5 + i * 0.03;
-  });
-  scores[at(1)] = { status: 500 };
-  scores[at(8)] = "hang";
-  const host = gatewayHost(dir, scores);
-
-  const result = await librarySearch(store, { ...host, rerankTimeouts: { callMs: 30, totalMs: 10_000 } }, { limit: 5 });
-  assert.deepEqual(markersOf(result), [at(11), at(1), at(10), at(9), at(7)]);
-  assert.deepEqual(
-    result.hits.map((hit) => hit.relevance),
-    [0.83, null, 0.8],
-  );
-  assert.deepEqual(
-    result.more?.map((item) => item.relevance),
-    [0.77, 0.71],
-  );
-  // Ten were scored; four of them are in the answer, so six are left out, all passing the threshold, by the limit. The
-  // two failed calls are not counted.
-  assert.deepEqual(result.rerank, {
-    applied: true,
-    candidates: 12,
-    failed: 2,
-    underThreshold: 0,
-    overLimit: 6,
-    ms: 0,
-    inputTokens: 10 * FAKE_INPUT_TOKENS,
-  });
-  assert.equal(host.fetches.length, 2);
 });
 
 // Never send non-open text to the gateway. The personal note stays second with null relevance, and an all-private list makes no requests.
@@ -506,7 +450,7 @@ test("a chunk that is not open is never sent and keeps its rank", async (t) => {
     ms: 0,
     inputTokens: 7 * FAKE_INPUT_TOKENS,
   });
-  assert.equal(host.fetches.length, 2);
+  assert.equal(host.fetches.length, 1);
   assert.ok(
     host.fetches.every((fetch) => !fetch.body.includes(marker(7))),
     "the personal note's text is in no request",
@@ -568,7 +512,7 @@ test("the gateway key is sent in the request header and appears in no result", a
   const key = "sekret-key-0123456789";
   const env = {
     AGENT_WHISKER_RERANK_KEY: key,
-    AGENT_WHISKER_RERANK_URL: `http://user:${key}@gateway.test:9/judge?token=${key}`,
+    AGENT_WHISKER_RERANK_URL: `http://user:${key}@gateway.test:9/v1/rerank?token=${key}`,
     AGENT_WHISKER_RERANK_MODEL: "custom/judge",
   };
   const leaky: Host["fetch"][] = [
@@ -594,7 +538,7 @@ test("the gateway key is sent in the request header and appears in no result", a
     const probe = await probeRerank(fakeHost({ homeDir: dir, env, fetch }));
     assert.equal(JSON.stringify(probe).includes(key), false, JSON.stringify(probe));
     assert.notEqual(probe.state, "off");
-    if (probe.state === "ok" || probe.state === "failed") assert.equal(probe.url, "http://gateway.test:9/judge");
+    if (probe.state === "ok" || probe.state === "failed") assert.equal(probe.url, "http://gateway.test:9/v1/rerank");
   }
   // Report the error name rather than echoing a rejection code that is not a safe token.
   const rejected = await librarySearch(store, fakeHost({ homeDir: dir, env, fetch: leaky[3] as Host["fetch"] }));
@@ -615,10 +559,9 @@ test("the rerank probe reports off, a working gateway with its time, and a faili
     ms: 210,
     url: RERANK_DEFAULT_URL,
     model: RERANK_DEFAULT_MODEL,
+    format: "rerank",
   });
   assert.equal(up.fetches.length, 1);
-  const asked = judgeRequests(up)[0];
-  assert.ok(asked !== undefined && asked.question === JUDGE_QUESTION);
   assert.ok(Buffer.byteLength(up.fetches[0]?.body ?? "") < 400, "the probe is a small made-up passage");
 
   const shown = { url: RERANK_DEFAULT_URL, model: RERANK_DEFAULT_MODEL };
@@ -641,11 +584,11 @@ test("the rerank probe reports off, a working gateway with its time, and a faili
   });
   assert.deepEqual(await probeRerank(odd), {
     state: "failed",
-    reason: "the gateway's answer was not a judge score",
+    reason: "the rerank server's answer did not score every document",
     ...shown,
   });
   const silent = fakeHost({ homeDir: dir, env: TEST_RERANK_ENV, fetch: judgeFetch(() => "hang") });
-  const probe = await probeRerank({ ...silent, rerankTimeouts: { callMs: 25 } });
+  const probe = await probeRerank({ ...silent, rerankTimeouts: { totalMs: 25 } });
   assert.deepEqual(probe, { state: "failed", reason: "the judge model did not answer within 25 ms", ...shown });
 });
 

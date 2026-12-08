@@ -560,16 +560,13 @@ const STEPS: readonly Step[] = [
           kept = null;
         }
       }
-      const choiceUrl = host.env[RERANK_ENV.choiceUrl] ?? facts?.values[RERANK_ENV.choiceUrl];
-      const forChoice = kept !== null && choiceUrl !== undefined && kept.origin === rerankOrigin(choiceUrl);
       const extractUrl = host.env[EXTRACT_ENV.url] ?? facts?.values[EXTRACT_ENV.url];
       const embedUrl = host.env[EMBED_ENV.url] ?? facts?.values[EMBED_ENV.url];
       const rerankNotes = joinParts([
         plainHttpText(url),
-        plainHttpText(choiceUrl),
         plainHttpText(extractUrl, "extraction"),
         plainHttpText(embedUrl, "embedding"),
-        forChoice ? "" : keptKeyText(kept, url),
+        keptKeyText(kept, url),
       ]);
       const run = () => {
         store?.();
@@ -1094,12 +1091,17 @@ const WRAPPER_PROBLEMS = {
 
 /**
  * What a rewrite of an existing launcher (facts) leaves out, since the new one carries only the installing
- * environment's settings: its data directory when home is now the default (the carried values are kept, keptText).
- * Pure.
+ * environment's settings: its data directory when home is now the default (the carried values are kept, keptText),
+ * and each variable it carries that install no longer writes (a setting no longer read, such as the rerank second
+ * stage's) and the environment does not set. Pure.
  */
 function leftOut(host: Host, home: string, facts: WrapperFacts | null): string[] {
   if (facts === null) return [];
-  return facts.home !== null && home === defaultHome(host) ? ["AGENT_WHISKER_HOME"] : [];
+  const written = new Set<string>([...CARRIED, RERANK_ENV.key, AGENTS_ENV, "AGENT_WHISKER_HOME"]);
+  return [
+    ...(facts.home !== null && home === defaultHome(host) ? ["AGENT_WHISKER_HOME"] : []),
+    ...facts.carried.filter((name) => !written.has(name) && host.env[name] === undefined),
+  ];
 }
 
 /**

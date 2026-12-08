@@ -1,7 +1,7 @@
 // Tests library_search with a question and no queries, and with queries and no question: a question longer than a
 // query may be stands in cut while the judge reads it whole, its note naming the judge only when one ran; the CJK
 // advice fits a call without queries, and the judge's stand-in question prefers a later natural-language query to an
-// ASCII keyword bag. Synthetic library and a fake judge gateway; no network.
+// ASCII keyword bag. Synthetic library and a fake rerank server; no network.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { standInQuery } from "../../packages/mcp/src/tools/library.ts";
@@ -19,7 +19,7 @@ test("a question over 1024 bytes without queries runs, its head searched and the
   assert.ok(Buffer.byteLength(question) > 1024 && Buffer.byteLength(question) <= 4096);
   const outcome = await server.call("library_search", { question });
   assert.equal(outcome.isError, false, outcome.text);
-  const judged = host.fetches.map(({ body }) => (JSON.parse(body) as { state: { query: string } }).state.query);
+  const judged = host.fetches.map(({ body }) => (JSON.parse(body) as { query: string }).query);
   assert.ok(judged.length > 0);
   for (const query of judged) assert.equal(query, question, "the judge reads the whole question");
   const { note, rerank } = outcome.value as Answer;
@@ -90,7 +90,7 @@ test("without a question the judge reads a later CJK query rather than an ASCII 
   const queries = ["lantern wick", "灯笼的灯芯怎么保养"];
   const outcome = await server.call("library_search", { queries });
   assert.equal(outcome.isError, false, outcome.text);
-  const judged = host.fetches.map(({ body }) => (JSON.parse(body) as { state: { query: string } }).state.query);
+  const judged = host.fetches.map(({ body }) => (JSON.parse(body) as { query: string }).query);
   assert.ok(judged.length > 0);
   for (const query of judged) assert.equal(query, queries[1]);
   assert.match((outcome.value as Answer).note ?? "", /^No question was given, so the judge ranked by queries\[1\]\./u);

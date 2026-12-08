@@ -162,14 +162,18 @@ test("CLI doctor names a rerank switch value that is neither an off word nor on"
     assert.deepEqual(await row(value), { status: "ok", detail: "switched off", sent: 0 }, value);
   }
   for (const value of [undefined, "", " ", "on", " ON "]) {
-    assert.deepEqual(await row(value), { status: "ok", detail: "test/judge: 0 ms", sent: 1 }, String(value));
+    assert.deepEqual(
+      await row(value),
+      { status: "ok", detail: "test/judge (rerank format): 0 ms", sent: 1 },
+      String(value),
+    );
   }
   for (const value of ["maybe", "1", "disabled"]) {
     assert.deepEqual(
       await row(value),
       {
         status: "warn",
-        detail: `test/judge: 0 ms; AGENT_WHISKER_RERANK is ${JSON.stringify(value)}, which is taken as on; off, 0, false or no switches reranking off`,
+        detail: `test/judge (rerank format): 0 ms; AGENT_WHISKER_RERANK is ${JSON.stringify(value)}, which is taken as on; off, 0, false or no switches reranking off`,
         sent: 1,
       },
       value,
@@ -187,19 +191,55 @@ test("CLI doctor names a rerank switch value that is neither an off word nor on"
   );
 });
 
-// The doctor line names the rerank format when it answered; the gateway's line is as before.
-test("CLI doctor names the rerank format on a working rerank server and keeps the gateway's line", async (t) => {
+// The doctor line names the rerank format when it answered.
+test("CLI doctor names the rerank format on a working rerank server", async (t) => {
   const { dir } = setupSearch(t);
-  for (const [env, fetch, detail] of [
-    [TEST_RANK_ENV, rankFetch((request) => request.documents.map(() => 0.4)), "test/reranker (rerank format): 0 ms"],
-    [TEST_RERANK_ENV, judgeFetch(() => 0.7), "test/judge: 0 ms"],
-  ] as const) {
-    const host = fakeHost({ homeDir: dir, env, fetch });
+  const host = fakeHost({
+    homeDir: dir,
+    env: TEST_RANK_ENV,
+    fetch: rankFetch((request) => request.documents.map(() => 0.4)),
+  });
+  const result = await cli(host, ["doctor", "--json"], { keyStore: memoryKeyStore() });
+  const check = JSON.parse(result.stdout).checks.find((item: { id: string }) => item.id === "rerank");
+  assert.deepEqual([check?.status, check?.detail], ["ok", "test/reranker (rerank format): 0 ms"]);
+  assert.equal(host.fetches.length, 1);
+});
+
+// A second-stage setting or a #choice or #parallel fragment is no longer read; doctor names what the environment holds.
+test("CLI doctor names the removed rerank settings the environment still holds", async (t) => {
+  const { dir } = setupSearch(t);
+  const row = async (env: Record<string, string>) => {
+    const host = fakeHost({ homeDir: dir, env, fetch: rankFetch((request) => request.documents.map(() => 0.4)) });
     const result = await cli(host, ["doctor", "--json"], { keyStore: memoryKeyStore() });
     const check = JSON.parse(result.stdout).checks.find((item: { id: string }) => item.id === "rerank");
-    assert.deepEqual([check?.status, check?.detail], ["ok", detail]);
-    assert.equal(host.fetches.length, 1);
-  }
+    return [check?.status, check?.detail];
+  };
+  const stage = {
+    AGENT_WHISKER_RERANK_CHOICE_URL: "http://127.0.0.1:9/v1/judge",
+    AGENT_WHISKER_RERANK_CHOICE_MODEL: "m",
+  };
+  assert.deepEqual(await row({ ...TEST_RANK_ENV, ...stage }), [
+    "warn",
+    "test/reranker (rerank format): 0 ms; AGENT_WHISKER_RERANK_CHOICE_URL, AGENT_WHISKER_RERANK_CHOICE_MODEL are no longer read",
+  ]);
+  assert.deepEqual(
+    await row({ ...TEST_RANK_ENV, AGENT_WHISKER_RERANK_URL: `${TEST_RANK_ENV.AGENT_WHISKER_RERANK_URL}#Parallel` }),
+    [
+      "warn",
+      "test/reranker (rerank format): 0 ms; the #parallel fragment of AGENT_WHISKER_RERANK_URL is no longer read",
+    ],
+  );
+  assert.deepEqual(
+    await row({ AGENT_WHISKER_RERANK_URL: "http://127.0.0.1:9/v1/judge#choice", AGENT_WHISKER_RERANK_MODEL: "m" }),
+    [
+      "warn",
+      "AGENT_WHISKER_RERANK_URL must be a chat endpoint (a path ending in /chat/completions) or a rerank server (a path ending in /rerank); the #choice fragment of AGENT_WHISKER_RERANK_URL is no longer read",
+    ],
+  );
+  assert.deepEqual(await row({ AGENT_WHISKER_RERANK_CHOICE_MODEL: "m" }), [
+    "warn",
+    "not configured; AGENT_WHISKER_RERANK_CHOICE_MODEL is no longer read",
+  ]);
 });
 
 test("CLI passage and document text show single PDF pages and page ranges with page-read commands", async (t) => {

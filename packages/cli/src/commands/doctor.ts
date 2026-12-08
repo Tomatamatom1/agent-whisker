@@ -163,7 +163,7 @@ import {
   taskstateState,
   windowsLauncherState,
 } from "../install/wrapper.ts";
-import { getRerankKey, type KeptRerankKey, keptKeyText, rerankOrigin } from "../keystore.ts";
+import { getRerankKey, type KeptRerankKey, keptKeyText } from "../keystore.ts";
 import { readHead, readWrapper, type WrapperFacts } from "../launcher.ts";
 import { lastSyncFinished } from "./status.ts";
 
@@ -199,13 +199,14 @@ export const doctorCommand: Command = {
           : rerank.state === "ok"
             ? rerank.format === "chat"
               ? `${rerank.model} (chat): ${rerank.ms} ms${rerank.cachedTokens ? `, cached ${rerank.cachedTokens} tokens` : ""}`
-              : `${rerank.model}${rerank.format === "rerank" ? " (rerank format)" : ""}: ${rerank.ms} ms${rerank.choice === undefined ? "" : ` -> ${rerank.choice.model}: ${rerank.choice.ms} ms`}`
+              : `${rerank.model} (rerank format): ${rerank.ms} ms`
             : rerank.reason;
     const unread = rerank.state === "off" ? "" : switchText(ctx.host.env[RERANK_ENV.enabled]);
+    const removed = removedText(ctx.host.env);
     checks.push({
       id: "rerank",
-      status: rerank.state === "failed" || notes.warn || unread !== "" ? "warn" : "ok",
-      detail: [found, notes.text, unread].filter((part) => part !== "").join("; "),
+      status: rerank.state === "failed" || notes.warn || unread !== "" || removed !== "" ? "warn" : "ok",
+      detail: [found, notes.text, unread, removed].filter((part) => part !== "").join("; "),
     });
     checks.push(await embedCheck(ctx));
     if (ctx.host.env[EXTRACT_ENV.url]?.trim() || ctx.host.env[EXTRACT_ENV.enabled]?.trim()) {
@@ -243,12 +244,25 @@ function switchText(value: string | undefined): string {
   return `${RERANK_ENV.enabled} is ${JSON.stringify(value)}, which is taken as on; off, 0, false or no switches reranking off`;
 }
 
+/** Second-stage settings that are no longer read. */
+const REMOVED_SETTINGS = ["AGENT_WHISKER_RERANK_CHOICE_URL", "AGENT_WHISKER_RERANK_CHOICE_MODEL"];
+
 /**
- * What the rerank row adds for a reranker that is switched on and configured, to the URLs in force (the first stage's
- * and the choice stage's): plainHttpText for each (a warning, warn: true) and, when the environment sets no key,
- * keptKeyText for the kept one against the first stage's URL (unless it is kept for the choice stage's address, where
- * it is sent), or on Windows without a key store (it has no default) where the key comes from; and a warning for a
- * model DeepSeek retired (RETIRED_MODELS). The key store is read again for its origin, since the probe's read answers
+ * What the rerank row says of settings the environment holds that are no longer read: REMOVED_SETTINGS that are set
+ * and not blank, and a #choice or #parallel fragment on RERANK_ENV.url; "" for none. Pure.
+ */
+function removedText(env: Readonly<Record<string, string | undefined>>): string {
+  const names = REMOVED_SETTINGS.filter((name) => env[name]?.trim());
+  const url = env[RERANK_ENV.url]?.trim() ?? "";
+  const fragment = url.includes("#") ? url.slice(url.indexOf("#")).toLowerCase() : "";
+  if (fragment === "#choice" || fragment === "#parallel") names.push(`the ${fragment} fragment of ${RERANK_ENV.url}`);
+  return names.length === 0 ? "" : `${names.join(", ")} ${names.length === 1 ? "is" : "are"} no longer read`;
+}
+
+/**
+ * What the rerank row adds for a reranker that is switched on and configured: plainHttpText for its URL (a warning,
+ * warn: true) and, when the environment sets no key, keptKeyText for the kept one, or on Windows without a key store
+ * (it has no default) where the key comes from; and a warning for a model DeepSeek retired (RETIRED_MODELS). The key store is read again for its origin, since the probe's read answers
  * with a key or none (core does not look at what the read threw). A read that fails with the key store's own CliError
  * (code KeyStore: the Keychain refused in this session, security failing, an exposed key file, a stored text of
  * another form) adds its message, which carries no key, stored text or program output, last, as it may end in a
@@ -256,8 +270,7 @@ function switchText(value: string | undefined): string {
  */
 function rerankNotes(ctx: CommandContext): { warn: boolean; text: string } {
   const url = ctx.host.env[RERANK_ENV.url];
-  const choiceUrl = ctx.host.env[RERANK_ENV.choiceUrl]?.trim() ? ctx.host.env[RERANK_ENV.choiceUrl] : undefined;
-  const plain = [plainHttpText(url), plainHttpText(choiceUrl)].filter((part) => part !== "").join("; ");
+  const plain = plainHttpText(url);
   let kept: KeptRerankKey | null = null;
   let unreadable = "";
   if (ctx.host.env[RERANK_ENV.key] === undefined && ctx.keyStore !== null) {
@@ -267,7 +280,6 @@ function rerankNotes(ctx: CommandContext): { warn: boolean; text: string } {
       if (error instanceof CliError && error.code === "KeyStore") unreadable = error.message;
     }
   }
-  const forChoice = kept !== null && choiceUrl !== undefined && kept.origin === rerankOrigin(choiceUrl);
   const fromEnv =
     ctx.host.platform === "win32" && ctx.keyStore === null && ctx.host.env[RERANK_ENV.key] === undefined
       ? `no key is kept on Windows; the key comes from ${RERANK_ENV.key}`
@@ -275,9 +287,7 @@ function rerankNotes(ctx: CommandContext): { warn: boolean; text: string } {
   const retired = RETIRED_MODELS.has(ctx.host.env[RERANK_ENV.model]?.trim() ?? "") ? RETIRED_TEXT : "";
   return {
     warn: plain !== "" || retired !== "" || unreadable !== "",
-    text: [plain, retired, forChoice ? "" : keptKeyText(kept, url), fromEnv, unreadable]
-      .filter((part) => part !== "")
-      .join("; "),
+    text: [plain, retired, keptKeyText(kept, url), fromEnv, unreadable].filter((part) => part !== "").join("; "),
   };
 }
 

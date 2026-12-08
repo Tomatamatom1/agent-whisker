@@ -50,7 +50,7 @@ const CREDENTIAL_NAMES = [
 test("the launcher carries the embedding settings after the extraction ones, and runtime values win", {
   skip: MADE_UP_MACOS,
 }, (t) => {
-  assert.deepEqual(CARRIED.slice(9, 15), [
+  assert.deepEqual(CARRIED.slice(7, 13), [
     "AGENT_WHISKER_EXTRACT_MODEL",
     "AGENT_WHISKER_EMBED_URL",
     "AGENT_WHISKER_EMBED_MODEL",

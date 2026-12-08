@@ -50,16 +50,11 @@ async function stub(
   return { origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, received };
 }
 
-/** A valid answer of either format for the request it is given, every passage scored 0.9; `{}` for no body. */
+/** A rerank server's valid answer to the request it is given, every passage scored 0.9; `{}` for any other. */
 function validAnswer(request: Received): string {
-  if (request.body === "") return "{}";
-  const parsed = JSON.parse(request.body) as { documents?: unknown[]; questions?: Record<string, object> };
-  if (Array.isArray(parsed.documents)) {
-    return JSON.stringify({ results: parsed.documents.map((_, index) => ({ index, relevance_score: 0.9 })) });
-  }
-  return JSON.stringify({
-    answers: Object.fromEntries(Object.keys(parsed.questions ?? {}).map((key) => [key, { noul: 0.9 }])),
-  });
+  const parsed = request.body === "" ? {} : (JSON.parse(request.body) as { documents?: unknown[] });
+  if (!Array.isArray(parsed.documents)) return "{}";
+  return JSON.stringify({ results: parsed.documents.map((_, index) => ({ index, relevance_score: 0.9 })) });
 }
 
 test("a reranker's redirect is not followed and the search answers in lexical order", async (t) => {
@@ -67,7 +62,7 @@ test("a reranker's redirect is not followed and the search answers in lexical or
   for (let i = 0; i < 6; i++) ingestScoped(store, dir, `lamp${i}`, `# Lamp ${i}\n\nlantern marker${i}\n`);
   const fetch = systemHost().fetch;
   const elsewhere = await stub(t, (request) => ({ status: 200, body: validAnswer(request) }));
-  for (const path of ["/v1/rerank", "/v1/systemone"]) {
+  for (const path of ["/v1/rerank", "/v1/chat/completions"]) {
     for (const status of [307, 308, 301, 302, 303]) {
       const configured = await stub(t, () => ({
         status,

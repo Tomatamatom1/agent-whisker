@@ -8,7 +8,7 @@
 # the run exits 1 without writing manifest.json, so no question is scored against an empty text. Without
 # questions.jsonl yet, the texts and manifest are written and the run says so: the texts are what questions quote.
 # Usage: python3 -I prepare.py <work-directory>; texts are <work-directory>/texts/<n>.txt, n zero-padded to 3 digits.
-# Then run a copied validate.py there, run_eval.py <work-directory> <output.json>, or rerank_eval.py with the same arguments.
+# Then run a copied validate.py there, or run_eval.py <work-directory> <output.json>.
 import json, os, shutil, subprocess, sys
 tools = os.path.dirname(os.path.abspath(__file__))
 # python3 -I leaves the script directory off sys.path; corpus.py lives beside this file. Write no __pycache__ into the checkout.

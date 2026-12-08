@@ -1,4 +1,5 @@
-// Test document search candidates, deduplication, provenance, reranking, and limits with temporary documents and a fake gateway.
+// Test document search candidates, deduplication, provenance, reranking, and limits with temporary documents and a fake
+// rerank server.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { rmSync, writeFileSync } from "node:fs";
@@ -7,22 +8,16 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import type { HostFetch } from "../../packages/core/src/host.ts";
 import { finishLibrarySearch, startLibrarySearch } from "../../packages/core/src/rerank.ts";
-import { TEST_RERANK_ENV } from "../helpers/fake-gateway.ts";
+import { judgeFetch, TEST_RERANK_ENV } from "../helpers/fake-gateway.ts";
 import { fakeHost } from "../helpers/fake-host.ts";
 import { asPoppler } from "../helpers/poppler.ts";
 import { blobFile } from "./index-helpers.ts";
 import { ingestScoped, setupSearch, withSearchHook } from "./search-helpers.ts";
 import { throwsStoreError } from "./store-helpers.ts";
 
-function documentBatch(score: (title: string) => number | null): HostFetch {
-  return async (_url, { body }) => {
-    const { state }: { state: { passages: Record<string, { document: string }> } } = JSON.parse(body);
-    return Response.json({
-      answers: Object.fromEntries(
-        Object.entries(state.passages).map(([key, passage]) => [key, { noul: score(passage.document) }]),
-      ),
-    });
-  };
+/** A rerank server that scores each passage by its document's title. */
+function documentBatch(score: (title: string) => number): HostFetch {
+  return judgeFetch((request) => score(request.document));
 }
 
 test("exact full titles precede citations, survive missing chunk candidates and judge scores", async (t) => {
@@ -367,7 +362,7 @@ test("document lists merge identical versions but not documents sharing only a p
   }
 });
 
-test("document reranking scores the fifty documents a limit of 50 asks for, in batches, without threshold drops", async (t) => {
+test("document reranking scores the fifty documents a limit of 50 asks for, without threshold drops", async (t) => {
   const { dir, store } = setupSearch(t);
   for (let i = 0; i < 60; i++) ingestScoped(store, dir, `doc${i}`, `lantern marker${i}\n`);
   const query = {
@@ -391,8 +386,8 @@ test("document reranking scores the fifty documents a limit of 50 asks for, in b
   assert.equal(ranked.documents.length, 50);
   assert.equal(ranked.documents[0]?.title, last);
   assert.equal(ranked.confident, false);
-  // Twenty, twenty and ten: every document is scored, and those scored alike keep their order.
-  assert.equal(host.fetches.length, 3);
+  // Every document is scored, and those scored alike keep their order.
+  assert.equal(host.fetches.length, 1);
   assert.ok(ranked.documents.every((document) => document.relevance !== null));
   assert.deepEqual(
     ranked.documents.slice(1).map((document) => document.title),
@@ -416,7 +411,7 @@ test("document reranking scores the fifty documents a limit of 50 asks for, in b
     ...baseline,
     rerank: { applied: false, reason: "the gateway is unreachable (ECONNREFUSED)" },
   });
-  assert.equal(failed.fetches.length, 3);
+  assert.equal(failed.fetches.length, 1);
 });
 
 test("document lists default to twenty, handle empty queries, reject invalid groups and leave ordinary search unchanged", async (t) => {
@@ -442,22 +437,19 @@ test("document lists default to twenty, handle empty queries, reject invalid gro
   );
 });
 
-test("document reranking keeps private and failed documents in their slots and never sends non-open text", async (t) => {
+test("document reranking keeps private documents in their slots and never sends non-open text", async (t) => {
   const { dir, store } = setupSearch(t);
   for (let i = 0; i < 8; i++) ingestScoped(store, dir, `open${i}`, `lantern marker${i}\n`);
   ingestScoped(store, dir, "private", "lantern private marker\n", { tier: "personal" });
   const query = { scopes: ["user"], maxTier: "personal", queries: ["lantern"], group: "document" } as const;
   const pending = startLibrarySearch(store, query, {});
   const privatePosition = pending.found.hits.findIndex((hit) => hit.tier === "personal");
-  const open = pending.found.hits.filter((hit) => hit.tier === "open");
-  const failed = open[2];
-  const best = open.at(-1);
-  assert.ok(failed && best);
-  const failedPosition = pending.found.hits.indexOf(failed);
+  const best = pending.found.hits.filter((hit) => hit.tier === "open").at(-1);
+  assert.ok(best);
   const host = fakeHost({
     homeDir: dir,
     env: TEST_RERANK_ENV,
-    fetch: documentBatch((document) => (document === failed.title ? null : document === best.title ? 0.99 : 0.1)),
+    fetch: documentBatch((document) => (document === best.title ? 0.99 : 0.1)),
   });
   const ranked = await finishLibrarySearch(pending, host);
   assert.ok("documents" in ranked);
@@ -465,8 +457,6 @@ test("document reranking keeps private and failed documents in their slots and n
   assert.equal(ranked.confident, undefined);
   assert.equal(ranked.documents[privatePosition]?.docId, pending.found.hits[privatePosition]?.docId);
   assert.equal(ranked.documents[privatePosition]?.relevance, null);
-  assert.equal(ranked.documents[failedPosition]?.docId, failed.docId);
-  assert.equal(ranked.documents[failedPosition]?.relevance, null);
   assert.equal(ranked.documents.filter((doc) => doc.relevance !== null)[0]?.docId, best.docId);
   assert.ok(host.fetches.every((request) => !request.body.includes("private marker")));
   const personal = { ...query, queries: ["private"] };

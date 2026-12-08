@@ -26,7 +26,6 @@ import {
 import type { ModOperation } from "../../packages/cli/src/install/herdr-mod.ts";
 import { distributionFailures } from "../../packages/cli/src/install/mcp.ts";
 import { CARRIED, wrapperContent, wrapperRefusal } from "../../packages/cli/src/install/wrapper.ts";
-import { setRerankKey } from "../../packages/cli/src/keystore.ts";
 import { readWrapper } from "../../packages/cli/src/launcher.ts";
 import type { Host } from "../../packages/core/src/host.ts";
 import { fakeHost } from "../helpers/fake-host.ts";
@@ -290,40 +289,45 @@ test("wrapper carries rerank configuration without overriding runtime values", {
   );
 });
 
-// The two-stage cascade's settings travel in the launcher beside the single-stage ones, right after the threshold,
-// so every client that starts it gets the second stage and the loopback switch; runtime values still win.
-test("wrapper carries the rerank cascade settings after the single-stage ones", { skip: MADE_UP_MACOS }, (t) => {
-  assert.deepEqual(CARRIED.slice(0, 7), [
+// An earlier launcher may carry the rerank second stage's settings, which nothing reads any more: a rewrite leaves them
+// out, and the dry run says so.
+test("a rewrite leaves out the rerank second stage's lines and the dry run names them", {
+  skip: MADE_UP_MACOS,
+}, async (t) => {
+  assert.deepEqual(CARRIED.slice(0, 5), [
     "AGENT_WHISKER_RERANK",
     "AGENT_WHISKER_RERANK_URL",
     "AGENT_WHISKER_RERANK_MODEL",
     "AGENT_WHISKER_RERANK_THRESHOLD",
-    "AGENT_WHISKER_RERANK_CHOICE_URL",
-    "AGENT_WHISKER_RERANK_CHOICE_MODEL",
     "AGENT_WHISKER_RERANK_LOCAL",
   ]);
+  const machine = fakeMachine(t);
   const env = {
-    AGENT_WHISKER_RERANK_URL: "http://127.0.0.1:18189/v1/systemone#parallel",
-    AGENT_WHISKER_RERANK_MODEL: "d1-2b",
-    AGENT_WHISKER_RERANK_THRESHOLD: "0.21",
-    AGENT_WHISKER_RERANK_CHOICE_URL: "http://127.0.0.1:18190/v1/systemone",
-    AGENT_WHISKER_RERANK_CHOICE_MODEL: "clef-flash-4bit",
-    AGENT_WHISKER_RERANK_LOCAL: "1",
+    AGENT_WHISKER_RERANK_URL: "http://127.0.0.1:18188/v1/rerank",
+    AGENT_WHISKER_RERANK_MODEL: "local-reranker",
   };
-  const wrapper = wrapperContent(fakeHost({ homeDir: "/unused", env }), "/unused/.agent-whisker");
-  const path = join(tempRoot(t), "agent-whisker");
-  writeFileSync(path, wrapper);
-  assert.deepEqual(readWrapper(path)?.values, env);
-  const assignments = wrapper.split('exec "')[0] ?? "";
-  const run = spawnSync(
-    "/bin/sh",
-    [
-      "-c",
-      `${assignments}\n[ "$AGENT_WHISKER_RERANK_CHOICE_URL" = http://127.0.0.1:18190/v1/systemone ] && [ "$AGENT_WHISKER_RERANK_CHOICE_MODEL" = runtime ] && [ "$AGENT_WHISKER_RERANK_LOCAL" = 1 ]`,
-    ],
-    { env: { AGENT_WHISKER_RERANK_CHOICE_MODEL: "runtime" }, timeout: 5000 },
+  const keyStore = memoryKeyStore();
+  const first = await installJson(machine.host({ env }), ["--apply", "wrapper"], { keyStore });
+  assert.equal(first.byId.wrapper?.status, "applied", first.byId.wrapper?.detail ?? "");
+  const path = wrapperOf(machine.homeDir);
+  const line = (name: string, value: string) =>
+    `if [ "\${${name}+set}" != set ]; then ${name}='${value}'; fi; export ${name}`;
+  const stage = [
+    line("AGENT_WHISKER_RERANK_CHOICE_URL", "http://127.0.0.1:18190/v1/systemone"),
+    line("AGENT_WHISKER_RERANK_CHOICE_MODEL", "clef-flash-4bit"),
+  ].join("\n");
+  writeFileSync(path, readFileSync(path, "utf8").replace(/^exec /m, `${stage}\nexec `));
+  const dry = await installJson(machine.host(), [], { keyStore });
+  assert.ok(
+    dry.byId.wrapper?.detail.includes(
+      "the new launcher leaves out AGENT_WHISKER_RERANK_CHOICE_URL, AGENT_WHISKER_RERANK_CHOICE_MODEL, which the old one sets and this environment does not",
+    ),
+    dry.byId.wrapper?.detail ?? "",
   );
-  assert.equal(run.status, 0, run.stderr.toString());
+  const rewritten = await installJson(machine.host(), ["--apply", "wrapper"], { keyStore });
+  assert.equal(rewritten.byId.wrapper?.status, "applied", rewritten.byId.wrapper?.detail ?? "");
+  const values = Object.entries(readWrapper(path)?.values ?? {});
+  assert.deepEqual(Object.fromEntries(values.filter(([name]) => name.startsWith("AGENT_WHISKER_RERANK"))), env);
 });
 
 // install --apply wrapper carries the extraction switch, URL and model (EXTRACT_ENV, read by the MCP server's extract
@@ -331,7 +335,7 @@ test("wrapper carries the rerank cascade settings after the single-stage ones", 
 // loopback switch. A later install without them keeps the earlier launcher's values; one that sets them, empty
 // included, writes those. The extraction key is a secret and the launcher is world-readable, so it is never carried.
 test("install --apply wrapper carries the extraction settings but never its key", async (t) => {
-  assert.deepEqual(CARRIED.slice(6, 10), [
+  assert.deepEqual(CARRIED.slice(4, 8), [
     "AGENT_WHISKER_RERANK_LOCAL",
     "AGENT_WHISKER_EXTRACT",
     "AGENT_WHISKER_EXTRACT_URL",
@@ -375,61 +379,6 @@ test("install --apply wrapper carries the extraction settings but never its key"
     };
     assert.deepEqual(await install(second), second, `${shape}: set values replace the kept ones`);
   }
-});
-
-// The second stage's URL is held to the first's rules: a user name or password, or a credential in its query, would
-// stand in the launcher every local user can read, so install refuses it, naming the variable and never the value;
-// plain http to another machine is a warning.
-test("install refuses a rerank choice URL that carries a credential and warns of plain http", {
-  skip: MADE_UP_MACOS,
-}, async (t) => {
-  const secret = "made-up-choice-secret";
-  const base = { AGENT_WHISKER_RERANK_URL: "http://127.0.0.1:18189/v1/systemone", AGENT_WHISKER_RERANK_MODEL: "d1-2b" };
-  for (const [url, wanted] of [
-    [
-      `https://someone:${secret}@jev.test/v1/systemone`,
-      /AGENT_WHISKER_RERANK_CHOICE_URL carries a user name or password.*refused: set AGENT_WHISKER_RERANK_CHOICE_URL to the address without them/,
-    ],
-    [
-      `https://jev.test/v1/systemone?token=${secret}`,
-      /AGENT_WHISKER_RERANK_CHOICE_URL carries a credential in its query \(the parameter token\).*refused: set AGENT_WHISKER_RERANK_CHOICE_URL to the address without that parameter/,
-    ],
-  ] as const) {
-    const machine = fakeMachine(t);
-    const env = { ...base, AGENT_WHISKER_RERANK_CHOICE_URL: url, AGENT_WHISKER_RERANK_CHOICE_MODEL: "jev" };
-    const refused = await installJson(machine.host({ env }), ["--apply", "wrapper"], { keyStore: memoryKeyStore() });
-    assert.equal(refused.byId.wrapper?.status, "failed", refused.byId.wrapper?.detail ?? "");
-    assert.match(refused.byId.wrapper?.detail ?? "", wanted);
-    assert.equal(refused.result.stdout.includes(secret), false, "the credential is not shown");
-    assert.equal(existsSync(wrapperOf(machine.homeDir)), false, "no launcher is written");
-  }
-  const machine = fakeMachine(t);
-  const env = {
-    ...base,
-    AGENT_WHISKER_RERANK_CHOICE_URL: "http://clef.lan:18190/v1/systemone",
-    AGENT_WHISKER_RERANK_CHOICE_MODEL: "clef-flash-4bit",
-  };
-  const pending = await installJson(machine.host({ env }), [], { keyStore: memoryKeyStore() });
-  assert.equal(pending.byId.wrapper?.status, "pending", pending.byId.wrapper?.detail ?? "");
-  assert.ok(
-    pending.byId.wrapper?.detail.includes(
-      "the rerank address http://clef.lan:18190 is plain http to another machine, so queries, passages and any key travel unencrypted; an https or loopback address avoids that",
-    ),
-    pending.byId.wrapper?.detail,
-  );
-  const choiceKeyStore = memoryKeyStore();
-  setRerankKey(choiceKeyStore, "jev-key", "https://api.typesafe.ai");
-  const choiceKeyEnv = {
-    ...base,
-    AGENT_WHISKER_RERANK_CHOICE_URL: "https://api.typesafe.ai/v1/systemone",
-    AGENT_WHISKER_RERANK_CHOICE_MODEL: "typesafe/jev-latest",
-  };
-  const withChoiceKey = await installJson(machine.host({ env: choiceKeyEnv }), [], { keyStore: choiceKeyStore });
-  assert.equal(
-    withChoiceKey.byId.wrapper?.detail.includes("so it is not sent"),
-    false,
-    withChoiceKey.byId.wrapper?.detail ?? "",
-  );
 });
 
 // The wrapper carries the owner's library description from install time the same way, so every client that starts

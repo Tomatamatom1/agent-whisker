@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { finishLibrarySearch, startLibrarySearch } from "../../packages/core/src/rerank.ts";
-import { TEST_RERANK_ENV } from "../helpers/fake-gateway.ts";
+import { judgeFetch, TEST_RERANK_ENV } from "../helpers/fake-gateway.ts";
 import { fakeHost } from "../helpers/fake-host.ts";
 import { ingestScoped, setupSearch } from "./search-helpers.ts";
 
@@ -14,7 +14,7 @@ async function requestsWith(t: Parameters<typeof setupSearch>[0], value: string 
   ingestScoped(store, dir, "open", "lantern marker\n");
   const env: Record<string, string> = { ...TEST_RERANK_ENV, AGENT_WHISKER_RERANK_KEY: "sk-made-up-key" };
   if (value !== undefined) env.AGENT_WHISKER_RERANK = value;
-  const host = fakeHost({ homeDir: dir, env, fetch: async () => Response.json({ answers: { p0: { noul: 0.9 } } }) });
+  const host = fakeHost({ homeDir: dir, env, fetch: judgeFetch(() => 0.9) });
   const query = { scopes: ["user"], maxTier: "open", queries: ["lantern"], limit: 5 } as const;
   const result = await finishLibrarySearch(startLibrarySearch(store, query, host.env), host);
   assert.ok("hits" in result);

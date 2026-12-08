@@ -24,7 +24,7 @@ pages are written in English, each with a Chinese version beside it (`*.zh-CN.md
 | Be woken when another session has new entries or stops changing | [CLI](../packages/cli/README.md#waiting-for-another-session) | `agent-whisker sessions wait <session>`, run in the background |
 | Use the `/agent-whisker` command in pi | [pi extension](../packages/pi-extension/README.md) | `install --apply pi-package` |
 | Find a passage in other words than the query's, in another language or a paraphrase | [CLI](../packages/cli/README.md#installation-and-diagnostics), [semantic search](../packages/core/README.md#semantic-search) | `AGENT_WHISKER_EMBED_URL`, `AGENT_WHISKER_EMBED_MODEL`; `agent-whisker index embed` |
-| Rerank library search, or turn reranking off | [CLI](../packages/cli/README.md#external-tools), [judge gateway](../packages/core/README.md#the-judge-gateway) | `AGENT_WHISKER_RERANK_URL`, `AGENT_WHISKER_RERANK_MODEL`; `AGENT_WHISKER_RERANK=off` |
+| Rerank library search, or turn reranking off | [CLI](../packages/cli/README.md#external-tools), [reranking](../packages/core/README.md#reranking) | `AGENT_WHISKER_RERANK_URL`, `AGENT_WHISKER_RERANK_MODEL`; `AGENT_WHISKER_RERANK=off` |
 | Use Magpie or Herdr | [CLI](../packages/cli/README.md#installation-and-diagnostics), [Herdr](../packages/herdr-plugin/README.md) | `install --apply mcp --via magpie`; `install --apply herdr-plugin,herdr-mod` |
 | Repair a damaged derived file, or check the service | [CLI](../packages/cli/README.md#installation-and-diagnostics), [service](../packages/service/README.md) | `agent-whisker index repair`, `agent-whisker service status` |
 | Add a kind of file | [core](../packages/core/README.md#adding-a-kind-of-file) | one row in `packages/core/src/extractors.ts`, with fixtures |

@@ -33,12 +33,11 @@ evals/content/
     validate.py           # check the questions' format and that each evidence line occurs exactly once (copied into the work directory)
     run_eval.py           # search each question in four forms and score the hits
     explore_eval.py       # measure the exploration questions: coverage of the documents to collect
-    rerank_eval.py        # rerank 50 lexical candidates with a judge model and compare the orders
     freeze_candidates.py  # save each question's lexical candidates once, with their labels
     score_candidates.py   # score frozen candidates with one model and save every score (dry run unless --send)
     tune_threshold.py     # tune and check a threshold offline from saved scores
     probe_context.py      # search again with a second, blind set of queries
-    probe_rankers.py      # a local cross-encoder against a judge model on the same candidates
+    probe_rankers.py      # a local cross-encoder on the candidates probe_context.py saved
     probe_tables.py       # whether the page that holds a table's evidence answers its question
     probe_agent.py        # a chat model choosing the library tools through the MCP server
     corpus.py             # the one place that finds an original file from its label
@@ -147,9 +146,7 @@ It counts the result slots taken by navigation files (contents pages, indexes) a
 
 The hashes come from the `--state-db` given: `documents.current_version` joined to `versions.source_hash` on `max_tier`, `scope`, `doc_id` and `version`. That is the hash of the ingested file's bytes, not of the extracted text; catalog and search answers do not carry it. A source with no hash or several, an unreadable database or a malformed `also` stops the run instead of counting as a miss.
 
-`rerank_eval.py` keeps an older, wider score as well: a chunk of any document that contains an evidence line verbatim counts. It is not the same-original-file score and the two are not to be mixed.
-
-Both scripts score only a search that returned a valid `hits` array; an empty array is a miss. A search that exits non-zero, returns invalid JSON or a malformed hit stops the run, so a failure is never counted as a miss, and only a complete run (exit status 0) is comparable.
+`run_eval.py` scores only a search that returned a valid `hits` array; an empty array is a miss. A search that exits non-zero, returns invalid JSON or a malformed hit stops the run, so a failure is never counted as a miss, and only a complete run (exit status 0) is comparable.
 
 ## Context footprint
 
@@ -191,7 +188,7 @@ Run it from a checkout with its locked dependencies installed and the Node of `.
 `RERANK_THRESHOLD = 0.5` in `packages/core/src/rerank.ts` is only the default reading of a judge's answer; it has not been tuned on your library. The three tools below follow Husain and Saha, [How To Use Decision Models for Evals](https://hamel.dev/blog/posts/decision-model-evals/): set the minimum requirements, tune the threshold by cross-validation on saved scores, check whether the scores read as probabilities, then weigh the cost. Tuning sends no request. Every output holds passage text or question ids and goes to a directory outside the repository.
 
 1. **`freeze_candidates.py <W> <F> --store <store copy> --mode agent|zh+agent|zh|en`** searches each question once with this checkout's CLI on the store given (`AGENT_WHISKER_HOME`; the default store `~/.agent-whisker` is refused), with `--no-rerank` and `AGENT_WHISKER_RERANK=off`, 50 hits, deduplicated by text hash with the first rank kept. Each candidate gets two labels: `strict` (same source, range overlaps the evidence) and `any` (`strict`, or the text contains an evidence line verbatim). It writes `candidates.jsonl`, `pools.jsonl`, `unanswerable.jsonl` (each pool without its `any` positives, a set of questions the library cannot answer) and `freeze.json`, into `F`, created with mode 0700 and files 0600. A failed search, a stale index, a dropped chunk or an applied rerank stops it with nothing written. The CLI returns at most 50 hits, so the unanswerable pools are not refilled.
-2. **`score_candidates.py <F> --name <arm> --backend gateway|rerank --query zh|en|agent|both [--questions <W>/questions.jsonl]`** is a dry run by default: it counts the requests to send and estimates their input tokens. Sending needs `--send` and `--max-calls N`, and stops after N requests; it costs whatever your endpoint charges. The endpoint and model are `--url` and `--model` (or `EVAL_SCORE_URL` and `EVAL_SCORE_MODEL`); the bearer key is read from the variable `--key-env` names (default `EVAL_SCORE_KEY`) and never printed or written. `gateway` sends what `rerank.ts` sends to [the judge gateway](../../packages/core/README.md#the-judge-gateway), byte for byte, one candidate per request; `rerank` sends `{model, query, documents}`, one request per question. Only `open`-tier passages are sent. Scores are appended to `F/scores-<arm>.jsonl` with the question, candidate, score, input tokens, time, backend, model and query form; a run can be resumed, and a failed call is retried the next time. A scores file whose backend is neither `gateway` nor `rerank` stops this tool and `tune_threshold.py` with the file's name and line.
+2. **`score_candidates.py <F> --name <arm> --query zh|en|agent|both [--questions <W>/questions.jsonl]`** is a dry run by default: it counts the requests to send and estimates their input tokens. Sending needs `--send` and `--max-calls N`, and stops after N requests; it costs whatever your endpoint charges. The endpoint and model are `--url` and `--model` (or `EVAL_SCORE_URL` and `EVAL_SCORE_MODEL`); the bearer key is read from the variable `--key-env` names (default `EVAL_SCORE_KEY`) and never printed or written. It sends what `rerank.ts` sends to [a rerank server](../../packages/core/README.md#reranking), `{model, query, documents}`, byte for byte, one request per question. Only `open`-tier passages are sent. Scores are appended to `F/scores-<arm>.jsonl` with the question, candidate, score, input tokens, time, backend, model and query form; a run can be resumed, and a failed call is retried the next time. A scores file whose backend is not `rerank` stops this tool and `tune_threshold.py` with the file's name and line.
 3. **`tune_threshold.py <F> <scores file>... [--final]`** holds out a fifth of the questions of each `kind` (fixed seed), evaluated only with `--final`, and runs repeated five-fold cross-validation on the rest. It reports ranking (top 3 and top 8 after reordering by score, wins and losses against lexical order), keeping a passage (the highest threshold whose recall is at least the floor, with held-out precision, recall and F1, beside the same at 0.50), saying the library has no answer (false refusals on answerable questions and refusals on the unanswerable set), calibration (Brier score, reliability in five bins, Platt scaling fitted out of fold) and cost. A split that cannot meet the floors is reported as infeasible, never relaxed. It writes `report.json`, `report.txt` (numbers and question ids only) and `review-labels.jsonl`, the highest-scoring negatives, for checking labels by hand.
 
 A threshold holds for the model version that produced the scores. Score with a fixed version, not an alias that moves to newer versions, and score again when the model changes; every score row records the model name.
@@ -199,7 +196,7 @@ A threshold holds for the model version that produced the scores. Score with a f
 ```sh
 F="/absolute/path/outside/the/repository/agent"
 python3 -I evals/content/tools/freeze_candidates.py "$W" "$F" --store "${EVAL_STORE_COPY:?a copy of the store}" --mode agent
-python3 -I evals/content/tools/score_candidates.py "$F" --name judge-zh --backend gateway --query zh   # dry run
+python3 -I evals/content/tools/score_candidates.py "$F" --name judge-zh --query zh   # dry run
 # then: ... --send --max-calls <limit> --url <endpoint> --model <version>
 python3 -I evals/content/tools/tune_threshold.py "$F" "$F/scores-judge-zh.jsonl"
 ```
@@ -209,18 +206,18 @@ python3 -I evals/content/tools/tune_threshold.py "$F" "$F/scores-judge-zh.jsonl"
 Experiments that each answer one question about the tools; each script says its use at its top.
 
 - **`probe_context.py <W> <store copy> [--rows FILE] [--candidates FILE]`** searches every question with its `zh` text and `agent` queries and, for the questions in `probe_blind.json`, with its `zh` text and the blind queries too, and reports how many are found at 1, 3, 8, 20 and 50 by three rules: the hit rule above, a chunk containing an evidence line, and every evidence line found in the right document. `--candidates` saves the blind questions' deduplicated candidates for `probe_rankers.py`.
-- **`probe_rankers.py <candidates> <out> --model <ONNX directory> | --judge`** scores the same candidates with a local cross-encoder or with a judge model at `--url` (or `EVAL_SCORE_URL`) with `--judge-model` (or `EVAL_SCORE_MODEL`) and the key in `--key-env` (default `EVAL_SCORE_KEY`), and reports the rank of the evidence at depths 10, 20 and 50. It accepts only `open` user-scope documents under `EVAL_SOURCE_PREFIX`.
+- **`probe_rankers.py <candidates> <out> --model <ONNX directory>`** scores the same candidates with a local cross-encoder and reports the rank of the evidence at depths 10, 20 and 50. It accepts only `open` user-scope documents under `EVAL_SOURCE_PREFIX`.
 - **`probe_tables.py <W> <out> --ids ID,… [--ask] [--anchors-only]`** takes the named table questions, finds the page of each evidence line, and with `--ask` asks a chat model the question with that page as `pdftotext` gives it, plain and with `-layout` (or only the evidence lines, with `--anchors-only`). The endpoint is an OpenAI-compatible chat completions URL, `--url` (or `EVAL_CHAT_URL`) with `--model` (or `EVAL_CHAT_MODEL`) and the key in `--key-env` (default `EVAL_CHAT_KEY`).
 - **`probe_agent.py <store copy> <out>`** gives a chat model the three library tools from the MCP server and each task of `probe_agent.json`, with up to four tool rounds of at most two calls, at the chat endpoint set as for `probe_tables.py`. It sends that endpoint each task, the three tools' descriptions and the server's answers whole, so the store must hold only documents under `EVAL_SOURCE_PREFIX` and no collected sessions (it refuses one that `sessions sync` has run on), which keeps your other documents and your sessions out of what it sends. It shows whether the tools are reachable and how a model uses them, not a success rate.
 
-`rerank_eval.py` takes its judge from `EVAL_SCORE_URL`, `EVAL_SCORE_MODEL` and `EVAL_SCORE_KEY`, and sends it only `open`-tier passages, as core's reranker does; a passage of another tier keeps its place unscored. No script has a default endpoint, model or key; without an endpoint and a model it stops before its first request.
+No script has a default endpoint, model or key; without an endpoint and a model it stops before its first request.
 
 ## Assumptions and what is not there yet
 
 - **No example data.** There is no sample data directory, no tool that picks documents for `manifest.jsonl`, and no tool that drafts questions or evidence lines: you write them by hand, as above.
 - **PDF only.** `prepare.py` extracts with `pdftotext`; a library of Markdown, DOCX or other files cannot be evaluated with this kit as it is.
 - **A Chinese `zh`.** `validate.py` requires the `zh` question to contain Chinese and the `en` and `agent` queries to contain none: the kit was written for someone who asks in Chinese about documents mostly in English. Another pair of languages needs those checks changed, and the system prompts of `probe_agent.py` and `probe_tables.py`, which are in Chinese.
-- **The installed launcher.** `explore_eval.py`, `probe_agent.py`, `probe_context.py` and `rerank_eval.py` run `~/.local/bin/agent-whisker` by that path, as `run_eval.py` does without `--checkout-cli`; only `freeze_candidates.py` always runs this checkout's CLI.
+- **The installed launcher.** `explore_eval.py`, `probe_agent.py` and `probe_context.py` run `~/.local/bin/agent-whisker` by that path, as `run_eval.py` does without `--checkout-cli`; only `freeze_candidates.py` always runs this checkout's CLI.
 - **Defaults sized for one question set.** `tune_threshold.py --max-false-refusal` defaults to 3/124, three false refusals in a set of 124 questions; pass the fraction that fits your set.
 - **Results stay yours.** Nothing here uploads anything, and nothing you produce belongs in the repository: keep the data directory, work directories and outputs outside it.
 
@@ -229,12 +226,12 @@ Experiments that each answer one question about the tools; each script says its 
 Synthetic, with no corpus, store, CLI, network or model:
 
 ```sh
-python3 -I evals/content/tools/test_search.py        # run_eval.py and rerank_eval.py scoring, explore_eval.py footprint
+python3 -I evals/content/tools/test_search.py        # run_eval.py scoring, explore_eval.py footprint
 python3 -I evals/content/tools/test_corpus.py        # finding original files from labels; preparing a work directory
 python3 -I evals/content/tools/test_saved_scores.py  # freeze, score and tune
 python3 -I evals/content/tools/test_endpoints.py     # endpoint, model and key settings; the navigation pattern
 ```
 
-`test_saved_scores.py` compares the `gateway` request body with one that `node` produces through `rerank.ts`, byte for byte.
+`test_saved_scores.py` compares the rerank request body with one that `node` produces through `rerank.ts`, byte for byte.
 
 CI runs all four after `pnpm run check`, as `python3 -I -B -m unittest discover -s evals/content/tools -p 'test_*.py'`; run them by hand after changing a tool.

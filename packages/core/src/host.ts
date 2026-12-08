@@ -40,10 +40,10 @@ export type Host = {
     /** Receives each blob's hash just before search actually reads it; observe only, never modify files. Within one search each blob is read once. */
     onBlobRead?: (hash: string) => void;
   };
-  /** Rerank deadline overrides in milliseconds: callMs per gateway request, totalMs for the whole rerank, which is the one
-   * request of a rerank server; defaults 5000 and 6000 (6000 and 12000 with a second stage), 10000 for a rerank server,
-   * and for a chat endpoint 8000 and 9000 (#none) or 30000 and 35000 (thinking).
-   * Tests pair them with a fake gateway that never answers so they need not wait 6 seconds; the override applies to this Host only. */
+  /** Rerank deadline overrides in milliseconds: totalMs for the one request of a rerank server, default 10000; callMs per
+   * request and totalMs for the whole rerank of a chat endpoint, defaults 8000 and 9000 (#none) or 30000 and 35000
+   * (thinking). Tests pair them with a fake endpoint that never answers so they need not wait; the override applies to
+   * this Host only. */
   rerankTimeouts?: { callMs?: number; totalMs?: number };
   /** The rerank gateway key for a process whose env does not set AGENT_WHISKER_RERANK_KEY, given the URL the request is
    * about to go to: the key kept for that URL's address, null when none is kept for it (none at all, or one kept for

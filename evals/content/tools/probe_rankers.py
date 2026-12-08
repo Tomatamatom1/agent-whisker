@@ -1,36 +1,16 @@
 """Compare rerankers on the same public documents saved by probe_context.py --candidates.
 
 python3 -I probe_rankers.py <candidates.json> <temporary-results.jsonl> --model <ONNX-directory>
-python3 -I probe_rankers.py <candidates.json> <temporary-results.jsonl> --judge [--url URL] [--judge-model MODEL]
-    [--key-env VAR]
 The local comparison uses onnxruntime 1.32.0, numpy 2.5.5 and tokenizers 0.23.3.
 Use cross-encoder/mmarco-mMiniLMv2-L12-H384-v1 revision 1427fd652930e4ba29e8149678df786c240d8825.
 Place its tokenizer.json and onnx/model_qint8_arm64.onnx in a temporary model directory,
-renaming the latter to model.onnx. --judge asks a judge model once per candidate, in the judge gateway's request that
-core's rerank.ts sends, at --url (or EVAL_SCORE_URL) with --judge-model (or EVAL_SCORE_MODEL) and the bearer key in the
-variable --key-env names (default EVAL_SCORE_KEY); there is no default endpoint or model. Results at 10, 20 and 50
-come from the same scores.
+renaming the latter to model.onnx. Results at 10, 20 and 50 come from the same scores.
 """
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
 import time
-import urllib.request
-
-
-def judge_score(judge, query, hit):
-    """Score one hit with the judge (url, model, key); return (score, input tokens)."""
-    url, model, key = judge
-    state = {'query': query, 'document': hit['title'], 'section': ' > '.join(hit['headings']), 'passage': hit['text']}
-    body = {'model': model, 'state': state, 'questions': {
-        'a': {'type': 'noul', 'instructions': 'The passage contains the information needed to answer the query'}}}
-    headers = {'Content-Type': 'application/json', **({'Authorization': f'Bearer {key}'} if key else {})}
-    req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers)
-    with urllib.request.urlopen(req, timeout=15) as response:
-        data = json.load(response)
-    return float(data['answers']['a']['noul']), int(data['usage']['input_tokens'])
 
 
 def local_scorer(model):
@@ -64,16 +44,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('candidates', type=Path)
     parser.add_argument('output', type=Path)
-    choice = parser.add_mutually_exclusive_group(required=True)
-    choice.add_argument('--model', type=Path)
-    choice.add_argument('--judge', action='store_true')
-    parser.add_argument('--url', default=os.environ.get('EVAL_SCORE_URL'), help='judge endpoint, full URL')
-    parser.add_argument('--judge-model', default=os.environ.get('EVAL_SCORE_MODEL'))
-    parser.add_argument('--key-env', default='EVAL_SCORE_KEY', help='environment variable holding the bearer key')
+    parser.add_argument('--model', type=Path, required=True)
     args = parser.parse_args()
-    if args.judge and not (args.url and args.judge_model):
-        parser.error('--judge needs --url (or EVAL_SCORE_URL) and --judge-model (or EVAL_SCORE_MODEL)')
-    judge = (args.url, args.judge_model, os.environ.get(args.key_env))
     questions = json.loads(args.candidates.read_text())
     if not questions or any(len(q['hits']) > 50 for q in questions):
         raise ValueError('expected the candidates of at least one question, at most 50 hits each')
@@ -82,13 +54,12 @@ def main():
         for h in q['hits']:
             if h['tier'] != 'open' or h['scope'] != 'user' or not h['source'].startswith(prefix + '/'):
                 raise ValueError('only open user-scope documents under EVAL_SOURCE_PREFIX are accepted')
-    local = local_scorer(args.model) if args.model else None
-    with args.output.open('x') as out, ThreadPoolExecutor(max_workers=8) as pool:
+    local = local_scorer(args.model)
+    with args.output.open('x') as out:
         for q in questions:
             hits = q['hits']
             start = time.monotonic()
-            scores = (local(q['question'], hits) if local else
-                      list(pool.map(lambda h: judge_score(judge, q['question'], h), hits)))
+            scores = local(q['question'], hits)
             elapsed = time.monotonic() - start
             for depth in (10, 20, 50):
                 order = sorted(range(min(depth, len(hits))), key=lambda i: -scores[i][0])

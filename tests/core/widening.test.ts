@@ -20,7 +20,7 @@ import {
 } from "../../packages/core/src/rerank.ts";
 import { type HitContext, type SearchQuery, WIDEN_MAX_BYTES } from "../../packages/core/src/search.ts";
 import type { Store } from "../../packages/core/src/store.ts";
-import { TEST_RERANK_ENV } from "../helpers/fake-gateway.ts";
+import { judgeFetch, TEST_RERANK_ENV } from "../helpers/fake-gateway.ts";
 import { fakeHost } from "../helpers/fake-host.ts";
 import { asPoppler } from "../helpers/poppler.ts";
 import { blobFile, indexPath } from "./index-helpers.ts";
@@ -39,10 +39,7 @@ const judgedHost = (dir: string) =>
   fakeHost({
     homeDir: dir,
     env: TEST_RERANK_ENV,
-    fetch: async (_url, { body }) => {
-      const { questions } = JSON.parse(body);
-      return Response.json({ answers: Object.fromEntries(Object.keys(questions).map((key) => [key, { noul: 0.9 }])) });
-    },
+    fetch: judgeFetch(() => 0.9),
   });
 
 /** Run both library search phases with a user-scoped open view, as the CLI and MCP do. */

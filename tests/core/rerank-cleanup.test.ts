@@ -1,106 +1,12 @@
 // A reranker that misbehaves on the wire: error headers with a body left open, and a 200 answer longer than any
 // valid one. Fallback must release the stream, and a long body must stop being read at the bound.
 import assert from "node:assert/strict";
-import { getEventListeners } from "node:events";
 import { test } from "node:test";
 import type { HostFetch } from "../../packages/core/src/host.ts";
 import { finishLibrarySearch, probeRerank, startLibrarySearch } from "../../packages/core/src/rerank.ts";
 import { TEST_RANK_ENV, TEST_RERANK_ENV } from "../helpers/fake-gateway.ts";
 import { fakeHost } from "../helpers/fake-host.ts";
 import { ingestScoped, setupSearch } from "./search-helpers.ts";
-
-test("gateway batch distinguishes its per-call and total deadlines and aborts either request", async (t) => {
-  const { dir, store } = setupSearch(t);
-  ingestScoped(store, dir, "note", "lantern\n");
-  const signals: AbortSignal[] = [];
-  const host = fakeHost({
-    homeDir: dir,
-    env: TEST_RERANK_ENV,
-    fetch: (_url, { signal }) => {
-      signals.push(signal);
-      return new Promise<Response>(() => {});
-    },
-  });
-  const pending = startLibrarySearch(store, { scopes: ["user"], maxTier: "open", queries: ["lantern"] }, host.env);
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  for (const [callMs, totalMs, reason] of [
-    [30, 40, "the judge model did not answer within 30 ms"],
-    [80, 50, "timed out after 50 ms"],
-  ] as const) {
-    const result = finishLibrarySearch(pending, { ...host, rerankTimeouts: { callMs, totalMs } });
-    const signal = signals.at(-1);
-    t.mock.timers.tick(Math.min(callMs, totalMs) - 1);
-    assert.equal(signal?.aborted, false);
-    t.mock.timers.tick(1);
-    assert.deepEqual((await result).rerank, { applied: false, reason });
-    assert.equal(signal?.aborted, true);
-  }
-});
-
-test("choice HTTP failure and either deadline retain the noul batch and release all timers and abort listeners", async (t) => {
-  const { dir, store } = setupSearch(t);
-  ingestScoped(store, dir, "first", "lantern first\n");
-  ingestScoped(store, dir, "second", "lantern second\n");
-  const pending = startLibrarySearch(
-    store,
-    { scopes: ["user"], maxTier: "open", queries: ["lantern"] },
-    TEST_RERANK_ENV,
-  );
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const scheduled = t.mock.method(globalThis, "setTimeout");
-  const cleared = t.mock.method(globalThis, "clearTimeout");
-  const subscribed = t.mock.method(AbortSignal.prototype, "addEventListener");
-  for (const failure of ["http", "call", "total"] as const) {
-    const first = Promise.withResolvers<Response>();
-    const comparing = Promise.withResolvers<void>();
-    const signals: AbortSignal[] = [];
-    const host = fakeHost({
-      homeDir: dir,
-      env: TEST_RERANK_ENV,
-      fetch: (_url, { body, signal }) => {
-        signals.push(signal);
-        if (!JSON.parse(body).questions.best) return first.promise;
-        comparing.resolve();
-        return failure === "http"
-          ? Promise.resolve(new Response(null, { status: 503 }))
-          : new Promise<Response>(() => {});
-      },
-    });
-    const result = finishLibrarySearch(pending, { ...host, rerankTimeouts: { callMs: 80, totalMs: 100 } });
-    t.mock.timers.tick(failure === "total" ? 60 : 5);
-    first.resolve(Response.json({ answers: { p0: { noul: 0.96 }, p1: { noul: 0.98 } }, usage: { input_tokens: 71 } }));
-    await comparing.promise;
-    if (failure !== "http") {
-      t.mock.timers.tick((failure === "total" ? 40 : 80) - 1);
-      assert.equal(signals[1]?.aborted, false);
-      t.mock.timers.tick(1);
-    }
-    const ranked = await result;
-    assert.ok("hits" in ranked);
-    assert.deepEqual(
-      ranked.hits.map(({ relevance }) => relevance),
-      [0.98, 0.96],
-    );
-    assert.deepEqual(ranked.rerank, {
-      applied: true,
-      candidates: 2,
-      underThreshold: 0,
-      overLimit: 0,
-      ms: 0,
-      inputTokens: 71,
-    });
-    assert.equal(host.fetches.length, 2);
-    assert.ok(signals.every((signal) => signal.aborted));
-    assert.deepEqual(
-      new Set(cleared.mock.calls.map((call) => call.arguments[0])),
-      new Set(scheduled.mock.calls.map((call) => call.result)),
-    );
-    for (const call of subscribed.mock.calls) {
-      assert.ok(call.this instanceof AbortSignal);
-      assert.equal(getEventListeners(call.this, "abort").length, 0);
-    }
-  }
-});
 
 test("rerank fallback aborts a 503 response whose streaming body has not ended", async (t) => {
   const { dir, store } = setupSearch(t);
@@ -136,6 +42,12 @@ test("rerank fallback aborts a 503 response whose streaming body has not ended",
   assert.equal(signals[0]?.aborted, true, "fallback must release the still-streaming error response");
   assert.equal(bodyOpen, false);
 });
+
+/** A synthetic chat endpoint. */
+const CHAT_ENV = {
+  AGENT_WHISKER_RERANK_URL: "https://chat.test/chat/completions",
+  AGENT_WHISKER_RERANK_MODEL: "test/chat",
+};
 
 /** rerank.ts's bound on an answer's body, in bytes; pinned here so that a change of it is a choice. */
 const ANSWER_MAX_BYTES = 1_048_576;
@@ -191,14 +103,14 @@ test("an answer longer than the bound falls back in either format, and its body 
   assert.equal("hits" in pool && pool.hits.length, 1, "the lexical order is kept");
   stoppedAtBound(ranked, "a rerank server");
 
-  const judged = longAnswer();
-  assert.deepEqual((await search(TEST_RERANK_ENV, judged.fetch)).rerank, {
+  const chatted = longAnswer();
+  assert.deepEqual((await search(CHAT_ENV, chatted.fetch)).rerank, {
     applied: false,
     reason: `the gateway's answer was longer than ${ANSWER_MAX_BYTES} bytes`,
   });
-  stoppedAtBound(judged, "a gateway");
+  stoppedAtBound(chatted, "a chat endpoint");
   const probed = longAnswer();
-  const probe = await probeRerank(fakeHost({ homeDir: dir, env: TEST_RERANK_ENV, fetch: probed.fetch }));
+  const probe = await probeRerank(fakeHost({ homeDir: dir, env: CHAT_ENV, fetch: probed.fetch }));
   assert.equal(
     probe.state === "failed" && probe.reason,
     `the gateway's answer was longer than ${ANSWER_MAX_BYTES} bytes`,

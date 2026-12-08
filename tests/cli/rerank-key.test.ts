@@ -95,17 +95,17 @@ test("a kept key is sent only to the scheme, host and port it was kept for", { s
   const applied = await installJson(installer, ["--apply", "wrapper"], { keyStore: store });
   assert.equal(applied.byId.wrapper?.status, "applied", applied.byId.wrapper?.detail ?? "");
 
-  for (const url of ["https://judge.test/v2/other?x=1", "https://JUDGE.test:443/v1/judge"]) {
+  for (const url of ["https://judge.test/v2/rerank?x=1", "https://JUDGE.test:443/v1/rerank"]) {
     assert.deepEqual(await searchWith(t, store, { AGENT_WHISKER_RERANK_URL: url }), {
       keys: [`Bearer ${KEY}`],
       applied: true,
     });
   }
   for (const url of [
-    "https://other-judge.test/v1/judge",
-    "http://judge.test/v1/judge",
-    "https://judge.test:8443/v1/judge",
-    "http://127.0.0.1:9/v1/judge",
+    "https://other-judge.test/v1/rerank",
+    "http://judge.test/v1/rerank",
+    "https://judge.test:8443/v1/rerank",
+    "http://127.0.0.1:9/v1/rerank",
   ]) {
     assert.deepEqual(
       await searchWith(t, store, { AGENT_WHISKER_RERANK_URL: url }),
@@ -115,7 +115,7 @@ test("a kept key is sent only to the scheme, host and port it was kept for", { s
   }
   assert.deepEqual(
     await searchWith(t, store, {
-      AGENT_WHISKER_RERANK_URL: "https://other-judge.test/v1/judge",
+      AGENT_WHISKER_RERANK_URL: "https://other-judge.test/v1/rerank",
       AGENT_WHISKER_RERANK_KEY: "sk-made-up-runtime",
     }),
     { keys: ["Bearer sk-made-up-runtime"], applied: true },
@@ -137,7 +137,7 @@ test("install and doctor say when the kept key is for another address", { skip: 
   assert.equal((await installJson(first, ["--apply", "wrapper"], { keyStore: store })).byId.wrapper?.status, "applied");
   const other = {
     ...TEST_RERANK_ENV,
-    AGENT_WHISKER_RERANK_URL: "https://other-judge.test/v1/judge?tenant=made-up-query",
+    AGENT_WHISKER_RERANK_URL: "https://other-judge.test/v1/rerank?tenant=made-up-query",
   };
   const note = `the rerank key in the key store is kept for https://judge.test, so it is not sent to https://other-judge.test; give the key for that address with: ${GIVE_KEY}`;
 
@@ -151,7 +151,7 @@ test("install and doctor say when the kept key is for another address", { skip: 
   assert.equal(row.status, "ok", "the reranker answered without the key");
   assert.ok(row.detail.endsWith(`; ${note}`), row.detail);
   for (const text of [moved.result.stdout, again.result.stdout, row.detail]) {
-    assert.equal(text.includes(KEY_MARK) || text.includes("made-up-query") || text.includes("/v1/judge"), false);
+    assert.equal(text.includes(KEY_MARK) || text.includes("made-up-query") || text.includes("/v1/rerank"), false);
   }
 
   const given = machine.host({ env: { ...other, AGENT_WHISKER_RERANK_KEY: "sk-made-up-other" } });
@@ -162,7 +162,7 @@ test("install and doctor say when the kept key is for another address", { skip: 
   assert.deepEqual(await searchWith(t, store, {}), { keys: [undefined], applied: true }, "one key is kept");
   assert.match(
     (await rerankRow(machine.host({ env: other, fetch: judgeFetch(() => 0.9) }), store)).detail,
-    /^test\/judge: \d+ ms$/,
+    /^test\/judge \(rerank format\): \d+ ms$/,
   );
 
   const old = fakeMachine(t);
@@ -205,7 +205,7 @@ test("a key kept without its address is sent nowhere until it is given again", {
 
 // A key needs an address to be kept for: without an http or https rerank URL install keeps none and says what to set.
 test("install keeps no rerank key without an http or https address for it", async (t) => {
-  for (const env of [{}, { AGENT_WHISKER_RERANK_URL: "judge.test/v1/judge" }, { AGENT_WHISKER_RERANK_URL: "" }]) {
+  for (const env of [{}, { AGENT_WHISKER_RERANK_URL: "judge.test/v1/rerank" }, { AGENT_WHISKER_RERANK_URL: "" }]) {
     const machine = fakeMachine(t);
     const store = memoryKeyStore();
     const host = machine.host({ env: { ...env, AGENT_WHISKER_RERANK_KEY: KEY } });
@@ -231,12 +231,12 @@ test("doctor and install warn of a plain-http rerank address to another machine"
   const warning = (origin: string) =>
     `the rerank address ${origin} is plain http to another machine, so queries, passages and any key travel unencrypted; an https or loopback address avoids that`;
   for (const [url, origin] of [
-    ["http://reranker.lan:8080/v1/judge?api-version=made-up-query", "http://reranker.lan:8080"],
-    ["http://192.168.1.20/v1/judge", "http://192.168.1.20"],
-    ["http://localhost:8080/v1/judge", null],
-    ["http://127.1.2.3/v1/judge", null],
-    ["http://[::1]:8080/v1/judge", null],
-    ["https://reranker.lan/v1/judge", null],
+    ["http://reranker.lan:8080/v1/rerank?api-version=made-up-query", "http://reranker.lan:8080"],
+    ["http://192.168.1.20/v1/rerank", "http://192.168.1.20"],
+    ["http://localhost:8080/v1/rerank", null],
+    ["http://127.1.2.3/v1/rerank", null],
+    ["http://[::1]:8080/v1/rerank", null],
+    ["https://reranker.lan/v1/rerank", null],
   ] as const) {
     const machine = fakeMachine(t);
     const env = { ...TEST_RERANK_ENV, AGENT_WHISKER_RERANK_URL: url };
@@ -247,9 +247,9 @@ test("doctor and install warn of a plain-http rerank address to another machine"
       assert.deepEqual([row.status, row.detail.includes("plain http")], ["ok", false], url);
       assert.equal(step?.detail.includes("plain http"), false, url);
     } else {
-      assert.deepEqual([row.status, row.detail], ["warn", `test/judge: 0 ms; ${warning(origin)}`], url);
+      assert.deepEqual([row.status, row.detail], ["warn", `test/judge (rerank format): 0 ms; ${warning(origin)}`], url);
       assert.ok(step?.detail.includes(warning(origin)), step?.detail);
-      assert.equal(step?.detail.includes("made-up-query") || step?.detail.includes("/v1/judge"), false);
+      assert.equal(step?.detail.includes("made-up-query") || step?.detail.includes("/v1/rerank"), false);
     }
   }
 });
@@ -388,7 +388,7 @@ test("install refuses a rerank URL that carries a user name or password", { skip
   const secret = "made-up-url-secret";
   for (const url of [
     `https://someone:${secret}@reranker.test/v1/rerank`,
-    `https://${secret}@judge.test/v1/judge`,
+    `https://${secret}@judge.test/v1/rerank`,
     `http://someone:${secret}@127.0.0.1:9/v1/rerank`,
   ]) {
     const machine = fakeMachine(t);
@@ -439,7 +439,7 @@ test("install refuses a given rerank URL whose query carries a credential", { sk
   const names = ["key", "API_KEY", "apikey", "Api-Key", "token", "access_token", "Secret", "password", "sig"];
   for (const name of [...names, "SIGNATURE", "auth"]) {
     const machine = fakeMachine(t);
-    const url = `https://judge.test/v1/judge?api-version=2&${name}=${secret}`;
+    const url = `https://judge.test/v1/rerank?api-version=2&${name}=${secret}`;
     const host = machine.host({ env: { ...TEST_RERANK_ENV, AGENT_WHISKER_RERANK_URL: url } });
     const refused = await installJson(host, ["--apply", "wrapper"], { keyStore: memoryKeyStore() });
     assert.equal(refused.byId.wrapper?.status, "failed", `${name}: ${refused.byId.wrapper?.detail}`);
@@ -452,7 +452,7 @@ test("install refuses a given rerank URL whose query carries a credential", { sk
   }
   for (const query of ["api-version=2024-01-01", "keyword=x&tokens=y", "monkey=x", "authority=x", ""]) {
     const machine = fakeMachine(t);
-    const url = `https://judge.test/v1/judge${query === "" ? "" : `?${query}`}`;
+    const url = `https://judge.test/v1/rerank${query === "" ? "" : `?${query}`}`;
     const host = machine.host({ env: { ...TEST_RERANK_ENV, AGENT_WHISKER_RERANK_URL: url } });
     const applied = await installJson(host, ["--apply", "wrapper"], { keyStore: memoryKeyStore() });
     assert.equal(applied.byId.wrapper?.status, "applied", `${query}: ${applied.byId.wrapper?.detail}`);
@@ -468,7 +468,7 @@ test("a launcher that carries a credential in the rerank URL's query is kept, an
   const secret = "made-up-query-secret";
   const machine = fakeMachine(t);
   const path = launcherOf(machine.homeDir);
-  const carried = launcherWithUrl(machine.node26, `https://judge.test/v1/judge?Token=${secret}`);
+  const carried = launcherWithUrl(machine.node26, `https://judge.test/v1/rerank?Token=${secret}`);
   fileAt(path, carried);
   chmodSync(path, 0o755);
   const store = memoryKeyStore();
@@ -476,7 +476,7 @@ test("a launcher that carries a credential in the rerank URL's query is kept, an
   const looked = await installJson(machine.host({ env }), ["--apply", "wrapper"], { keyStore: store });
   assert.notEqual(looked.byId.wrapper?.status, "failed", looked.byId.wrapper?.detail ?? "");
   assert.ok(
-    readFileSync(path, "utf8").includes(`AGENT_WHISKER_RERANK_URL='https://judge.test/v1/judge?Token=${secret}'`),
+    readFileSync(path, "utf8").includes(`AGENT_WHISKER_RERANK_URL='https://judge.test/v1/rerank?Token=${secret}'`),
   );
   assert.equal(looked.result.stdout.includes(secret), false);
 
@@ -493,7 +493,7 @@ test("a launcher that carries a credential in the rerank URL's query is kept, an
   );
   assert.equal(doctor.stdout.includes(secret), false, "the value is not shown");
 
-  fileAt(path, launcherWithUrl(machine.node26, "https://judge.test/v1/judge?api-version=2"));
+  fileAt(path, launcherWithUrl(machine.node26, "https://judge.test/v1/rerank?api-version=2"));
   const quiet = await machineCli(machine.host(), ["doctor", "--json"], { keyStore: store });
   const clean = (JSON.parse(quiet.stdout).checks as { id: string; detail: string }[]).find((c) => c.id === "wrapper");
   assert.doesNotMatch(clean?.detail ?? "", /credential/);
@@ -668,7 +668,7 @@ test("a process keeps a key or none, and asks again a minute after a failed read
   assert.equal(kept(JUDGE_URL), KEY);
   clock += 3_600_000;
   assert.equal(kept(JUDGE_URL), KEY);
-  assert.equal(kept("https://other-judge.test/v1/judge"), null, "another address gets none");
+  assert.equal(kept("https://other-judge.test/v1/rerank"), null, "another address gets none");
   assert.equal(store.calls.length - before, 1, "a key is read once");
   const empty = memoryKeyStore();
   const none = keystore.rerankKeyReader(empty, now);

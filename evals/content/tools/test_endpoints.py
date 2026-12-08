@@ -1,8 +1,7 @@
 # Synthetic tests for the settings of the content-eval scripts that call a model or read a pattern from the caller:
-# rerank_eval.py and probe_rankers.py --judge (a judge endpoint), probe_tables.py --ask and probe_agent.py (a chat
-# endpoint), and explore_eval.py's navigation-file pattern. None has a built-in endpoint, model or key: each refuses to
-# run without them and sends to exactly what it is given. Also the environment probe_agent.py starts the MCP server
-# with, which turns the server's optional extras off; that rerank_eval.py sends only open-tier passages, and that
+# probe_tables.py --ask and probe_agent.py (a chat endpoint), and explore_eval.py's navigation-file pattern. None has a
+# built-in endpoint, model or key: each refuses to run without them and sends to exactly what it is given. Also the
+# environment probe_agent.py starts the MCP server with, which turns the server's optional extras off, and that
 # probe_agent.py sends nothing of collected sessions.
 # Requests are caught by a patched urlopen and agent-whisker calls by a patched subprocess.run, except in one probe_agent.py
 # test, which runs this checkout's CLI on made-up stores in a temporary home against a stub chat endpoint on 127.0.0.1.
@@ -70,100 +69,6 @@ def sent(urlopen):
         request = call.args[0]
         out.append((request.full_url, json.loads(request.data), {k.lower(): v for k, v in request.header_items()}))
     return out
-
-
-class RerankEvalTests(unittest.TestCase):
-    def setUp(self):
-        self.dir = tempfile.TemporaryDirectory()
-        root = Path(self.dir.name)
-        (root / 'texts').mkdir()
-        (root / 'texts' / 'doc.txt').write_text('evidence', encoding='utf-8')
-        (root / 'manifest.json').write_text(json.dumps([
-            {'n': 1, 'text': 'doc.txt', 'source': 'synthetic.txt', 'group': 'synthetic'}]), encoding='utf-8')
-        (root / 'questions.jsonl').write_text(json.dumps({
-            'id': 'q1', 'doc': 1, 'kind': 'prose', 'zh': '证据', 'en': 'proof', 'agent': ['evidence'],
-            'evidence': [{'contains': 'evidence'}]}) + '\n', encoding='utf-8')
-        self.argv = [str(root), str(root / 'out.json')]
-        hits = {'hits': [{'tier': 'open', 'source': 'synthetic.txt', 'start': 0, 'end': 8, 'text': 'evidence',
-                          'title': 'T', 'headings': ['H']}]}
-        self.search = MagicMock(return_value=MagicMock(returncode=0, stdout=json.dumps(hits).encode(), stderr=b''))
-
-    def tearDown(self):
-        self.dir.cleanup()
-
-    def test_refuses_without_an_endpoint(self):
-        with environment():
-            code, _, _ = run_script('rerank_eval.py', self.argv, search=self.search)
-        self.assertNotIn(code, (None, 0))
-        self.assertIn('EVAL_SCORE_URL', str(code))
-        self.search.assert_not_called()
-
-    def test_sends_to_the_configured_endpoint(self):
-        for key, header in ((KEY, f'Bearer {KEY}'), (None, None)):
-            with self.subTest(key=key):
-                urlopen = MagicMock(return_value=answer({'answers': {'a': {'noul': 1}}, 'usage': {'input_tokens': 1}}))
-                values = {'EVAL_SCORE_URL': URL, 'EVAL_SCORE_MODEL': MODEL, **({'EVAL_SCORE_KEY': key} if key else {})}
-                with environment(**values):
-                    code, _, _ = run_script('rerank_eval.py', self.argv, urlopen=urlopen, search=self.search)
-                self.assertIsNone(code)
-                (url, body, headers), = sent(urlopen)
-                self.assertEqual((url, body['model']), (URL, MODEL))
-                self.assertEqual(headers.get('authorization'), header)
-
-    def test_only_open_passages_reach_the_judge(self):
-        # As core's reranker and score_candidates.py: only open-tier passages are sent. A passage of any other tier is
-        # not scored and keeps its lexical slot, as core keeps it, so the open ones are reordered around it.
-        hit = {'start': 0, 'end': 8, 'title': 'T', 'headings': []}
-        hits = {'hits': [{**hit, 'tier': 'personal', 'source': 'private.txt', 'text': 'made-up private passage'},
-                         {**hit, 'tier': 'open', 'source': 'other.txt', 'text': 'unrelated'},
-                         {**hit, 'tier': 'open', 'source': 'synthetic.txt', 'text': 'evidence'}]}
-        search = MagicMock(return_value=MagicMock(returncode=0, stdout=json.dumps(hits).encode(), stderr=b''))
-        scores = {'unrelated': 0.1, 'evidence': 0.9}
-
-        def reply(request, timeout=None):
-            return answer({'answers': {'a': {'noul': scores[json.loads(request.data)['state']['passage']]}}})
-
-        urlopen = MagicMock(side_effect=reply)
-        with environment(EVAL_SCORE_URL=URL, EVAL_SCORE_MODEL=MODEL):
-            code, _, _ = run_script('rerank_eval.py', self.argv, urlopen=urlopen, search=search)
-        self.assertIsNone(code)
-        self.assertEqual(sorted(body['state']['passage'] for _, body, _ in sent(urlopen)), ['evidence', 'unrelated'])
-        row, = json.loads(Path(self.argv[1]).read_text(encoding='utf-8'))
-        self.assertEqual((row['base'], row['rerank']), (3, 2))
-
-
-class ProbeRankersTests(unittest.TestCase):
-    def setUp(self):
-        self.dir = tempfile.TemporaryDirectory()
-        root = Path(self.dir.name)
-        hit = {'tier': 'open', 'scope': 'user', 'source': f'{PREFIX}/a.pdf', 'title': 'T', 'headings': ['H'],
-               'text': 'the evidence line'}
-        question = {'id': 'q1', 'question': '问题', 'source': f'{PREFIX}/a.pdf', 'spans': [['evidence line', 4, 17]],
-                    'hits': [hit]}
-        (root / 'candidates.json').write_text(json.dumps([question]), encoding='utf-8')
-        self.root = root
-
-    def tearDown(self):
-        self.dir.cleanup()
-
-    def argv(self, *extra):
-        return [str(self.root / 'candidates.json'), str(self.root / f'out-{len(list(self.root.iterdir()))}.jsonl'),
-                '--judge', *extra]
-
-    def test_refuses_without_an_endpoint(self):
-        with environment(EVAL_SOURCE_PREFIX=PREFIX):
-            code, _, stderr = run_script('probe_rankers.py', self.argv())
-        self.assertEqual(code, 2)
-        self.assertIn('EVAL_SCORE_URL', stderr)
-
-    def test_any_number_of_questions_reaches_the_configured_endpoint(self):
-        urlopen = MagicMock(return_value=answer({'answers': {'a': {'noul': 0.7}}, 'usage': {'input_tokens': 3}}))
-        with environment(EVAL_SOURCE_PREFIX=PREFIX, EVAL_SCORE_URL=URL, EVAL_SCORE_KEY=KEY):
-            code, _, _ = run_script('probe_rankers.py', self.argv('--judge-model', MODEL), urlopen=urlopen)
-        self.assertIsNone(code)
-        self.assertTrue(urlopen.call_args_list)
-        for url, body, headers in sent(urlopen):
-            self.assertEqual((url, body['model'], headers.get('authorization')), (URL, MODEL, f'Bearer {KEY}'))
 
 
 class ProbeTablesTests(unittest.TestCase):
