@@ -1,19 +1,8 @@
-// `agent-whisker hook <host>`: run by a host's hook (or by agent-whisker's pi extension or dsh plugin) with that host's
-// JSON on stdin, it prints what the host adds to the model's context, the lines of pointer.ts and, for the hosts that
-// show the server's instructions only in part, the lines every program is told, or nothing. Decisions:
-// - **Nothing on stdout or stderr and exit 0 whenever there is nothing to say or anything fails** (a store that does
-//   not open or is newer than this code, input it cannot use, a program that is off, a bug; for Claude Code and
-//   Antigravity no session index): a hook never breaks or slows its host. Only a usage error (an unknown host, checked
-//   before stdin is read) exits 2. One exception: at a Claude Code, Codex or Antigravity session's start, a data
-//   directory that is not initialised gets a notice the person sees and the model does not (the adapter's
-//   uninitialised; pi's extension gives its own, and for dsh `doctor` says it): init's advice where init would create
-//   the store (core's initCreatesStore), core's message where it would refuse the directory.
-// - **A prompt's line has a budget**, 300 ms from the process's start unless AGENT_WHISKER_PROMPT_POINTER gives another,
-//   as the user waits for it; its one write is the session's state of the pairs said, under run/hook/ (pointer.ts).
-// - It reads process.stdin directly, as mcp does (Host cannot read stdin), for at most INPUT_MS and INPUT_BYTES.
-//   needsStore and checksIntegrity are false: no data directory is a silent case, and the store opens as MCP opens it.
-// - One adapter per host in HOSTS, keyed by core's session-source ids, the decision host-neutral; an event an adapter
-//   does not map is a silent case. A call is spelled with the tool prefix of the host's client row (clients.ts).
+// `agent-whisker hook <host>` prints what the host adds to the model's context.
+// - Nothing on stdout or stderr and exit 0 whenever there is nothing to say or anything fails: a hook never breaks or
+//   slows its host. Only a usage error (checked before stdin is read) exits 2. One exception: at a session's start, a
+//   data directory that is not initialised gets a notice the person sees and the model does not.
+// - It reads process.stdin directly, as mcp does: Host cannot read stdin.
 import { existsSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import {
@@ -41,28 +30,16 @@ import {
 } from "../pointer.ts";
 import { withStore } from "../store-access.ts";
 
-/** How long the input may take to arrive, and how large it may be. */
 const INPUT_MS = 2_000;
 const INPUT_BYTES = 16 * 1024 * 1024;
 
-/**
- * The switch and budget of a prompt's line: `off` (in any case, spaces around it ignored), which the plugin's shell
- * line also tests before node starts, or a whole number of milliseconds from PROMPT_BUDGET_RANGE.
- */
+/** `off` is also tested by the plugin's shell line before node starts. */
 const PROMPT_POINTER_ENV = "AGENT_WHISKER_PROMPT_POINTER";
 
-/**
- * A prompt's line is given only when it is decided this many milliseconds after the process started, unless
- * PROMPT_POINTER_ENV gives another budget: its whole time is the user's wait before the model sees the prompt.
- */
+/** Its whole time is the user's wait before the model sees the prompt. */
 const PROMPT_BUDGET_MS = 300;
 const PROMPT_BUDGET_RANGE = { min: 50, max: 5000 } as const;
 
-/**
- * The budget of a prompt's line in milliseconds for value, PROMPT_POINTER_ENV as the environment gives it: null for
- * `off` (no line), the whole number value is when it lies in PROMPT_BUDGET_RANGE (spaces around it ignored), and
- * PROMPT_BUDGET_MS for anything else, a missing value included. Pure.
- */
 export function promptBudget(value: string | undefined): number | null {
   const given = (value ?? "").trim();
   if (given.toLowerCase() === "off") return null;
@@ -70,32 +47,17 @@ export function promptBudget(value: string | undefined): number | null {
   return ms >= PROMPT_BUDGET_RANGE.min && ms <= PROMPT_BUDGET_RANGE.max ? ms : PROMPT_BUDGET_MS;
 }
 
-/**
- * A host, whose input carries the native ids of the session source it is HOSTS's entry of: the map from its parsed
- * input to what pointer takes (null: not an event or an input to answer), and the bytes it reads from stdout for the
- * lines pointer gave, which are none when no earlier main session is in scope or there is no usable session index ("":
- * say nothing).
- */
+/** output gives "" (say nothing) when no earlier main session is in scope or there is no usable session index. */
 type Adapter = {
   ask(input: Record<string, unknown>): Omit<PointerAsk, "harness"> | null;
   output(input: Record<string, unknown>, lines: readonly string[]): string;
-  /**
-   * What it prints at session start when the data directory is not initialised, for the notice text (NOT_INITIALISED,
-   * or `<server>: NotAStore: <core's message>` where init would refuse the directory); left out, nothing.
-   */
   uninitialised?: (text: string) => string;
 };
 
-/** The listing call's arguments, the same for every host. */
 const LISTING = JSON.stringify({ project: true });
 
-/** The notice to the person when the data directory is not initialised, the same words in every host. */
 const NOT_INITIALISED = `${SERVER_NAME}: the data directory is not initialised; run: ${LAUNCHER_NAME} init`;
 
-/**
- * What a host whose input is snake_case (`hook_event_name`, `session_id`, `cwd`, absolute) asks: the event its event
- * name maps to in events, with the call call(event, cwd) gives; null for any other event or input.
- */
 function snakeAsk(
   input: Record<string, unknown>,
   events: Readonly<Record<string, PointerEvent>>,
@@ -109,26 +71,18 @@ function snakeAsk(
 }
 
 /**
- * The text Codex and pi put in front of their model: the rule block's first, second, fourth and fifth lines
- * (UNIT_LINES, the lines every program is told, in the instructions' words), then the start line when there is one,
- * one a line, as plain text. The lines hold without a session index, so they are given before the first session sync
- * too, whenever the store opens.
+ * Codex and pi show the server's instructions only in part, so they get the lines every program is told. The lines
+ * hold without a session index, so they are given before the first session sync too.
  */
 function unitText(lines: readonly string[]): string {
   return `${[...UNIT_LINES, ...lines].join("\n")}\n`;
 }
 
 /**
- * Claude Code: SessionStart (every source: startup, resume, clear, compact, fork), SubagentStart and UserPromptSubmit,
- * whose input carries session_id (the native id of its Claude Code session; at SubagentStart the main session's), cwd
- * and hook_event_name, and at UserPromptSubmit the prompt, a string (anything else: nothing); which subagent types get
- * the line is the plugin's matcher, not this adapter's. The lines go out as
- * `{"hookSpecificOutput":{"hookEventName","additionalContext"}}`, which each of these events adds to the model's
- * context (https://code.claude.com/docs/en/hooks); none, nothing.
- * The call: at start the bare name, as tools/list gives it; at a subagent's start and at a prompt the full name Claude
- * Code gives a server registered as SERVER_NAME (its row's tools prefix), the only name a subagent holding deferred
- * tools has for it, and the one the main session's model calls the tool by. Registered under another name or reached
- * through a gateway, a model holds no tool of that name.
+ * Claude Code (https://code.claude.com/docs/en/hooks): additionalContext reaches the model at each of these events.
+ * Which subagent types get the line is the plugin's matcher. At a subagent's start and at a prompt the call uses the
+ * full name Claude Code gives a server registered as SERVER_NAME: the only name a subagent holding deferred tools has
+ * for it. Registered under another name or reached through a gateway, a model holds no tool of that name.
  */
 const CLAUDE: Adapter = {
   ask(input) {
@@ -151,12 +105,11 @@ const CLAUDE: Adapter = {
 };
 
 /**
- * Codex: SessionStart (every source; it runs again after a compaction), whose input carries session_id (the root
- * session's id, the rollout's own), cwd and hook_event_name. Plain stdout becomes a developer message; stdout that
- * looks like JSON would be read as Codex's hook answer, which this text never does (unitText starts with the server's
- * name). A subagent's start is not answered: a Codex child inherits its parent's history, start text included. The
- * call is the tool's full name in Codex, its row's tools prefix: the server's name with every character other than a
- * letter, a digit or `_` turned into `_` (observed: `mcp__agent_whisker__session_search`).
+ * Codex: SessionStart runs again after a compaction. Plain stdout becomes a developer message; stdout that looks like
+ * JSON would be read as Codex's hook answer, which this text never is (unitText starts with the server's name). A
+ * subagent's start is not answered: a Codex child inherits its parent's history, start text included. The tool's full
+ * name turns every character other than a letter, a digit or `_` into `_` (observed:
+ * `mcp__agent_whisker__session_search`).
  */
 const CODEX: Adapter = {
   ask: (input) => snakeAsk(input, { SessionStart: "start" }, () => `${CLIENT.codex.tools}session_search ${LISTING}`),
@@ -167,22 +120,14 @@ const CODEX: Adapter = {
   uninitialised: (text) => `${JSON.stringify({ systemMessage: text })}\n`,
 };
 
-/**
- * pi: the extension's SessionStart object (`hook_event_name`, `session_id`, pi's session id, and `cwd`, the session's
- * directory); the text, trimmed at its end, becomes the system-prompt section the extension sets at each run
- * (packages/pi-extension). The call is spelled as a code-mode script names the tool, with its row's tools prefix, as
- * Codex spells it.
- */
 const PI: Adapter = {
   ask: (input) => snakeAsk(input, { SessionStart: "start" }, () => `${CLIENT.pi.tools}session_search ${LISTING}`),
   output: (_input, lines) => unitText(lines),
 };
 
 /**
- * Antigravity (agy): SessionStart, whose input is camelCase (`hookEventName`, `conversationId`, the conversation's id,
- * and `cwd`). The start line goes out as one step, `{"injectSteps":[{"systemMessage":{"systemMessage":<line>}}]}`; the
- * plugin's always-on rule file gives the lines every program is told, so none is repeated here, and without a line
- * nothing is said. agy lists the server's tools by name only, so the call is spelled for its generic `call_mcp_tool`.
+ * Antigravity (agy): the plugin's always-on rule file gives the lines every program is told, so none is repeated here.
+ * agy lists the server's tools by name only, so the call is spelled for its generic `call_mcp_tool`.
  */
 const ANTIGRAVITY: Adapter = {
   ask(input) {
@@ -203,14 +148,9 @@ const ANTIGRAVITY: Adapter = {
 };
 
 /**
- * dsh (DeepSeek Harness): the SessionStart object agent-whisker's plugin gives at a root session's start
- * (packages/dsh-plugin: `hook_event_name`, `session_id`, the root session's id, and `cwd`, its directory). dsh's model
- * has the server's instructions in full, as Claude Code's does, so the start line alone goes out, as plain text, which
- * the plugin keeps as a context of that session; none, nothing. The call is dsh's full tool name (its row's tools
- * prefix) with the session's directory, not `project: true`: dsh starts one server per process in the process's
- * directory, so the server of a Web or desktop host, which runs sessions of many directories, answers `project: true`
- * for its own directory (session-wait.ts spells its listing the same way). The line counts what that call lists (the
- * directory scope).
+ * dsh (DeepSeek Harness): its model has the server's instructions in full, so the start line alone goes out. The call
+ * passes the session's directory, not `project: true`: dsh starts one server per process in the process's directory,
+ * so a Web or desktop host's server, which runs sessions of many directories, would answer for its own directory.
  */
 const DSH: Adapter = {
   ask(input) {
@@ -224,7 +164,6 @@ const DSH: Adapter = {
   output: (_input, lines) => (lines.length === 0 ? "" : `${lines.join("\n")}\n`),
 };
 
-/** The adapters by session-source id: one for each of core's ids, which the type holds it to. */
 const HOSTS: Readonly<Record<Harness, Adapter>> = Object.freeze({
   claude: CLAUDE,
   codex: CODEX,
@@ -233,7 +172,6 @@ const HOSTS: Readonly<Record<Harness, Adapter>> = Object.freeze({
   dsh: DSH,
 });
 
-/** The `hook` entry in the command table. */
 export const hookCommand: Command = {
   name: "hook",
   summary: "Answer a host's hook (stdin) with a pointer to the sessions recorded here, or nothing",
@@ -276,13 +214,7 @@ export const hookCommand: Command = {
   },
 };
 
-/**
- * A prompt's answer: nothing when PROMPT_POINTER_ENV (read through the Host) is off, or once PROMPT_LINES lines were
- * said in the session (saidIn, read before the store opens), else promptPointer's line when it is decided within the
- * budget (promptBudget) of the process's start (performance.now(), whose origin is that start), after the pair is
- * recorded (remember); a state that cannot be written is passed over and the line still given. Throws what withStore
- * and promptPointer throw; the caller says nothing then.
- */
+/** A state that cannot be written is passed over and the line still given. */
 function answerPrompt(ctx: CommandContext, adapter: Adapter, input: Record<string, unknown>, ask: PointerAsk): void {
   const budget = promptBudget(ctx.host.env[PROMPT_POINTER_ENV]);
   if (budget === null) return;
@@ -300,11 +232,7 @@ function answerPrompt(ctx: CommandContext, adapter: Adapter, input: Record<strin
 }
 
 /**
- * The notice for home when it is not an initialised data directory, as doctor's store row tells one (absent, or
- * without a store's layout), or null when it is: NOT_INITIALISED where init would create the store there (core's
- * initCreatesStore), otherwise `<server>: NotAStore: <core's message>` (a directory holding other files, which init
- * refuses). A layout that fails otherwise counts as initialised, and the open that follows decides. Reads without a
- * lock.
+ * A layout that fails otherwise counts as initialised, and the open that follows decides.
  */
 function uninitialised(home: string): string | null {
   if (!existsSync(home) && initCreatesStore(home)) return NOT_INITIALISED;
@@ -317,10 +245,7 @@ function uninitialised(home: string): string | null {
   }
 }
 
-/**
- * The whole of stream as UTF-8 once it ends, or "" when it errs, runs past INPUT_BYTES or does not end within
- * INPUT_MS; in the last two cases it is destroyed, so the process can exit. Never rejects.
- */
+/** On overrun the stream is destroyed, so the process can exit. Never rejects. */
 function readInput(stream: NodeJS.ReadStream): Promise<string> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
