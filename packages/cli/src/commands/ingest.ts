@@ -3,7 +3,8 @@
 // .agent-whisker-exclude (core's holdsExcludeMarker); an argument at or below such a directory fails alone (core's
 // checkNotExcluded, which store.ingestFile repeats for every file). --title and --doc, which apply to a single file,
 // cannot be used with several paths or a directory. Where a file is recorded, and which document it belongs to, core
-// decides from its real path.
+// decides from its real path. --dry-run walks the same way and reports what would be ingested and what is skipped and
+// why, without opening the store.
 
 import { type Dirent, lstatSync, readdirSync, realpathSync } from "node:fs";
 import { dirname, resolve, sep } from "node:path";
@@ -63,6 +64,7 @@ const OPTIONS = {
   kind: { type: "string" },
   title: { type: "string" },
   doc: { type: "string" },
+  "dry-run": { type: "boolean" },
 } as const;
 
 /** The `ingest` entry in the command table. */
@@ -70,7 +72,7 @@ export const ingestCommand: Command = {
   name: "ingest",
   summary: "Add Markdown, text, PDF and docx files, or the ones under directories, to the library",
   usage:
-    "agent-whisker ingest <path>… [--scope project|user] [--tier <open|personal|sensitive>] [--kind <note|paper|web|skill>] [--title <title>] [--doc <doc-id>]",
+    "agent-whisker ingest <path>… [--scope project|user] [--tier <open|personal|sensitive>] [--kind <note|paper|web|skill>] [--title <title>] [--doc <doc-id>] [--dry-run]",
   needsStore: true,
   checksIntegrity: true,
   run(ctx) {
@@ -85,12 +87,17 @@ export const ingestCommand: Command = {
     const single = values.title !== undefined ? "--title" : values.doc !== undefined ? "--doc" : null;
     if (single !== null && positionals.length > 1) throw new UsageError(`${single} can only be used with one file`);
     const settings: Settings = { scope, tier, docKind, title: values.title, docId: values.doc };
-    return withStore(ctx, (store) => {
-      const { targets, skipped, excluded } = expandPaths(ctx.cwd, positionals);
-      if (single !== null && targets.filter((target) => target.error === undefined).length > 1) {
+    const expand = () => {
+      const expanded = expandPaths(ctx.cwd, positionals);
+      if (single !== null && expanded.targets.filter((target) => target.error === undefined).length > 1) {
         throw new UsageError(`${single} can only be used with one file, and the directory holds several`);
       }
-      return ingestAll(ctx, store, targets, skipped, excluded, settings);
+      return expanded;
+    };
+    if (values["dry-run"]) return dryRun(ctx, expand());
+    return withStore(ctx, (store) => {
+      const { targets, skipped } = expand();
+      return ingestAll(ctx, store, targets, skipped, settings);
     });
   },
 };
@@ -107,11 +114,17 @@ type Settings = {
 /** One expanded item: a file to ingest (absolute path), or a path already known to have failed. */
 type Target = { path: string; error?: unknown };
 
-/** Files skipped during directory expansion: extension (lowercase, empty string for none) → count. */
-type Skipped = Map<string, number>;
+/**
+ * An entry a directory walk passed over, and why: `hidden` (its name starts with `.`), `nodeModules`, `symlink`,
+ * `excluded` (a directory holding .agent-whisker-exclude, not entered), `extension` (a regular file of an extension
+ * ingest does not read; extension is lowercase, empty for none) or `notAFile` (neither a regular file nor a directory).
+ */
+type Skip =
+  | { path: string; reason: "hidden" | "nodeModules" | "symlink" | "excluded" | "notAFile" }
+  | { path: string; reason: "extension"; extension: string };
 
-/** The walk's running totals: files collected, directory entries examined, excluded directories not entered. */
-type Budget = { files: number; entries: number; excluded: number };
+/** The walk's running totals: files collected, directory entries examined. */
+type Budget = { files: number; entries: number };
 
 /** One item of --json output; source is the document's label. */
 type FileReport =
@@ -127,8 +140,8 @@ type FileReport =
   | { path: string; status: "skipped" };
 
 /**
- * Expands the arguments into files to ingest. Returns those files (in ingest order), the counts of files skipped in
- * directories, and how many excluded directories the walks did not enter. When an argument itself fails (missing:
+ * Expands the arguments into files to ingest. Returns those files (in ingest order) and the entries the walks passed
+ * over (in walk order). When an argument itself fails (missing:
  * NotFound; a symlink: Symlink; a directory holding .agent-whisker-exclude, or a file or directory below one: core's
  * StoreError Excluded, or the file-system error that kept the marker from being checked), it is added as an item
  * carrying the error and the other arguments proceed.
@@ -137,11 +150,11 @@ type FileReport =
  * Reads the file system only (lstat, realpath, readdir) and follows no symlink, neither an argument nor one inside a
  * directory; the exclusion check resolves an argument's real path to look for the marker above it.
  */
-function expandPaths(cwd: string, args: readonly string[]): { targets: Target[]; skipped: Skipped; excluded: number } {
+function expandPaths(cwd: string, args: readonly string[]): { targets: Target[]; skipped: Skip[] } {
   const targets: Target[] = [];
-  const skipped: Skipped = new Map();
+  const skipped: Skip[] = [];
   const seen = new Set<string>();
-  const budget: Budget = { files: 0, entries: 0, excluded: 0 };
+  const budget: Budget = { files: 0, entries: 0 };
   const take = (path: string) => {
     if (seen.has(path)) return;
     seen.add(path);
@@ -181,18 +194,18 @@ function expandPaths(cwd: string, args: readonly string[]): { targets: Target[];
     found.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
     for (const file of found) take(file);
   }
-  return { targets, skipped, excluded: budget.excluded };
+  return { targets, skipped };
 }
 
 /**
  * Recursively collects files to ingest under dir into found: regular files whose extension core's extractor table
- * claims (INGEST_EXTENSIONS); regular files with other extensions are counted in skipped by extension. A subdirectory
- * holding .agent-whisker-exclude is not entered (its entries are not even listed) and counts once in budget.excluded.
+ * claims (INGEST_EXTENSIONS); every other entry goes to skipped with its reason. A subdirectory holding
+ * .agent-whisker-exclude is not entered (its entries are not even listed).
  * depth is dir's level below top (top is level 0; the caller has already checked that top is not excluded).
  * Stops early, throwing TooManyFiles, once found plus the files already collected exceed 10 000, so a large tree need
  * not be walked in full first.
  */
-function walk(top: string, dir: string, depth: number, found: string[], skipped: Skipped, budget: Budget): void {
+function walk(top: string, dir: string, depth: number, found: string[], skipped: Skip[], budget: Budget): void {
   if (depth > INGEST_MAX_DEPTH) {
     throw new CliError("TooDeep", `${dir} is more than ${INGEST_MAX_DEPTH} directories below ${top}`);
   }
@@ -202,17 +215,20 @@ function walk(top: string, dir: string, depth: number, found: string[], skipped:
     throw new CliError("TooManyFiles", `more than ${INGEST_MAX_ENTRIES} directory entries under ${top}`);
   }
   for (const entry of entries) {
-    if (entry.name.startsWith(".") || entry.name === "node_modules" || entry.isSymbolicLink()) continue;
     const path = `${dir}${sep}${entry.name}`;
-    if (entry.isDirectory()) {
-      if (holdsExcludeMarker(path)) budget.excluded += 1;
+    if (entry.name.startsWith(".")) skipped.push({ path, reason: "hidden" });
+    else if (entry.name === "node_modules") skipped.push({ path, reason: "nodeModules" });
+    else if (entry.isSymbolicLink()) skipped.push({ path, reason: "symlink" });
+    else if (entry.isDirectory()) {
+      if (holdsExcludeMarker(path)) skipped.push({ path, reason: "excluded" });
       else walk(top, path, depth + 1, found, skipped, budget);
-    } else if (entry.isFile()) {
+    } else if (!entry.isFile()) skipped.push({ path, reason: "notAFile" });
+    else {
       const extension = extensionOf(entry.name);
       if (INGEST_EXTENSIONS.includes(extension)) {
         found.push(path);
         if (budget.files + found.length > INGEST_MAX_FILES) throw tooManyFiles();
-      } else skipped.set(extension, (skipped.get(extension) ?? 0) + 1);
+      } else skipped.push({ path, reason: "extension", extension });
     }
   }
 }
@@ -243,15 +259,63 @@ function tooManyFiles(): CliError {
 }
 
 /**
- * Ingests and prints each file, then writes the skipped counts, the number of excluded directories passed over
- * (excluded) and the totals; returns the exit code.
+ * What skipped adds up to, as ingest reports it: files of each skipped extension, sorted by extension, and the
+ * excluded directories not entered. Pure.
  */
+function skipCounts(skipped: readonly Skip[]): { byExtension: [string, number][]; excluded: number } {
+  const counts = new Map<string, number>();
+  let excluded = 0;
+  for (const skip of skipped) {
+    if (skip.reason === "extension") counts.set(skip.extension, (counts.get(skip.extension) ?? 0) + 1);
+    else if (skip.reason === "excluded") excluded += 1;
+  }
+  const byExtension = [...counts].sort(([a], [b]) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
+  return { byExtension, excluded };
+}
+
+/**
+ * `ingest --dry-run`: what the walk found, without opening the store or reading a file. --json gives `{ dryRun: true,
+ * files, skipped, skippedByExtension, excludedDirectories }`: files are `{ path, status: "ready", bytes }`, or an
+ * argument that fails alone as ingest reports it (`{ path, status: "failed", error }`); skipped is every entry the
+ * walk passed over with its reason (Skip). Text lists one line per file, then the counts on stderr. Exit 1 when an
+ * argument failed, else 0.
+ */
+function dryRun(ctx: CommandContext, { targets, skipped }: { targets: Target[]; skipped: Skip[] }): number {
+  const files = targets.map((target) =>
+    target.error === undefined
+      ? { path: target.path, status: "ready" as const, bytes: lstatSync(target.path).size }
+      : { path: target.path, status: "failed" as const, error: describeError(target.error) },
+  );
+  const { byExtension, excluded } = skipCounts(skipped);
+  const failed = files.filter((file) => file.status === "failed").length;
+  if (ctx.json) {
+    writeResult(
+      ctx,
+      {
+        dryRun: true,
+        files,
+        skipped: skipped.map((skip) => ({ path: skip.path, reason: skip.reason })),
+        skippedByExtension: Object.fromEntries(byExtension),
+        excludedDirectories: excluded,
+      },
+      [],
+    );
+  } else {
+    for (const target of targets) {
+      if (target.error === undefined) ctx.host.out(`ready ${displayField(target.path)}\n`);
+      else ctx.host.err(errorLine(target.error, target.path));
+    }
+    ctx.host.err(`ingest --dry-run: ${files.length - failed} ready, ${skipped.length} skipped, ${failed} failed\n`);
+  }
+  return failed > 0 ? EXIT.failure : EXIT.ok;
+}
+
+/** Ingests and prints each file, then writes the skipped counts and the totals; returns the exit code. */
 function ingestAll(
   ctx: CommandContext,
   store: Store,
   targets: readonly Target[],
-  skipped: Skipped,
-  excluded: number,
+  skipped: readonly Skip[],
   settings: Settings,
 ): number {
   const projects = new Map<string, ResolvedProject | null>();
@@ -313,11 +377,9 @@ function ingestAll(
       }
     }
   }
-  const extensions = [...skipped.keys()].sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
-  if (extensions.length > 0) {
-    const counts = extensions.map(
-      (extension) => `${extension === "" ? "(none)" : extension} ${skipped.get(extension)}`,
-    );
+  const { byExtension, excluded } = skipCounts(skipped);
+  if (byExtension.length > 0) {
+    const counts = byExtension.map(([extension, n]) => `${extension === "" ? "(none)" : extension} ${n}`);
     ctx.host.err(`ingest: skipped by extension: ${displayField(counts.join(", "))}\n`);
   }
   if (excluded > 0) ctx.host.err(`ingest: excluded directories skipped: ${excluded}\n`);
@@ -326,8 +388,11 @@ function ingestAll(
     `ingest: ${count("added")} added, ${count("moved")} moved, ${count("updated")} updated, ${count("unchanged")} unchanged, ${count("failed")} failed\n`,
   );
   if (ctx.json) {
-    const skippedByExtension = Object.fromEntries(extensions.map((extension) => [extension, skipped.get(extension)]));
-    writeResult(ctx, { files: reports, skippedByExtension, excludedDirectories: excluded }, []);
+    writeResult(
+      ctx,
+      { files: reports, skippedByExtension: Object.fromEntries(byExtension), excludedDirectories: excluded },
+      [],
+    );
   }
   return failed ? EXIT.failure : EXIT.ok;
 }

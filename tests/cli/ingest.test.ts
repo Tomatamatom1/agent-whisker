@@ -7,7 +7,16 @@
 // in-memory fake KeyStore. No child process is spawned. Each test ends by asserting with assertConfined that no
 // command was called.
 import assert from "node:assert/strict";
-import { copyFileSync, mkdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { basename, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { openStore, type Store } from "../../packages/core/src/index.ts";
@@ -653,4 +662,60 @@ test("a folder of PDF, docx and other files goes in, other extensions are counte
 
   assertConfined(host, root, { allowedCommands: ["pdftotext", "qpdf", "pandoc"] });
   assertConfined(noPdftotext, root, { allowedCommands: ["pdftotext", "qpdf", "pandoc"] });
+});
+
+// Guards --dry-run: it reports, from ingest's own walk and without a store, every file a real ingest then takes, and
+// every entry the walk passes over with its reason; an argument that fails alone is reported as ingest reports it.
+test("ingest --dry-run lists what ingest would take and what it skips, without a store", async (t: TestContext) => {
+  const root = tempRoot(t);
+  const homeDir = dirAt(root, "home");
+  const home = join(homeDir, ".agent-whisker");
+  const host = fakeHost({ homeDir });
+  const notes = dirAt(homeDir, "notes");
+  fileAt(join(notes, "a.md"), "# A\n");
+  fileAt(join(notes, "sub", "b.txt"), "b\n");
+  fileAt(join(notes, "data.json"), "{}\n");
+  fileAt(join(notes, ".hidden.md"), "# Hidden\n");
+  fileAt(join(notes, "node_modules", "x.md"), "# X\n");
+  fileAt(join(notes, "kept", ".agent-whisker-exclude"), "");
+  fileAt(join(notes, "kept", "k.md"), "# K\n");
+  symlinkSync(join(notes, "a.md"), join(notes, "link.md"));
+  const missing = join(homeDir, "nowhere.md");
+
+  const dry = await cli(host, ["ingest", "--dry-run", "--json", "notes", missing]);
+  assertExit(dry, 1, "a dry run with a missing argument");
+  assert.equal(existsSync(home), false, "a dry run makes no store");
+  const value = jsonOf(dry) as {
+    dryRun: boolean;
+    files: { path: string; status: string; bytes?: number; error?: { code: string } }[];
+    skipped: { path: string; reason: string }[];
+    skippedByExtension: Record<string, number>;
+    excludedDirectories: number;
+  };
+  assert.equal(value.dryRun, true);
+  assert.deepEqual(
+    value.files.map((file) => [file.path, file.status, file.bytes ?? file.error?.code]),
+    [
+      [join(notes, "a.md"), "ready", 4],
+      [join(notes, "sub", "b.txt"), "ready", 2],
+      [missing, "failed", "NotFound"],
+    ],
+  );
+  assert.deepEqual(value.skipped.map((skip) => [skip.path.slice(notes.length + 1), skip.reason]).sort(), [
+    [".hidden.md", "hidden"],
+    ["data.json", "extension"],
+    ["kept", "excluded"],
+    ["link.md", "symlink"],
+    ["node_modules", "nodeModules"],
+  ]);
+  assert.deepEqual([value.skippedByExtension, value.excludedDirectories], [{ ".json": 1 }, 1]);
+
+  // A real ingest of the same tree takes exactly the files the dry run called ready.
+  assertExit(await cli(host, ["init"], { keyStore: memoryKeyStore() }), 0, "init");
+  const real = jsonOf(await cli(host, ["ingest", "--json", "notes"])) as { files: { path: string }[] };
+  assert.deepEqual(
+    real.files.map((file) => file.path),
+    value.files.filter((file) => file.status === "ready").map((file) => file.path),
+  );
+  assertConfined(host, root);
 });
