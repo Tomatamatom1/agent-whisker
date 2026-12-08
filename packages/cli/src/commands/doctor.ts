@@ -169,7 +169,7 @@ import { lastSyncFinished } from "./status.ts";
 
 /** One check's result (an item of checks in --json). */
 type CheckStatus = "ok" | "warn" | "fail";
-type CheckReport = { id: string; status: CheckStatus; detail: string };
+type CheckReport = { id: string; status: CheckStatus; detail: string; key?: { kept: boolean; origin: string | null } };
 
 /** Maximum bytes read from the pi executable (only its first 256 bytes are read). */
 const PI_HEAD_BYTES = 256;
@@ -190,7 +190,10 @@ export const doctorCommand: Command = {
     const host = { ...ctx.host, coldCheckMs: 2_000 };
     const checks = await runChecks({ ...ctx, host });
     const rerank = await probeRerank(ctx.host);
-    const notes = rerank.state === "ok" || rerank.state === "failed" ? rerankNotes(ctx) : { warn: false, text: "" };
+    // the key store is asked only for a reranker that is switched on and configured
+    const probed = rerank.state === "ok" || rerank.state === "failed";
+    const stored: StoredKey = probed ? keptRerankKey(ctx) : { read: false, kept: null, unreadable: "" };
+    const notes = probed ? rerankNotes(ctx, stored) : { warn: false, text: "" };
     const found =
       rerank.state === "off"
         ? "switched off"
@@ -207,6 +210,7 @@ export const doctorCommand: Command = {
       id: "rerank",
       status: rerank.state === "failed" || notes.warn || unread !== "" || removed !== "" ? "warn" : "ok",
       detail: [found, notes.text, unread, removed].filter((part) => part !== "").join("; "),
+      ...(stored.read ? { key: { kept: stored.kept !== null, origin: stored.kept?.origin ?? null } } : {}),
     });
     checks.push(await embedCheck(ctx));
     if (ctx.host.env[EXTRACT_ENV.url]?.trim() || ctx.host.env[EXTRACT_ENV.enabled]?.trim()) {
@@ -268,18 +272,23 @@ function removedText(env: Readonly<Record<string, string | undefined>>): string 
  * another form) adds its message, which carries no key, stored text or program output, last, as it may end in a
  * command; any other error adds nothing.
  */
-function rerankNotes(ctx: CommandContext): { warn: boolean; text: string } {
+type StoredKey = { read: boolean; kept: KeptRerankKey | null; unreadable: string };
+
+/** What the key store holds, never the key itself. Not read when the environment gives the key or no store exists. */
+function keptRerankKey(ctx: CommandContext): StoredKey {
+  if (ctx.host.env[RERANK_ENV.key] !== undefined || ctx.keyStore === null)
+    return { read: false, kept: null, unreadable: "" };
+  try {
+    return { read: true, kept: getRerankKey(ctx.keyStore), unreadable: "" };
+  } catch (error) {
+    const unreadable = error instanceof CliError && error.code === "KeyStore" ? error.message : "";
+    return { read: false, kept: null, unreadable };
+  }
+}
+
+function rerankNotes(ctx: CommandContext, { kept, unreadable }: StoredKey): { warn: boolean; text: string } {
   const url = ctx.host.env[RERANK_ENV.url];
   const plain = plainHttpText(url);
-  let kept: KeptRerankKey | null = null;
-  let unreadable = "";
-  if (ctx.host.env[RERANK_ENV.key] === undefined && ctx.keyStore !== null) {
-    try {
-      kept = getRerankKey(ctx.keyStore);
-    } catch (error) {
-      if (error instanceof CliError && error.code === "KeyStore") unreadable = error.message;
-    }
-  }
   const fromEnv =
     ctx.host.platform === "win32" && ctx.keyStore === null && ctx.host.env[RERANK_ENV.key] === undefined
       ? `no key is kept on Windows; the key comes from ${RERANK_ENV.key}`

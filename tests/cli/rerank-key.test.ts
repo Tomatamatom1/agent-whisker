@@ -57,11 +57,11 @@ const sentKeys = (host: FakeHost) => host.fetches.map((request) => request.heade
 const GIVE_KEY = 'read -rs key && AGENT_WHISKER_RERANK_KEY="$key" agent-whisker install --apply wrapper; unset key';
 
 /** doctor's rerank row. */
-async function rerankRow(host: FakeHost, store: keystore.KeyStore): Promise<{ status: string; detail: string }> {
+type RerankRow = { id: string; status: string; detail: string; key?: { kept: boolean; origin: string | null } };
+
+async function rerankRow(host: FakeHost, store: keystore.KeyStore): Promise<RerankRow> {
   const doctor = await machineCli(host, ["doctor", "--json"], { keyStore: store });
-  const row = (JSON.parse(doctor.stdout).checks as { id: string; status: string; detail: string }[]).find(
-    (check) => check.id === "rerank",
-  );
+  const row = (JSON.parse(doctor.stdout).checks as RerankRow[]).find((check) => check.id === "rerank");
   assert.ok(row !== undefined, doctor.stdout);
   assert.equal(doctor.stdout.includes(KEY_MARK), false);
   return row;
@@ -177,6 +177,23 @@ test("install and doctor say when the kept key is for another address", { skip: 
 // A key an earlier version kept has no address with it, and the store cannot tell which address it was given for:
 // binding it to whatever URL is configured at upgrade would guess, and the guess is wrong exactly when the URL moved
 // before the upgrade. So it is sent nowhere, never rebound on its own, and install and doctor say how to give it again.
+// A caller learns from the row whether a key is kept and for which origin, so it runs no key store command itself.
+test("doctor's rerank row says whether a key is kept and for which origin", { skip: MADE_UP_MACOS }, async (t) => {
+  const machine = fakeMachine(t);
+  const store = memoryKeyStore();
+  const asking = () => machine.host({ env: TEST_RERANK_ENV, fetch: judgeFetch(() => 0.9) });
+  assert.deepEqual((await rerankRow(asking(), store)).key, { kept: false, origin: null });
+  const giving = machine.host({ env: { ...TEST_RERANK_ENV, AGENT_WHISKER_RERANK_KEY: KEY } });
+  assert.equal(
+    (await installJson(giving, ["--apply", "wrapper"], { keyStore: store })).byId.wrapper?.status,
+    "applied",
+  );
+  assert.deepEqual((await rerankRow(asking(), store)).key, { kept: true, origin: "https://judge.test" });
+  const fromEnvironment = { ...TEST_RERANK_ENV, AGENT_WHISKER_RERANK_KEY: KEY };
+  const row = await rerankRow(machine.host({ env: fromEnvironment, fetch: judgeFetch(() => 0.9) }), store);
+  assert.equal(row.key, undefined, "the key store is not read when the environment gives the key");
+});
+
 test("a key kept without its address is sent nowhere until it is given again", { skip: MADE_UP_MACOS }, async (t) => {
   const machine = fakeMachine(t);
   const store = memoryKeyStore();
