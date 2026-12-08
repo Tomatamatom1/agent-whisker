@@ -1,8 +1,5 @@
-// The tool definitions tools/list sends: TOOL_DEFINITIONS, one deep-frozen array whose order is that of tools/list,
-// and ToolName, the names it holds. Every description and schema is text a model reads, and its bytes are pinned by
-// the MCP tests: a change here is a change of what every client is sent.
-// The argument checks read these same schemas, and the bounds and enums core also enforces are core's constants, so
-// neither can drift from what core accepts.
+// Every description and schema is text a model reads, and its bytes are pinned by the MCP tests. The bounds and enums
+// core also enforces are core's constants, so that no schema can drift from what core accepts.
 import {
   DOC_KINDS,
   GREP_MAX_CONTEXT,
@@ -13,24 +10,19 @@ import {
 } from "@agent-whisker/core";
 
 /**
- * session_read's default byte budget, a third of core's (SESSION_READ_DEFAULT_BYTES, 24 KB, which the CLI keeps): 8 KB.
- * It bounds the whole serialized answer (shapeRead in tools/sessions.ts), every field with its JSON escapes included:
- * the session's cwd and title, the entry at names and each tool output under it, cut when the answer needs it. So the
- * answer stays below the 10,000 bytes from which a client such as Antigravity stores a tool's output in a file rather
- * than showing it, and a read is not followed by a second call to read that file. max_bytes still has no maximum.
+ * A third of core's default, and it bounds the whole serialized answer, JSON escapes included: the answer stays below
+ * the 10,000 bytes from which a client such as Antigravity stores a tool's output in a file rather than showing it, so
+ * a read is not followed by a second call to read that file.
  */
 export const SESSION_READ_TOOL_BYTES = 8 * 1024;
 
 /**
- * MCP tool annotations of every tool: none changes the user's documents, sessions or registrations (a call may
- * only catch up the store's indexes, or its copy of a changed session, as a sync would). Codex asks for approval before
- * each call unless readOnlyHint is true, and refuses the call when its approval policy is never, so readOnlyHint alone
- * is declared: destructiveHint and idempotentHint mean nothing beside it, and openWorldHint keeps its default (true),
+ * Codex asks for approval before each call unless readOnlyHint is true, and refuses the call when its approval policy
+ * is never. destructiveHint and idempotentHint mean nothing beside it, and openWorldHint keeps its default (true),
  * which is honest for library_search, since it may send document text to a configured reranking endpoint.
  */
 const READ_ONLY = { readOnlyHint: true } as const;
 
-/** The fields of a pattern and how it matches, the same in both grep tools. */
 const PATTERN_PROPERTIES = {
   pattern: {
     type: "string",
@@ -45,34 +37,16 @@ const READ_FROM = "Pass returned 'next' cursor to continue reading.";
 const LIST_AFTER = "Pass returned 'next' cursor to list further.";
 
 /**
- * Definitions for the four library tools and three session tools; key order determines tools/list order.
- * Deep freezing prevents mutation, and checkArguments reads these same schemas to avoid drift.
  * Library tools carry a `library_` prefix because Codex shows a tool's own name inside its server namespace and
  * clients' tool search matches on names, where a bare `search` or `read` says nothing about what is searched.
- * Each description starts with when to use the tool and how it differs from its siblings: Claude Code defers schemas
- * and its tool search matches only the first 4096 characters of a description; Codex's tool search indexes whole
- * descriptions together with the server instructions; and the instructions only name each tool by what it is for. Keep
- * every definition within the tools/list budget the MCP tests pin. Each declares READ_ONLY. Lazy
- * clients may read only schemas, so describe each field. Each rule is said once, since a client that loads every
- * definition pays for every copy on each request: a rule on filling a field in that field's description, none the
- * instructions say for every tool (which tool opens a result), and only a description's opening, which tool search
- * matches, says again what a field says. Search/read guidance covers one question per search, given first and required
- * as question (the judge ranks by it) beside the keyword phrasings in queries; group: document for a list of documents,
- * which the judge ranks but never cuts; rerank: false only as the fallback a confident: false answer's note names; and
- * PDF page reads. required states what a call should give: checkArguments takes some arguments in place of a required
- * one (standsIn), and the answer's note says so. No description states a rule against combining arguments: a call
- * that combines them runs, and its answer's note says what it ignored, so the rule costs context only when it matters.
- * The two read tools' from fields say
- * how to read on in the same words. The two grep tools come last, so the others keep their places. Both descriptions
- * lead with exact matching and regular expressions; they share PATTERN_PROPERTIES. Return sizes (max_bytes, max_excerpt_bytes,
- * catalog, session_search and grep limits, session_read windows) have no maximum: their descriptions state the default
- * and that there is no maximum, and the agent decides how much its task needs; the defaults stay small, and the two
- * read tools, which return the most text, ask for only what the task needs in the same words. library_grep's context
- * alone has a maximum, core's (GREP_MAX_CONTEXT), since it multiplies every listed match. max_bytes declares no
- * minimum because core raises a smaller budget to its own and the answer says so. The kind enums, the two query
- * counts and library_search's limit maximum are core's constants (DOC_KINDS, SEARCH_MAX_QUERIES, SESSION_MAX_QUERIES,
- * SEARCH_MAX_LIMIT), as harness's enum and context's maximum are, so those schemas cannot drift from what core accepts;
- * session_read's default budget is this server's own (SESSION_READ_TOOL_BYTES), which it passes to core.
+ * Each description starts with when to use the tool and how it differs from its siblings: Claude Code's tool search
+ * matches only the first 4096 characters of a description, and Codex's indexes whole descriptions. Lazy clients may
+ * read only schemas, so each field is described. Each rule is said once, since a client that loads every definition
+ * pays for every copy on each request. No description states a rule against combining arguments: such a call runs,
+ * and its note says what it ignored, so the rule costs context only when it matters. The grep tools come last, so that
+ * the others keep their places. Return sizes have no maximum, and the agent decides how much its task needs; only
+ * library_grep's context has one, since it multiplies every listed match. max_bytes declares no minimum because core
+ * raises a smaller budget to its own and the answer says so.
  */
 export const TOOL_DEFINITIONS = deepFreeze([
   {
@@ -342,10 +316,8 @@ export const TOOL_DEFINITIONS = deepFreeze([
   },
 ] as const);
 
-/** Tool name. */
 export type ToolName = (typeof TOOL_DEFINITIONS)[number]["name"];
 
-/** Deep-freeze an object and nested objects/arrays; return it. Used once at module load for TOOL_DEFINITIONS. */
 function deepFreeze<T>(value: T): T {
   if (value !== null && typeof value === "object") {
     for (const inner of Object.values(value)) deepFreeze(inner);
