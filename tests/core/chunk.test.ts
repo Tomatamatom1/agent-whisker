@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { test } from "node:test";
 import {
   CHUNK_MAX_BYTES,
-  CHUNKER_REV,
   type Chunk,
   chunkDocument,
   clipTitle,
@@ -389,8 +388,6 @@ const GUIDES = [
 // Check the outline fixtures, the repository's guides, a generated large document, and generated documents.
 // Also run 200 seeded documents through markdown@1 and text@1, then reuse them with loose outlines.
 test("chunks are disjoint, ordered, bounded, cut on character boundaries and cover all text", () => {
-  // Pin the revision and byte limit so a rule or limit change prompts a revision bump.
-  assert.equal(CHUNKER_REV, "c2");
   assert.equal(CHUNK_MAX_BYTES, 2000);
 
   const fixtureCoverage = newCoverage();

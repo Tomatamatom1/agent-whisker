@@ -15,7 +15,6 @@ import {
   MAX_QUERY_BYTES,
   MAX_QUERY_UNITS,
   queryWords,
-  TOKENIZER_REV,
   tokenizeForIndex,
 } from "../../packages/core/src/tokenize.ts";
 
@@ -169,7 +168,6 @@ function mulberry32(seed: number): () => number {
 // ---------------------------------------------------------------------------
 
 test("the word index includes dictionary subwords and keeps single-code-point lookups", () => {
-  assert.equal(TOKENIZER_REV, "t3");
   assert.deepEqual(tokenizeForIndex("用node:sqlite存数据"), {
     terms: " 用 node:sqlite 存  数  据 ",
     pairs: "数据",

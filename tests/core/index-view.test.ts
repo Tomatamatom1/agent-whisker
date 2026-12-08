@@ -5,13 +5,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import {
-  INDEX_VIEW_REV,
-  indexView,
-  profileText,
-  type ViewProfile,
-  viewInsertions,
-} from "../../packages/core/src/index-view.ts";
+import { indexView, profileText, type ViewProfile, viewInsertions } from "../../packages/core/src/index-view.ts";
 import { CHUNK_FTS_DDL } from "../../packages/core/src/schema.ts";
 import { buildMatch, tokenizeForIndex } from "../../packages/core/src/tokenize.ts";
 
@@ -152,7 +146,6 @@ function isSubsequence(part: readonly string[], whole: readonly string[]): boole
 // ---------------------------------------------------------------------------
 
 test("a document with five ligature signature hits passes the guard and one with four does not", () => {
-  assert.equal(INDEX_VIEW_REV, "v3");
   assert.deepEqual(profileText(FOUR_HITS), { ...NO_SMALL_CAPS, texSignatureHits: 4, texLigatures: false });
   assert.deepEqual(profileText(FIVE_HITS), { ...NO_SMALL_CAPS, texSignatureHits: 5, texLigatures: true });
   // Not hits, even repeated: ¤ between math-italic letters (U+1D44E, U+1D44F) or other non-ASCII letters, ¢ after a

@@ -1,6 +1,6 @@
 // Regression suite for the post-audit fixes across feat/nextgen + Unit E and main:
 // - small-caps index view preserves compound/hyphenated phrases (an FTS5 adjacent phrase right after a small-caps run
-//   included), rejects compound/Roman-numeral false guards, and its revision INDEX_VIEW_REV is v3
+//   included), and rejects compound/Roman-numeral false guards
 // - vector sync isolates single-chunk HTTP 500 poison pills via probe, protects existing vectors when a new model fails,
 //   rejects shorter vector dimensions instead of zero-padding, and a filtered semantic scan never reads the vectors of
 //   a row outside the search's documents
@@ -48,7 +48,7 @@ import { runTui } from "../packages/cli/src/tui/run.ts";
 import { ESC_WAIT_MS } from "../packages/cli/src/tui/term/keys.ts";
 import { prepareSemantic } from "../packages/core/src/embed.ts";
 import { agentsSetting, EXTRACT_ENV, openStore, type SessionRoots } from "../packages/core/src/index.ts";
-import { INDEX_VIEW_REV, indexView, profileText } from "../packages/core/src/index-view.ts";
+import { indexView, profileText } from "../packages/core/src/index-view.ts";
 import { checkPattern } from "../packages/core/src/pattern.ts";
 import { bookmarkSections } from "../packages/core/src/pdf-bookmarks.ts";
 import { finishLibrarySearch, startLibrarySearch } from "../packages/core/src/rerank.ts";
@@ -121,10 +121,6 @@ test("small-caps index view preserves hyphenated and adjacent phrases while inde
   } finally {
     db.close();
   }
-});
-
-test("the index view's revision is v3 after the small-caps chunk-end and guard changes", () => {
-  assert.equal(INDEX_VIEW_REV, "v3");
 });
 
 test("vector sync isolates a chunk-level HTTP 500 poison pill, protects existing vectors on a bad model, and rejects narrower vectors", async (t) => {

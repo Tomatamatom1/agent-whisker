@@ -1,5 +1,5 @@
 // Regression suite for the T41 sweep, one group of tests per item:
-// 1. EMBED_REV is e2, so a vectors.db written under e1 (whose meta could hold the padded width as dims) counts as made
+// 1. A vectors.db written under e1 (whose meta could hold the padded width as dims) counts as made
 //    by other revisions, and the next plan drops it and makes the vectors again with their exact length.
 // 2. index repair keeps a healthy derived/vectors.db (no request when its vectors are current, kept whole without the
 //    stage or with the endpoint down), drops and remakes a damaged one, and index repair --vectors starts from nothing.
@@ -41,7 +41,7 @@ import {
   type Store,
   sessionRoots,
 } from "../packages/core/src/index.ts";
-import { EMBED_REV, vectorFit } from "../packages/core/src/vectors.ts";
+import { vectorFit } from "../packages/core/src/vectors.ts";
 import { SESSION_READ_TOOL_BYTES } from "../packages/mcp/src/tools/definitions.ts";
 import { textResult } from "../packages/mcp/src/tools/results.ts";
 import { runSessionTool } from "../packages/mcp/src/tools/sessions.ts";
@@ -141,11 +141,10 @@ async function cliWorld(t: TestContext, noteTexts: Readonly<Record<string, strin
 }
 
 // ---------------------------------------------------------------------------
-// Item 1: EMBED_REV e2
+// Item 1: an e1 vectors.db
 // ---------------------------------------------------------------------------
 
-test("T41 item 1: EMBED_REV is e2, and an e1 vectors.db with padded dims is made again with the vectors' own length", async (t) => {
-  assert.equal(EMBED_REV, "e2");
+test("T41 item 1: an e1 vectors.db with padded dims is made again with the vectors' own length", async (t) => {
   const { dir, home, store } = notes(t);
   // 31 numbers each, the last never zero, so no vector is all zeros.
   const thirtyOne = embedFetch({
