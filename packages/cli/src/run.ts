@@ -1,5 +1,4 @@
-// Parses global options, selects the command, builds its context, and owns help and error output.
-// Commands reach the environment only through the injected Host; unknown commands and options are usage errors.
+// Commands reach the environment only through the injected Host.
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { type Host, initCreatesStore, type OpenStoreOptions, resolveHome, StoreError } from "@agent-whisker/core";
@@ -20,25 +19,15 @@ import { APP_MOD_DIR } from "./install/external.ts";
 import { type KeyStore, keyStoreFor, rerankKeyReader } from "./keystore.ts";
 import { agentsInForce } from "./launcher.ts";
 
-/**
- * Options for runCli, all meant for tests:
- * - keyStore: when given (null included), used instead of keyStoreFor(host), so a test can use a fake or simulate a
- *   platform without one.
- * - appModDir: when given (an absolute path), used instead of this repository's packages/herdr-plugin/app-mod/ as the
- *   source of the three Herdr app mod files; tests pass three made-up files in a temporary directory.
- * - observers: passed explicitly to the store handle the command opens; omitted means none. Adds no command-line
- *   option and does not change CLI output.
- */
+/** For tests. observers adds no command-line option and does not change CLI output. */
 export type RunCliOptions = {
   keyStore?: KeyStore | null;
   appModDir?: string;
   observers?: OpenStoreOptions["observers"];
 };
 
-/** The overall usage printed without a command or on a usage error. */
 const GENERAL_USAGE = "agent-whisker <command> [<args>] [--json] [--cwd <dir>]";
 
-/** Global options, accepted by every command. */
 const GLOBAL_OPTIONS = {
   json: { type: "boolean" },
   cwd: { type: "string" },
@@ -46,31 +35,8 @@ const GLOBAL_OPTIONS = {
 } as const;
 
 /**
- * Runs the command line once.
- *
- * Parameters:
- * - argv: command-line arguments without the node and script paths (main.ts passes process.argv.slice(2)).
- * - host: the only channel to the outside environment. Output goes only through host.out and host.err.
- * - options.keyStore: see RunCliOptions.
- * - options.observers: handle observers for this embedded call; see RunCliOptions.
- * Returns the exit code: 0 success; 1 failure; 2 usage error; 3 data directory not initialised. Never throws: every
- * error becomes one line on stderr and an exit code, and with --json also errorJson's line on stdout.
- * Side effects: the command's own; writes to host.out and host.err. Never calls process.exit() (the entry point only
- * sets process.exitCode).
- *
- * Steps:
- * 1. Recognise global options and the command name (splitArguments). An unknown option before the command name,
- *    --cwd without a value or --json with one is a usage error.
- * 2. No command name, or `help`: print help and return 0 (`help <command>` prints that command's usage). An unknown
- *    command is a usage error.
- * 3. With --help: print the command's description and usage and return 0 without running it.
- * 4. Build the CommandContext: home = resolveHome(host.env, host.homeDir) (a relative AGENT_WHISKER_HOME reports
- *    InvalidEvent and returns 1); cwd = --cwd resolved against host.cwd, or host.cwd; keyStore = options.keyStore or
- *    keyStoreFor(host); host = a copy of host whose rerankKey reads the rerank key from that key store once, a failed
- *    read again after a minute, and gives it only for the address it was kept for (rerankKeyReader), for the searches
- *    and the doctor probe of this call, an MCP server's included; checksIntegrity copied from the command's
- *    declaration; appModDir = options.appModDir or APP_MOD_DIR.
- * 5. Run the command and return its exit code; errors it throws go through errorLine and exitCodeOf.
+ * Never throws: every error becomes one line on stderr and an exit code, and with --json also errorJson's line on
+ * stdout. Never calls process.exit(): the entry point only sets process.exitCode.
  */
 export async function runCli(argv: readonly string[], host: Host, options: RunCliOptions = {}): Promise<number> {
   let command: Command | undefined;
@@ -121,28 +87,21 @@ export async function runCli(argv: readonly string[], host: Host, options: RunCl
 }
 
 /**
- * Whether `agent-whisker init` is the remedy for error: a NotAStore when init would create a store in the data
- * directory home (core's initCreatesStore: it does not exist, or is an empty directory). Not for any other NotAStore,
- * each about a directory init refuses: a store of an earlier format (its message says it is converted once), one
- * without store.lock or truth/, a store.lock or journal.db that is not this store's, a directory holding other files;
- * core's message on the line before is then the whole answer. home undefined (resolveHome threw) gives false. MCP's
- * storeErrorResult keeps the same rule. Reads the directory only (initCreatesStore).
+ * Not for any other NotAStore, each about a directory init refuses; core's message on the line before is then the whole
+ * answer. MCP's storeErrorResult keeps the same rule.
  */
 function initRemedies(error: unknown, home: string | undefined): boolean {
   if (!(error instanceof StoreError) || error.code !== "NotAStore" || home === undefined) return false;
   return initCreatesStore(home);
 }
 
-/**
- * Whether argv asks for --json, for an error splitArguments throws before it can say: a bare `--json` before any `--`.
- */
+/** For an error splitArguments throws before it can say. */
 function jsonAsked(argv: readonly string[]): boolean {
   if (!Array.isArray(argv)) return false;
   const end = argv.indexOf("--");
   return (end === -1 ? argv : argv.slice(0, end)).includes("--json");
 }
 
-/** splitArguments' result: the command name (undefined when absent), the arguments for the command, and the three global options. */
 type SplitArguments = {
   name: string | undefined;
   args: string[];
@@ -151,14 +110,7 @@ type SplitArguments = {
   help: boolean;
 };
 
-/**
- * Recognises global options and the command name. The command name is the first positional argument (one after `--`
- * counts too); args are the arguments after it with global options removed, `--` kept as is.
- * A global option given several times: --json and --help are still true, --cwd takes the last value.
- * Throws UsageError when argv is not an array of strings; another option or `--` precedes the command name; --json or
- * --help has a value; --cwd has no value, an empty value, or would take a following argument starting with `-`
- * (write `--cwd=-x` instead).
- */
+/** A --cwd value starting with `-` must be written `--cwd=-x`. */
 function splitArguments(argv: readonly string[]): SplitArguments {
   if (!Array.isArray(argv) || !argv.every((arg) => typeof arg === "string")) {
     throw new UsageError("the arguments must be strings");
@@ -221,7 +173,6 @@ function splitArguments(argv: readonly string[]): SplitArguments {
   };
 }
 
-/** The overall help, listing each command's summary in table order (by name). */
 function generalHelp(): string {
   const width = Math.max(...commands.map((command) => command.name.length));
   const lines = [
@@ -242,11 +193,6 @@ function generalHelp(): string {
   return `${lines.join("\n")}\n`;
 }
 
-/**
- * `agent-whisker help [<command>]`: the overall help without an argument; with a known command name, that command's
- * description and usage.
- * Throws UsageError for more than one argument, an option, or an unknown command.
- */
 function helpFor(args: readonly string[]): string {
   if (args.length === 0) return generalHelp();
   const [name] = args;
@@ -257,15 +203,10 @@ function helpFor(args: readonly string[]): string {
   return commandHelp(command);
 }
 
-/** A command's description and usage, printed by `agent-whisker <name> --help` and `agent-whisker help <name>`. */
 function commandHelp(command: Command): string {
   return `${command.summary}\n\n${usageBlock(command)}${command.help ? `${command.help}\n` : ""}options for every command: --json, --cwd <dir>, --help\n`;
 }
 
-/**
- * The usage printed after the error line on a usage error: the command's own, or the overall usage when the command
- * is unknown. Every line ends with a newline.
- */
 function usageBlock(command: Command | undefined): string {
   if (command === undefined) return `usage: ${GENERAL_USAGE}\nrun: agent-whisker help\n`;
   return command.usage
