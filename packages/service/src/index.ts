@@ -1,5 +1,3 @@
-// Export service runtime, status, nudge and installation APIs.
-// Inject external commands through Host; public entry points do not depend on CLI implementation.
 export type { ServiceErrorCode } from "./errors.ts";
 export { ServiceError } from "./errors.ts";
 export { type RecordedFailure, type RecordedSessions, stateFields } from "./files.ts";
