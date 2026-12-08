@@ -1,7 +1,5 @@
-// The rule block for each client's global instruction file: where each client
-// keeps the file its model reads, the block found there by its two marker lines, and install's writes, which add,
-// replace or remove only the block's lines. The rest of a file is kept byte for byte, and a file install cannot write
-// for sure (a link, another encoding, broken markers, a read-only file) is refused, never guessed at.
+// The rest of a file is kept byte for byte, and a file install cannot write for sure (a link, another encoding, broken
+// markers, a read-only file) is refused, never guessed at.
 import { accessSync, constants, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fsyncDir, type Host, isErrno, writeFileAtomic } from "@agent-whisker/core";
@@ -11,43 +9,30 @@ import { PLUGIN_ENABLE } from "./claude-plugin.ts";
 import { type ClientId, programHome, type Unit } from "./clients.ts";
 import { LAUNCHER_NAME, SERVER_NAME, StepFailure, shellLine } from "./external.ts";
 
-/** The name `--apply` and `--remove` take for every rules step that has an action. */
 export const RULES_GROUP = "rules";
 
-/** The marker lines around the block. A line is a marker when it equals one of them, trailing spaces and CR aside. */
+/** A line is a marker when it equals one of them, trailing spaces and CR aside. */
 const RULE_BEGIN = `<!-- ${SERVER_NAME}:begin -->`;
 const RULE_END = `<!-- ${SERVER_NAME}:end -->`;
 
 const [SUMMARY, UNSURE, RECORD, RECORDS] = SHARED_LINES;
 
 /**
- * The lines every program is told (the MCP server's SHARED_LINES, in the instructions' words), the first after the
- * server's name, which a program shows in front of the instructions and nothing shows in front of a file or a hook's
- * text: what a program's own unit gives its model at session start in place of the block (`agent-whisker hook codex`
- * and `hook pi`, Antigravity's rule file), where the start line, when earlier sessions exist, takes the place of the
- * block's third line.
+ * The first line names the server, which a program shows in front of the instructions and nothing shows in front of a
+ * file or a hook's text.
  */
 export const UNIT_LINES: readonly string[] = [`${SERVER_NAME} (an MCP server): ${SUMMARY}`, UNSURE, RECORD, RECORDS];
 
-/** The block's text, one line each: UNIT_LINES with where to start work as the third. */
 const RULE_LINES = [
   ...UNIT_LINES.slice(0, 2),
   `Before starting work in a project, call ${SERVER_NAME}'s \`session_search\` with \`cwd\` set to its directory and task keywords in \`queries\`.`,
   ...UNIT_LINES.slice(2),
 ];
 
-/** The whole block install writes, markers included, with `\n` line endings and a final one. */
 export const RULE_BLOCK = `${[RULE_BEGIN, ...RULE_LINES, RULE_END].join("\n")}\n`;
 
-/** The name of the rules file of install's own, where a client reads a directory of rule files (Antigravity). */
 const RULE_FILE = `${SERVER_NAME}.md`;
 
-/**
- * What install's rules-claude says for Claude Code, which gets no block:
- * plugin is what the claude-plugin step found in this run: "on" (it passed with the plugin enabled), "off" (it passed
- * with the plugin disabled) or "none" (it did not pass). The plugin gives the start line only when on; otherwise the
- * sentence says where the start line would come from and the command that gives it.
- */
 export function claudeNoRule(plugin: "on" | "off" | "none"): string {
   const lead = "Claude Code gets no rule block: it shows the server's instructions in full";
   if (plugin === "on") return `${lead}, and the ${SERVER_NAME} plugin gives it the start line`;
@@ -57,11 +42,6 @@ export function claudeNoRule(plugin: "on" | "off" | "none"): string {
   return `${lead}; the start line comes from this checkout's ${SERVER_NAME} plugin, which the claude-plugin step did not find (${LAUNCHER_NAME} install --apply claude-plugin)`;
 }
 
-/**
- * What a program's unit (its row's) gives in the block's place, by its gives: UNIT_LINES and, in place of the third
- * line, the hooks' start line, which is printed only when the working directory has earlier sessions; or the start line
- * alone, beside the server's instructions in full. Pure.
- */
 function unitGives(unit: Unit): string {
   if (unit.gives === "start") {
     return `the server's instructions in full and, from the ${SERVER_NAME} ${unit.word}, the start line when the working directory has earlier sessions`;
@@ -69,12 +49,7 @@ function unitGives(unit: Unit): string {
   return `the rule block's first, second, fourth and fifth lines from the ${SERVER_NAME} ${unit.word}${unit.source ?? ""}, and in place of the third the start line when the working directory has earlier sessions`;
 }
 
-/**
- * What a rules step and doctor's rules row say for a program whose own unit gives the block's text at session start
- * (Codex's, Antigravity's and dsh's plugin, pi's package), where name is the program's and unit its row's unit
- * (unitGives): no block is offered, and a block already in a file the program reads is a second copy of that text,
- * taken out with `--remove <step>`. Pure.
- */
+/** A block already in a file the program reads is a second copy of the text its own unit gives. */
 export const unitTexts = {
   gives: (name: string, unit: Unit): string => `${name} gets ${unitGives(unit)}, so install writes no block`,
   secondCopy: (files: readonly string[], step: string): { detail: string; refusal: string } => ({
@@ -89,13 +64,8 @@ export const unitTexts = {
 };
 
 /**
- * Where one client keeps the global instruction file its model reads:
- * - dir: the directory of its candidate files, or why it cannot be named (programHome's, for a value of the program's
- *   variable that the program resolves against its own working directory);
- * - names: the candidate file names in the order the client looks at them; it reads the first regular file of them,
- *   passing over one whose text is blank when skipsBlank (Codex), never when not (pi reads an empty file too);
- * - create: the file install creates when the client reads none; prefix: what a new file holds before the block
- *   (Antigravity's frontmatter); makeDir: install may create dir itself when its parent exists;
+ * - names: in the order the client looks at them; it reads the first regular file, passing over one whose text is
+ *   blank when skipsBlank (Codex), never when not (pi reads an empty file too).
  * - docsOnly: how the file reaches the model is known from the client's documentation only, which messages say.
  */
 export type RuleSpot = {
@@ -109,9 +79,8 @@ export type RuleSpot = {
 };
 
 /**
- * Each client's spot, keyed by its row's id; null for Claude Code, which gets none. A new client needs an entry here
- * (the type makes it so). The orders and the creation rules are the ones observed in each client's prompt, except
- * Antigravity's, which come from its documentation only (docsOnly).
+ * The orders and the creation rules are the ones observed in each client's prompt, except Antigravity's, which come
+ * from its documentation only.
  */
 export const RULE_SPOTS: Readonly<Record<ClientId, RuleSpot | null>> = {
   claude: null,
@@ -153,22 +122,18 @@ export const RULE_SPOTS: Readonly<Record<ClientId, RuleSpot | null>> = {
   },
 };
 
-/** Where the block sits in a text: nowhere, at one pair of marker lines (0-based line indices), or broken (why). */
 type BlockFind = { kind: "none" } | { kind: "one"; begin: number; end: number } | { kind: "broken"; why: string };
 
-/** The lines of text, each with its own line ending (the last may have none). */
 function linesOf(text: string): string[] {
   return text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
 }
 
-/** Whether line (at index) is a begin or an end marker: trailing spaces, tabs and CR aside, a leading BOM on line 1. */
 function markerOf(line: string, index: number): "begin" | "end" | null {
   let bare = line.replace(/\n$/, "").replace(/[ \t\r]+$/, "");
   if (index === 0 && bare.startsWith("﻿")) bare = bare.slice(1);
   return bare === RULE_BEGIN ? "begin" : bare === RULE_END ? "end" : null;
 }
 
-/** Finds the block's marker lines in text (BlockFind); line numbers in why are 1-based. Pure. */
 export function findBlock(text: string): BlockFind {
   const begins: number[] = [];
   const ends: number[] = [];
@@ -197,7 +162,6 @@ export function findBlock(text: string): BlockFind {
   return { kind: "one", begin, end };
 }
 
-/** Whether the block found in text holds exactly this version's lines (line endings and trailing spaces aside). */
 function isCurrent(text: string, found: Extract<BlockFind, { kind: "one" }>): boolean {
   const lines = linesOf(text)
     .slice(found.begin, found.end + 1)
@@ -206,27 +170,20 @@ function isCurrent(text: string, found: Extract<BlockFind, { kind: "one" }>): bo
   return `${lines.join("\n")}\n` === RULE_BLOCK;
 }
 
-/** The line ending of text's first line (`\n` when it has none). */
 function eolOf(text: string): string {
   return /\r?\n/.exec(text)?.[0] ?? "\n";
 }
 
-/** The block with eol as its line ending. */
 function blockWith(eol: string): string {
   return eol === "\n" ? RULE_BLOCK : RULE_BLOCK.replaceAll("\n", eol);
 }
 
-/**
- * text with the block at its end, after one line ending in the file's style: an empty line before the block when text
- * ended with a line ending, the block on the next line when it did not, the block alone for empty text. Pure.
- */
 export function addBlock(text: string): string {
   if (text === "") return RULE_BLOCK;
   const eol = eolOf(text);
   return `${text}${eol}${blockWith(eol)}`;
 }
 
-/** text with the lines of its one block replaced by this version's, in the file's line endings. Pure. */
 export function replaceBlock(text: string): string {
   const found = findBlock(text);
   if (found.kind !== "one") throw new Error("replaceBlock needs one block");
@@ -234,10 +191,7 @@ export function replaceBlock(text: string): string {
   return `${lines.slice(0, found.begin).join("")}${blockWith(eolOf(text))}${lines.slice(found.end + 1).join("")}`;
 }
 
-/**
- * text without its one block: its lines go, and so does the one line ending in front of the begin line when the block
- * ends the text or an empty line precedes it, which undoes addBlock byte for byte and never joins two lines. Pure.
- */
+/** Undoes addBlock byte for byte and never joins two lines. */
 export function removeBlock(text: string): string {
   const found = findBlock(text);
   if (found.kind !== "one") throw new Error("removeBlock needs one block");
@@ -248,7 +202,6 @@ export function removeBlock(text: string): string {
   return before + after;
 }
 
-/** One candidate file as read: missing, something install does not read (why), or a regular file's facts. */
 type FileRead =
   | { kind: "missing" }
   | { kind: "other"; why: string }
@@ -262,7 +215,7 @@ type FileRead =
       id: string;
     };
 
-/** Reads one candidate file, following a symbolic link as the clients do. Never throws for what it finds. */
+/** Follows a symbolic link as the clients do. */
 function readCandidate(path: string): FileRead {
   try {
     const own = lstatSync(path);
@@ -297,19 +250,9 @@ function readCandidate(path: string): FileRead {
   }
 }
 
-/** A candidate with its path. */
 type Candidate = { path: string; read: FileRead };
 
-/**
- * What one client's instruction files hold for the block (lookRule):
- * - unknown: the directory cannot be named, or the file to write is not something install reads (why);
- * - no-dir: the client's directory does not exist (and install may not make it);
- * - current: file has this version's block; differs: another text between its markers; absent: no block, the file
- *   exists (exists) or is to be created, the client reading it (loaded) or not;
- * - broken: the file's markers cannot be read as one block; misplaced: a block is in holder, which the client does not
- *   read while it reads reads; hides: the file the client reads holds only the block and so hides hidden;
- * - unsafe: the file needs a write install does not make: a link, other hard links, read-only or not UTF-8 (why, fix).
- */
+/** misplaced: a block is in a file the client does not read; hides: the file it reads holds only the block. */
 type RuleState =
   | { kind: "unknown"; why: string }
   | { kind: "no-dir"; dir: string }
@@ -321,9 +264,6 @@ type RuleState =
   | { kind: "hides"; file: string; hidden: string }
   | { kind: "unsafe"; file: string; why: string; fix: string };
 
-/**
- * What makes a write into a file unsafe, or null: why, and the fix for adding the block (fix) or taking it out (out).
- */
 function unsafeWrite(read: Extract<FileRead, { kind: "file" }>): { why: string; fix: string; out: string } | null {
   const yourself = "add the block below yourself, marker lines included";
   const outYourself = "take the block out yourself, marker lines included";
@@ -350,16 +290,14 @@ function unsafeWrite(read: Extract<FileRead, { kind: "file" }>): { why: string; 
   return null;
 }
 
-/** Whether text is only what install would make a new file of (nothing, or spot's prefix) once the block is out. */
 function onlyOurs(text: string, spot: RuleSpot): boolean {
   const rest = removeBlock(text);
   return rest === "" || rest === spot.prefix;
 }
 
 /**
- * Reads spot's files on host and says what they hold for the block (RuleState). A block in a file the client does not
- * read is reported before anything about the file it reads, and a current block is current even in a file install
- * would not write. Read-only; never throws for what a file holds.
+ * A block in a file the client does not read is reported before anything about the file it reads, and a current block
+ * is current even in a file install would not write.
  */
 export function lookRule(host: Host, spot: RuleSpot): RuleState {
   const dir = spot.dir(host);
@@ -425,11 +363,6 @@ function existsDir(path: string): boolean {
   }
 }
 
-/**
- * The write that brings a state's file to this version's block, or null when there is none to make (current, or a
- * state install refuses). It adds, replaces or creates (making spot's own directory first when allowed, 0755), checking that
- * nothing but the block changed (StepFailure otherwise) and writing through writeRuleFile.
- */
 export function ruleWrite(state: RuleState, spot: RuleSpot): (() => void) | null {
   if (state.kind === "differs") {
     return () => writeChecked(state.file, state.bytes, state.text, replaceBlock(state.text));
@@ -443,7 +376,6 @@ export function ruleWrite(state: RuleState, spot: RuleSpot): (() => void) | null
   };
 }
 
-/** Writes after, having checked that after without the block is what before (old) was without it (or was, when new). */
 function writeChecked(path: string, bytes: Buffer | null, old: string, after: string): void {
   const kept = findBlock(old).kind === "one" ? removeBlock(old) : old;
   if (removeBlock(after) !== kept) {
@@ -456,13 +388,9 @@ function writeChecked(path: string, bytes: Buffer | null, old: string, after: st
 }
 
 /**
- * Writes text to path through core's writeFileAtomic. before is the file's bytes as the check read them, or null for a
- * new file. The new file gets the old file's permission bits exactly, or for a new file 0644, which the umask can only
- * narrow (so a umask of 000 cannot make a file every client's model reads writable by other local users). Once the
- * temporary file is whole and synced, meanwhile runs (tests change the file there), then an old file is read again: it
- * is replaced only when its bytes are still before, and a new file is put in place only when none appeared. Throws
- * StepFailure when the file changed or appeared meanwhile (nothing replaced), file-system errors otherwise; the
- * temporary file never stays.
+ * A new file gets 0644, which the umask can only narrow, so a umask of 000 cannot make a file every client's model
+ * reads writable by other local users. An old file is replaced only when its bytes are still before, so a change made
+ * meanwhile is never lost.
  */
 export function writeRuleFile(
   path: string,
@@ -491,7 +419,6 @@ export function writeRuleFile(
   }
 }
 
-/** Deletes path when its bytes are still before (StepFailure otherwise), then syncs its directory. */
 function deleteRuleFile(path: string, before: Buffer): void {
   if (!unchanged(path, before))
     throw new StepFailure(`${path} changed while install was removing the block; run install again`, []);
@@ -499,7 +426,6 @@ function deleteRuleFile(path: string, before: Buffer): void {
   fsyncDir(dirname(path));
 }
 
-/** Whether path is still a regular file, not a link, holding exactly before. */
 function unchanged(path: string, before: Buffer): boolean {
   try {
     return !lstatSync(path).isSymbolicLink() && lstatSync(path).isFile() && readFileSync(path).equals(before);
@@ -508,19 +434,13 @@ function unchanged(path: string, before: Buffer): boolean {
   }
 }
 
-/** The fix for a block in the wrong file: take it out, then add it where the client reads. */
 function moveAdvice(step: string): string {
   return `move it: ${LAUNCHER_NAME} install --remove ${step}, then ${LAUNCHER_NAME} install --apply ${step}`;
 }
 
-/** The note on Antigravity's file, in install's words and doctor's. */
 const DOCS_ONLY = "how Antigravity shows it to the model is known from its documentation only";
 const DOCS_ONLY_SHORT = "(documentation only)";
 
-/**
- * install's words for a state of client name's step: detail is one line on the state; refusal, when not null, why no
- * write is made and what to do. "The block below" is the block install prints after its step lines. Pure.
- */
 export function describeRule(
   state: RuleState,
   spot: RuleSpot,
@@ -586,7 +506,6 @@ function describeState(
   }
 }
 
-/** doctor's part of its rules row for client name: the words, and whether they are a warning. Pure. */
 export function rulePart(
   state: RuleState,
   spot: RuleSpot,
@@ -613,10 +532,6 @@ export function rulePart(
   return { warn: true, text: `${name}: ${[detail, refusal].filter((part) => part !== null).join("; ")}` };
 }
 
-/**
- * What `--remove` finds for one client (planRemoval): none (where: the directory looked in), the files holding the
- * block with whether each would be deleted, or why it cannot remove (refusal) or tell (unknown).
- */
 type RemovalPlan =
   | { kind: "unknown"; why: string }
   | { kind: "none"; dir: string }
@@ -624,10 +539,8 @@ type RemovalPlan =
   | { kind: "remove"; files: { file: string; deletes: boolean }[]; run: () => string[] };
 
 /**
- * The removal for spot on host: the block is looked for in every candidate file, not only the one the client reads;
- * each is taken out with removeBlock, and a file left as install would create it (nothing, or spot's prefix) is
- * deleted. A link, a file with other names, a read-only file or broken markers in a file that holds a marker line is
- * refused. run returns one sentence per file. Read-only until run.
+ * The block is looked for in every candidate file, not only the one the client reads; a file left as install would
+ * create it is deleted.
  */
 export function planRemoval(host: Host, spot: RuleSpot): RemovalPlan {
   const dir = spot.dir(host);

@@ -1,11 +1,6 @@
-// The terminal's lifetime: entering the alternate screen in raw mode, measuring how wide it draws East Asian
-// Ambiguous characters, and restoring it on every way out (a normal exit, Ctrl+C, SIGTERM, SIGHUP, an uncaught error,
-// a hang-up). restore is idempotent, so every exit path may call it. Ctrl+Z restores first, stops the process, and on
-// SIGCONT enters again and asks for a full redraw. Resizes are debounced on the trailing edge (40 ms after the last
-// event, at most 120 ms after the first), so dragging a split pane redraws as it goes without a flood of frames.
-// The terminal is reached only through the HostTty interface given to it (core's Host.tty), never process directly.
+// restore is idempotent, so every exit path may call it. Resizes are debounced on the trailing edge, so dragging a
+// split pane redraws as it goes without a flood of frames.
 
-/** What term.ts needs from the terminal: the HostTty methods (structurally the same type as core's). */
 export type TtyLike = {
   isTTY(): boolean;
   size(): { cols: number; rows: number };
@@ -18,22 +13,19 @@ export type TtyLike = {
   suspend(): void;
 };
 
-/** Alternate screen, cursor hidden, autowrap off (a full last column never scrolls), bracketed paste on, cleared. */
+/** Autowrap off: a full last column never scrolls. */
 export const ENTER = "\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?2004h\x1b[2J\x1b[H";
-/** The reverse of ENTER, in reverse order: paste off, autowrap on, style reset, cursor shown, main screen. */
 export const LEAVE = "\x1b[?2004l\x1b[?7h\x1b[0m\x1b[?25h\x1b[?1049l";
 
-/** The trailing-edge resize debounce: 40 ms quiet, at most 120 ms from the first event. */
 const RESIZE_QUIET_MS = 40;
 const RESIZE_MAX_MS = 120;
 
-/** Timers term.ts uses, injected so tests control time. */
+/** Injected so tests control time. */
 export type Timers = {
   setTimeout(fn: () => void, ms: number): unknown;
   clearTimeout(handle: unknown): void;
 };
 
-/** A terminal session: enter() once, then restore() on any exit; events go to the handlers given. */
 export class Terminal {
   private restored = true;
   private offs: (() => void)[] = [];
@@ -50,15 +42,10 @@ export class Terminal {
     this.now = now;
   }
 
-  /** Whether the terminal is entered and not yet restored. */
   get active(): boolean {
     return !this.restored;
   }
 
-  /**
-   * Enters the alternate screen in raw mode and subscribes the handlers. onExit receives why the session must end
-   * (a signal or a fatal error); the caller restores and ends its loop.
-   */
   enter(handlers: {
     input: (chunk: string) => void;
     resize: () => void;
@@ -86,12 +73,11 @@ export class Terminal {
     );
   }
 
-  /** Writes bytes while entered; a write after restore is dropped, so nothing lands on the main screen. */
+  /** A write after restore is dropped, so nothing lands on the main screen. */
   write(bytes: string): void {
     if (!this.restored && bytes !== "") this.tty.write(bytes);
   }
 
-  /** Leaves raw mode and the alternate screen. Idempotent; errors from a hung-up terminal are swallowed. */
   restore(): void {
     if (this.restored) return;
     this.restored = true;
@@ -107,7 +93,6 @@ export class Terminal {
     }
   }
 
-  /** restore, and unsubscribe everything, cancelling a pending resize: the end of the session. */
   close(): void {
     this.restore();
     if (this.resizeTimer !== null) this.timers.clearTimeout(this.resizeTimer);
@@ -115,10 +100,7 @@ export class Terminal {
     for (const off of this.offs.splice(0)) off();
   }
 
-  /**
-   * Ctrl+Z: restore the terminal, then stop; SIGCONT enters again (see enter). Where a process cannot stop itself
-   * (Windows has no SIGTSTP), the terminal is entered again at once and the session goes on.
-   */
+  /** Windows has no SIGTSTP: the terminal is entered again at once and the session goes on. */
   suspend(): void {
     this.restore();
     try {
@@ -145,13 +127,9 @@ export class Terminal {
   }
 }
 
-/**
- * The probe that measures the ambiguous width: draw `◆` at the top-left of the (cleared) alternate screen, then ask
- * for the cursor position; a terminal that draws it in one column answers column 2, a wide one column 3.
- */
+/** A terminal that draws `◆` in one column answers column 2, a wide one column 3. */
 export const AMBIGUOUS_PROBE = "\x1b[1;1H◆\x1b[6n";
 
-/** The ambiguous width a cursor position report gives after AMBIGUOUS_PROBE. */
 export function ambiguousFromReport(col: number): 1 | 2 {
   return col >= 3 ? 2 : 1;
 }

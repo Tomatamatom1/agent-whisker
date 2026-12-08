@@ -1,38 +1,28 @@
-// The interface's only way to data: the CLI's own commands with --json, called in this process through runCli (each
-// call opens the store and closes it before it returns, so an idle interface holds no lock and never blocks `index
-// repair`), and taskstate's --json answers through Host.run. One call at a time (a single-flight queue): node:sqlite
-// is synchronous, so keys pressed meanwhile wait in stdin and are handled in order afterwards. The interface never
-// parses text meant for people: an answer that is not JSON, or JSON of a schema it does not know, is an error.
+// Each call opens the store and closes it before it returns, so an idle interface holds no lock and never blocks
+// `index repair`. One call at a time: node:sqlite is synchronous, so keys pressed meanwhile wait in stdin and are
+// handled in order afterwards. The interface never parses text meant for people.
 import type { Host } from "@agent-whisker/core";
 
-/** A call's answer: the parsed JSON, or why it failed (the error's code and message, and the exit code). */
 export type CallResult =
   | { ok: true; json: unknown; text: string }
   | { ok: false; code: string; message: string; exit: number };
 
-/** The two kinds of calls; a test replaces either to record or fake them. */
+/** A test replaces either to record or fake them. */
 export type Runner = {
-  /** `agent-whisker <argv> --json [--cwd <cwd>]`, in this process. */
   cli(argv: readonly string[]): Promise<CallResult>;
-  /** `taskstate <argv>`, the standalone script, through host.run with this Node; json: append --json and parse. */
   taskstate(argv: readonly string[], json: boolean): Promise<CallResult>;
 };
 
-/** How runCli is reached: passed in by the command, so this file does not import run.ts (which imports the command). */
+/** Passed in by the command, so this file does not import run.ts (which imports the command). */
 type EmbeddedCli = (argv: readonly string[], host: Host) => Promise<number>;
 
-/** taskstate's `taskstate: <message>` line on stderr, or Internal with the whole text. */
 function taskstateError(stderr: string, exit: number): { ok: false; code: string; message: string; exit: number } {
   const match = /^taskstate: (.*)$/mu.exec(stderr);
   if (match === null) return { ok: false, code: "Internal", message: stderr.trim() || `exit ${exit}`, exit };
   return { ok: false, code: "Taskstate", message: match[1] ?? "", exit };
 }
 
-/**
- * The real Runner over host: cli calls run(argv) with a copy of host whose out and err are captured and whose tty is
- * removed (a nested command must never touch the terminal), and --cwd cwd so every call sees the interface's project.
- * taskstate runs `host.execPath <taskstatePath> …` in cwd with a 15-second deadline.
- */
+/** A nested command must never touch the terminal, so its tty is removed. */
 export function hostRunner(host: Host, run: EmbeddedCli, taskstatePath: string, cwd: string): Runner {
   let queue: Promise<unknown> = Promise.resolve();
   const single = <T>(fn: () => Promise<T>): Promise<T> => {

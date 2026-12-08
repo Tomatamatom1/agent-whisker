@@ -1,13 +1,8 @@
-// Library cleanup only sets a deletion flag. The operation scope matches ingest and the tier ceiling matches CLI reads;
-// MCP never writes.
+// Library cleanup only sets a deletion flag. MCP never writes.
 import { type Command, EXIT, parseCommandArgs, UsageError, writeResult } from "../command.ts";
 import { currentView, withStore } from "../store-access.ts";
 
-/**
- * The `document` entry in the command table. Several ids are set in order, one journal event each; the first that
- * fails stops the command with its error, the ones before it set (setting one again changes nothing). --json gives
- * `{ documents: [{ docId, scope, deleted, changed }] }`.
- */
+/** The first id that fails stops the command, the ones before it set; setting one again changes nothing. */
 export const documentCommand: Command = {
   name: "document",
   summary: "Hide a library document or restore it without deleting its files",
