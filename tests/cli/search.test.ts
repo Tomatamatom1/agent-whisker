@@ -25,6 +25,7 @@ import {
   type Store,
 } from "../../packages/core/src/index.ts";
 import { observersFor } from "../core/observer-helpers.ts";
+import { fakeHost } from "../helpers/fake-host.ts";
 
 import {
   assertExit,
@@ -682,3 +683,24 @@ function testCli(
 ): Promise<CliResult> {
   return baseCli(host, argv, { ...options, observers: observersFor(t) });
 }
+
+// A grouped hit carries its document's tier and kind, so a caller need not read the catalog to place it.
+test("search --group document gives each document's tier and kind", async (t: TestContext) => {
+  const root = tempRoot(t);
+  const homeDir = dirAt(root, "home");
+  const host = fakeHost({ homeDir });
+  const keyStore = memoryKeyStore();
+  const run = (argv: string[]) => baseCli(host, argv, { keyStore });
+  assertExit(await run(["init"]), 0, "init");
+  const open = fileAt(join(homeDir, "notes", "open.md"), "# Harbour open\n\nThe harbour lantern is lit.\n");
+  const kept = fileAt(join(homeDir, "notes", "kept.md"), "# Harbour kept\n\nThe harbour lantern is dim.\n");
+  assertExit(await run(["ingest", open, "--kind", "note"]), 0, "ingest open");
+  assertExit(await run(["ingest", kept, "--tier", "personal", "--kind", "paper"]), 0, "ingest personal");
+  const { documents } = cliJsonOf(await run(["search", "lantern", "--group", "document", "--no-rerank", "--json"])) as {
+    documents: { title: string; tier: string; docKind: string }[];
+  };
+  assert.deepEqual(documents.map((doc) => [doc.title, doc.tier, doc.docKind]).sort(), [
+    ["Harbour kept", "personal", "paper"],
+    ["Harbour open", "open", "note"],
+  ]);
+});

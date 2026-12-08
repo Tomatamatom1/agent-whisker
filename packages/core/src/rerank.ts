@@ -533,11 +533,13 @@ export type LibrarySearchResult =
     };
 
 /**
- * Document result with a readable location, candidate chunk count, same-version
+ * Document result with a readable location, the document's tier and kind, candidate chunk count, same-version
  * copies, and an excerpt of at most 200 UTF-8 bytes. Document mode is never
  * widened, so it has no context.
  */
 type LibraryDocument = Omit<HitLocation, "context"> & {
+  tier: SearchHit["tier"];
+  docKind: SearchHit["docKind"];
   /** An exact full-title match ranks before model scores. */
   titleMatch?: true;
   chunks: number;
@@ -872,7 +874,7 @@ const EXCERPT_LEAD_BYTES = 40;
 /** UTF-8 bytes of the `…` that marks a cut start. */
 const ELLIPSIS_BYTES = 3;
 
-/** A document entry of hit, its kept chunk: locators, score, copies and excerpt (documentExcerpt). */
+/** A document entry of hit, its kept chunk: locators, score, tier and kind, copies and excerpt (documentExcerpt). */
 function documentOf(
   hit: SearchHit,
   score: number | null,
@@ -881,6 +883,8 @@ function documentOf(
 ): LibraryDocument {
   return {
     ...locationOf(hit, score === null ? null : Math.round(score * 100) / 100),
+    tier: hit.tier,
+    docKind: hit.docKind,
     ...(hit.titleMatch ? { titleMatch: true as const } : {}),
     chunks: hit.chunks ?? 1,
     also: hit.also ?? [],
