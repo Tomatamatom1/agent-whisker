@@ -330,7 +330,7 @@ export function fakeMachine(t: TestContext, options: MachineOptions = {}): FakeM
   mkdirSync(homeDir, { recursive: true });
   const node26 = fakeFile(join(sys, "node-26", "bin", "node"), "fake node 26\n");
   const node24 = fakeFile(join(sys, "node-24", "bin", "node"), "fake node 24\n");
-  // pi is a symlink to cli.js, whose first line is `#!/usr/bin/env node`: the same as a Homebrew or npm install.
+  // pi links to a node script outside any npm package, so doctor runs `pi --version`.
   fakeFile(join(sys, "lib", "pi", "cli.js"), "#!/usr/bin/env node\n// fake pi\n");
   mkdirSync(join(sys, "bin"), { recursive: true });
   symlinkSync(join("..", "lib", "pi", "cli.js"), join(sys, "bin", "pi"));
