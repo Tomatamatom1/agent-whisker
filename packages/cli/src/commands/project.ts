@@ -1,7 +1,4 @@
-// Registers, lists and resolves projects for a working directory; remove/restore toggle the registration and never
-// delete project materials; path list/add/remove show, extend and trim the directories this device finds a project
-// from.
-// The project-root search has a depth limit, and a `.git` directory or file both mark a repository.
+// remove/restore toggle the registration and never delete project materials.
 
 import { statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -18,10 +15,9 @@ import {
 import { realOrSelf } from "../paths.ts";
 import { VIEW_MAX_TIER, withStore } from "../store-access.ts";
 
-/** How many levels up the repository-root search looks: 64, the same as core's MAX_PARENT_LEVELS. */
+/** The same as core's MAX_PARENT_LEVELS. */
 const REPO_ROOT_MAX_LEVELS = 64;
 
-/** The `project` entry in the command table. */
 export const projectCommand: Command = {
   name: "project",
   summary: "Register, find, remove, or restore a project, and list, add or remove the paths it is found from",
@@ -115,10 +111,6 @@ function show(ctx: CommandContext, args: readonly string[]): number {
   });
 }
 
-/**
- * `project path list|add|remove`: the paths of an existing project on this device (its path aliases). Each opens the
- * store right after its usage check; core checks the project id and the directory.
- */
 function pathCommand(ctx: CommandContext, args: readonly string[]): number {
   const [action, ...rest] = args;
   if (action === "list") return listPaths(ctx, rest);
@@ -128,7 +120,6 @@ function pathCommand(ctx: CommandContext, args: readonly string[]): number {
   throw new UsageError(`unknown subcommand 'path ${displayField(action)}'; use list, add or remove`);
 }
 
-/** `project path list <project-id>`: one path per line, marked when no directory has that real path now. */
 function listPaths(ctx: CommandContext, args: readonly string[]): number {
   const { positionals } = parseCommandArgs(args, {}, { min: 1, max: 1 });
   return withStore(ctx, (store) => {
@@ -141,12 +132,6 @@ function listPaths(ctx: CommandContext, args: readonly string[]): number {
   });
 }
 
-/**
- * `project path add <project-id> [<dir>]`. Without a directory it takes the same default as `project add`: the root
- * of the repository containing the working directory, or the working directory; a given one is resolved against the
- * working directory. When the directory is a repository whose remote no project claims, a warning on stderr says
- * what that means and how to claim the remote.
- */
 function addPath(ctx: CommandContext, args: readonly string[]): number {
   const { positionals } = parseCommandArgs(args, {}, { min: 1, max: 2 });
   const [projectId = "", given] = positionals;
@@ -171,9 +156,8 @@ function addPath(ctx: CommandContext, args: readonly string[]): number {
 }
 
 /**
- * `project path remove <project-id> <dir>`. The directory is passed on unresolved, because core matches it byte for
- * byte against the listed paths, which are often directories that no longer exist. When it was the project's last
- * path on this device, a warning on stderr says that nothing but a git alias finds the project here now.
+ * The directory is passed on unresolved, because core matches it byte for byte against the listed paths, which are
+ * often directories that no longer exist.
  */
 function removePath(ctx: CommandContext, args: readonly string[]): number {
   const { positionals } = parseCommandArgs(args, {}, { min: 2, max: 2 });
@@ -190,22 +174,14 @@ function removePath(ctx: CommandContext, args: readonly string[]): number {
   });
 }
 
-/**
- * A project's name in the personal view, or an empty string when it has no project row (normally it has one, since
- * addProject has just written project.put). The status command uses it too, so both name projects the same way.
- * Read-only apart from the projection catch-up writing state.db. Throws store.state.projects' errors.
- */
+/** The status command uses it too, so both name projects the same way. */
 export function nameOf(store: Store, projectId: string): string {
   return (
     store.state.projects({ maxTier: VIEW_MAX_TIER }).find((project) => project.projectId === projectId)?.name ?? ""
   );
 }
 
-/**
- * The root used by `project add` without a directory: walking up from cwd's real path (itself included) for at most 64
- * levels, the first directory containing `.git` (a directory or file, symlinks followed); otherwise cwd's real path.
- * When cwd has no real path (it does not exist), cwd is returned unchanged and addProject reports InvalidEvent.
- */
+/** A `.git` directory or file both mark a repository. A cwd that does not exist is returned unchanged. */
 function repoRootOrSelf(cwd: string): string {
   const start = realOrSelf(cwd);
   let current = start;

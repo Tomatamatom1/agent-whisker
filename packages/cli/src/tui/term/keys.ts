@@ -1,12 +1,8 @@
-// Bytes from a terminal in raw mode, decoded into key events. A pure decoder with an injected clock: an escape
-// sequence split across reads is kept until it completes, a lone Esc is told from the start of a sequence by waiting
-// ESC_WAIT_MS for more, and a bracketed paste (`\x1b[200~ … \x1b[201~`) arrives as one paste event whose text is never
-// taken as keys.
+// A lone Esc is told from the start of a sequence by waiting ESC_WAIT_MS for more, and a bracketed paste arrives as one
+// paste event whose text is never taken as keys.
 
-/** One key: name is a printable character (`a`, `中`), or one of the named keys below; ctrl and alt as pressed. */
 export type Key = { name: string; ctrl?: boolean; alt?: boolean; shift?: boolean; paste?: string };
 
-/** How long a lone Esc waits for the rest of a sequence: 30 ms. */
 export const ESC_WAIT_MS = 30;
 
 const CSI_NAMES: Record<string, string> = {
@@ -34,15 +30,13 @@ const CSI = /^\x1b[[O]([0-?]*)([ -/]*)([@-~])/u;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: as above, a sequence still arriving.
 const CSI_PART = /^\x1b[[O][0-?]*[ -/]*$/u;
 
-/** A terminal's answer to a cursor position report (`\x1b[<row>;<col>R`), which term.ts asks for itself. */
+/** term.ts asks for it itself. */
 type CursorReport = { row: number; col: number };
 
-/** The decoder: feed(chunk, now) gives the keys complete so far; flush(now) gives a lone Esc once its wait is over. */
 export class KeyDecoder {
   private buffer = "";
   private since = 0;
   private pasting: string | null = null;
-  /** Called with each cursor position report instead of a key. */
   onReport: ((report: CursorReport) => void) | null = null;
 
   feed(chunk: string, now: number): Key[] {
@@ -51,16 +45,12 @@ export class KeyDecoder {
     return this.drain(now, false);
   }
 
-  /**
-   * The keys a waiting lone Esc (or an unfinished sequence) gives once ESC_WAIT_MS has passed; [] before that. force
-   * gives them at once: the caller's own ESC_WAIT_MS timer fired (a timer may fire a millisecond before the clock says).
-   */
+  /** force: the caller's own timer fired, which may fire a millisecond before the clock says. */
   flush(now: number, force = false): Key[] {
     if (this.buffer === "" || (!force && now - this.since < ESC_WAIT_MS)) return [];
     return this.drain(now, true);
   }
 
-  /** Whether a partial sequence waits for more bytes (the caller then calls flush after ESC_WAIT_MS). */
   get waiting(): boolean {
     return this.buffer !== "";
   }
@@ -90,7 +80,6 @@ export class KeyDecoder {
     return keys;
   }
 
-  /** The first key of the buffer and how many characters it used; null when it needs more bytes. */
   private next(timedOut: boolean): { key: Key | null; used: number } | null {
     const s = this.buffer;
     const first = s.codePointAt(0) ?? 0;
@@ -138,7 +127,7 @@ export class KeyDecoder {
   }
 }
 
-/** A key without its false modifier flags, so tests compare keys as written. */
+/** So tests compare keys as written. */
 function clean(key: Key): Key {
   const out: Key = { name: key.name };
   if (key.ctrl) out.ctrl = true;
@@ -147,7 +136,6 @@ function clean(key: Key): Key {
   return out;
 }
 
-/** A key that is not part of an escape sequence: Enter, Tab, Backspace, Ctrl+letter, or a character. */
 function plain(char: string): Key {
   const code = char.codePointAt(0) ?? 0;
   if (char === "\r" || char === "\n") return { name: "enter" };

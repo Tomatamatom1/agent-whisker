@@ -1,14 +1,7 @@
-// The CLI boundary of library search: parses arguments, picks the view and prints; ranking rules live elsewhere. Shares
-// core's startLibrarySearch / finishLibrarySearch with MCP; closes the store handle before waiting on the gateway and
-// sends only open documents. Finds passages by default; --group document collects documents, with version-pinned
-// locations that can be passed to read. --kind and --folder keep the search to one kind or one folder (core checks and
-// normalises the folder, as for catalog). --widen widens the leading passages as MCP always does; it is opt-in here so
-// the default output, which eval tools parse, keeps its bytes. The semantic stage (embed.ts) is on when
-// AGENT_WHISKER_EMBED_URL and _MODEL are set and --no-semantic is not given: the queries are embedded before the store
-// opens, so no handle is held across that request, after a check that the data directory is a store, so no request
-// precedes NotAStore; and the result says when the stage was asked for and did not apply. With the stage off the
-// command opens the store as it did before the stage. A result whose file here moved on since it entered the library
-// carries core's source mark (sourceMarks), as in MCP, checked only for printed results.
+// Closes the store handle before waiting on the gateway and sends only open documents. --widen is opt-in here, though
+// MCP always widens, so the default output, which eval tools parse, keeps its bytes. With the semantic stage the
+// queries are embedded before the store opens, so no handle is held across that request, after a check that the data
+// directory is a store, so no request precedes NotAStore.
 import {
   type DocKind,
   type DocumentRef,
@@ -53,24 +46,13 @@ const OPTIONS = {
   "eval-reserve-per-query": { type: "string" },
 } as const;
 
-/** The most hidden documents of the view looked at for the avoided counts: 100 000. */
 const AVOIDED_MAX = 100_000;
 
-/**
- * What --json reports the search could not see: the hidden documents (doc.delete: `document remove`, `exclude add
- * --hide-ingested`) in the view and filters it searched (scopes, tier ceiling, kind, folder), as two counts:
- * excluded, those whose file lies under a directory holding .agent-whisker-exclude, and removed, the rest. Text output
- * leaves it out, so its bytes stay as they were; MCP's answers do not carry it.
- */
+/** Text output leaves it out, so its bytes stay as they were; MCP's answers do not carry it. */
 type Avoided = { removed: number; excluded: number };
 
-/** The current project's identity in JSON output; null for an unregistered working directory. No side effects. */
 type SearchProject = { projectId: string; name: string } | null;
 
-/**
- * The search command. Invalid arguments raise a usage error or core's InvalidArgument. Searches synchronously, releases
- * the lock, then reranks through Host.fetch and prints.
- */
 export const searchCommand: Command = {
   name: "search",
   summary: "Search the documents of the current project and the user's notes",
@@ -144,18 +126,13 @@ export const searchCommand: Command = {
       if (path !== null && marked(path)) avoided.excluded++;
       else avoided.removed++;
     }
-    // What the terminal shows is filtered whenever stdout is one, also with stdin redirected (isOutTTY).
+    // stdout counts as a terminal also with stdin redirected.
     const tty = (ctx.host.tty?.isOutTTY?.() ?? ctx.host.tty?.isTTY()) === true;
     writeResult(ctx, { ...withMarks(result, mark), project, avoided }, searchText(result, project, ctx.cwd, mark, tty));
     return EXIT.ok;
   },
 };
 
-/**
- * The JSON fields of a source mark in the CLI's key style (ISO 8601 UTC to the second): `{ sourceModified }`, with
- * `ingested` before it when the file was modified after its version entered the library, or `{ sourceGone: true }`;
- * none for null. Pure.
- */
 function markFields(mark: SourceMark | null): Record<string, unknown> {
   if (mark === null) return {};
   if ("gone" in mark) return { sourceGone: true };
@@ -165,12 +142,10 @@ function markFields(mark: SourceMark | null): Record<string, unknown> {
   };
 }
 
-/** Milliseconds as ISO 8601 UTC to the second, the millisecond part cut off. Pure. */
 function isoSecond(ms: number): string {
   return new Date(Math.floor(ms / 1000) * 1000).toISOString().replace(/\.\d{3}Z$/u, "Z");
 }
 
-/** result with each hit, more entry and document entry given its source mark's JSON fields. */
 function withMarks(result: LibrarySearchResult, mark: (item: DocumentRef) => SourceMark | null): LibrarySearchResult {
   if ("documents" in result)
     return { ...result, documents: result.documents.map((doc) => ({ ...doc, ...markFields(mark(doc)) })) };
@@ -181,20 +156,12 @@ function withMarks(result: LibrarySearchResult, mark: (item: DocumentRef) => Sou
   };
 }
 
-/** The project name comes from the personal view; the projection catch-up may write derived/ but appends no events. */
 function projectOf(store: Store, project: ResolvedProject | null): SearchProject {
   if (project === null) return null;
   const row = store.state.projects({ maxTier: VIEW_MAX_TIER }).find((p) => p.projectId === project.projectId);
   return { projectId: project.projectId, name: row?.name ?? "" };
 }
 
-/**
- * Text output keeps whole blocks, locations and short document excerpts apart; the stale-index notice always comes
- * last. Every result states its own chunk ordinal and section with a chunk read command. A widened hit then prints
- * its wider text under a line naming how it was widened and the bytes, chunk range and pages that text covers; a hit
- * or location whose matched range is inside another result's text names that result instead of repeating the text.
- * On an interactive terminal (tty) that text shows terminal controls and BiDi overrides as `?` (displayBody).
- */
 function searchText(
   result: LibrarySearchResult,
   project: SearchProject,
@@ -270,21 +237,14 @@ function searchText(
   return lines;
 }
 
-/** A page span as one number or first-last. */
 function pageText(pages: readonly [number, number]): string {
   return pages[0] === pages[1] ? String(pages[0]) : `${pages[0]}-${pages[1]}`;
 }
 
-/** How a widened hit grew, as words. */
 function widening(by: "page" | "chunks"): string {
   return by === "page" ? "its page" : "its neighbouring chunks";
 }
 
-/**
- * A block's source (followed by "(file modified)" or "(file gone)" when its file here moved on), heading path, own
- * chunk ordinal and section, and version-pinned read commands (page, chunk with one neighbour each side, byte range);
- * control characters are kept out of these display fields.
- */
 function locationLines(
   item: Omit<HitLocation, "relevance" | "context">,
   rank: number,

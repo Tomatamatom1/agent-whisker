@@ -1,8 +1,5 @@
-// Reports the state of each install step and, with --apply, runs the actions the user names; with --remove, takes away
-// what the named steps put on the machine (install/remove.ts), and only that.
-// A step whose check passes is not run again; with an unmet dependency or in dry-run it only reports and leaves the
-// host configuration unchanged. `--apply all` leaves the rules steps out: they write into files whose content a person
-// wrote; `--remove all` takes their blocks out too, since removing a block changes nothing else in the file.
+// `--apply all` leaves the rules steps out: they write into files whose content a person wrote; `--remove all` takes
+// their blocks out too, since removing a block changes nothing else in the file.
 import { type AgentsSetting, agentsSetting, type Host } from "@agent-whisker/core";
 import {
   CliError,
@@ -32,10 +29,8 @@ import {
 } from "../install/steps.ts";
 import { readWrapper, type WrapperFacts } from "../launcher.ts";
 
-/** The name in --apply for every client MCP step. */
 const MCP_GROUP = "mcp";
 
-/** The `install` entry in the command table. */
 export const installCommand: Command = {
   name: "install",
   summary: "Check each step that puts agent-whisker into this user's agent programs, and apply the ones named",
@@ -78,7 +73,6 @@ export const installCommand: Command = {
         "install changes per-user files; run it as the intended user, not root (without sudo)",
       );
     }
-    // On Windows each step that is not built there yet refuses by itself (steps.ts), apply and remove alike.
     // A wrong agent list stops the run before any check: guessing nothing or everything could collect against the
     // person's wish.
     if (!ctx.agents.ok) throw new UsageError(`${ctx.agents.why}; install checks and changes nothing until it is fixed`);
@@ -123,13 +117,7 @@ export const installCommand: Command = {
   },
 };
 
-/**
- * Turns the --apply value into the steps whose actions should run; empty when not given. `all` means every step that
- * has an action except the rules steps (and, on a Windows host, except the steps that are not on Windows yet, which a
- * person can still name by id to be told so), `mcp` every client MCP step and `rules` every rules step with an action;
- * they may be combined with other ids.
- * Throws UsageError for an empty string, an empty item, an unknown id, or a step without an action.
- */
+/** On Windows `all` leaves out steps not built there yet, which a person can still name by id to be told so. */
 function parseApply(value: string | undefined, host: Pick<Host, "platform">): Set<StepId> {
   const named = new Set<StepId>();
   if (value === undefined) return named;
@@ -165,11 +153,6 @@ function parseApply(value: string | undefined, host: Pick<Host, "platform">): Se
   return named;
 }
 
-/**
- * Turns the --remove value into the steps whose removal runs: `all` (every step that has an action, the rules steps
- * included), `rules` (every rules step with an action) and step ids that have an action, separated by commas.
- * Throws UsageError for an empty item, an unknown id, or a step without an action.
- */
 function parseRemove(value: string): Set<StepId> {
   const named = new Set<StepId>();
   const removable = STEP_IDS.filter((id) => !NO_ACTION_STEPS.includes(id));
@@ -195,12 +178,7 @@ function parseRemove(value: string): Set<StepId> {
   return named;
 }
 
-/**
- * The agent list the launcher carries now, as the install steps compare it with this run's:
- * list is its own line's value, null without one, undefined when there is no launcher (or it cannot be read);
- * turnedOn gives the programs a list turns on that the launcher's leaves off (none without a launcher: no process
- * runs with its settings yet). Reads the launcher only.
- */
+/** turnedOn is empty without a launcher: no process runs with its settings yet. */
 function launcherAgents(ctx: CommandContext): {
   list: string | null | undefined;
   turnedOn: (agents: AgentsSetting) => readonly string[];
@@ -219,7 +197,6 @@ function launcherAgents(ctx: CommandContext): {
   return { list, turnedOn: (agents) => (agents.ok ? agents.on.filter((id) => leftOff.includes(id)) : []) };
 }
 
-/** One line of text output: status, step id padded to width (the longest id printed), description. */
 function textLine(report: StepReport, width: number): string {
   return `${report.status.padEnd(7)} ${report.id.padEnd(width)} ${displayField(report.detail)}`;
 }
