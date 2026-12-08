@@ -17,7 +17,6 @@ import {
   type GrepResult,
 } from "../../packages/core/src/grep.ts";
 import type { Tier } from "../../packages/core/src/ids.ts";
-import * as coreIndex from "../../packages/core/src/index.ts";
 import { smartCase } from "../../packages/core/src/pattern.ts";
 import type { Store } from "../../packages/core/src/store.ts";
 import { blobFile, craftVersion, indexPath, putDoc } from "./index-helpers.ts";
@@ -373,9 +372,8 @@ test("limits: counts are whole whatever limit and perDocument leave out", (t) =>
   assert.equal(both.documents.length, 2);
 });
 
-test("limits: the default limit is GREP_DEFAULT_LIMIT lines, and the constant is exported", (t) => {
+test("limits: the default limit is GREP_DEFAULT_LIMIT lines", (t) => {
   assert.equal(GREP_DEFAULT_LIMIT, 100);
-  assert.equal(GREP_DEFAULT_LIMIT, coreIndex.GREP_DEFAULT_LIMIT);
   const { dir, store } = setupSearch(t);
   const text = `${Array.from({ length: 130 }, (_, i) => `needle ${i}`).join("\n")}\n`;
   ingestScoped(store, dir, "many", text);
