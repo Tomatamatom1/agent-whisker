@@ -1,30 +1,13 @@
-// Builds the index view of a stored chunk: the chunk plus inserted words that repair extraction defects of converted
-// text layers (TeX ligature glyphs, invisible line breaks, letter-spaced small capitals), so a search for the correctly
-// spelled word finds it.
-// The view only inserts: no stored character is removed or replaced and no insertion may land inside a stored token,
-// so every query that matched the stored chunk still matches its view. Pure functions without I/O or dependencies;
-// every scan is linear in the input, because a converted document can hold megabytes of adversarial text.
+// The index view of a stored chunk: the chunk plus inserted words that repair extraction defects of converted text
+// layers, so a search for the correctly spelled word finds it.
+// The view only inserts, never inside a stored token, so every query that matched the stored chunk still matches its
+// view. Every scan is linear, because a converted document can hold megabytes of adversarial text.
 
-/**
- * Revision of the view rules, stored in index.db's index_meta as view_rev; a different value rebuilds the index.
- * Bump it whenever an operator, a guard, a threshold or the driver changes.
- * - v1: the operators tex-ligatures and invisible-breaks.
- * - v2: adds the operator small-caps.
- * - v3: appends small-caps words at the chunk end and tightens compound and Roman-numeral guards.
- */
+/** Stored as index_meta's view_rev. Bump it whenever an operator, a guard, a threshold or the driver changes. */
 export const INDEX_VIEW_REV = "v3";
 
-/** The repair operators, in the order their insertions are collected. */
 type ViewOperator = "tex-ligatures" | "invisible-breaks" | "small-caps";
 
-/**
- * Evidence about one document, read once from its whole extracted text by profileText.
- * - texSignatureHits: places where an ASCII letter is followed by `¤` or `¢`, an optional single space and a
- *   lowercase ASCII letter (the trace old TeX fonts leave of the ff and ffi ligatures).
- * - texLigatures: whether the tex-ligatures operator may repair this document (at least five signature hits).
- * - smallCapsPairs: letter-spaced pairs (SMALL_CAPS_PAIR): one capital, a space, then two or more capitals.
- * - smallCaps: whether the small-caps operator may repair this document (at least three pairs).
- */
 export type ViewProfile = {
   texSignatureHits: number;
   texLigatures: boolean;
@@ -32,10 +15,7 @@ export type ViewProfile = {
   smallCaps: boolean;
 };
 
-/**
- * One repair: write word, surrounded by single spaces, at position. position is a UTF-16 index into the chunk
- * string (0 to chunk.length); operator names the operator that produced it.
- */
+/** word is written surrounded by single spaces; position is a UTF-16 index into the chunk. */
 type ViewInsertion = { position: number; word: string; operator: ViewOperator };
 
 // ---------------------------------------------------------------------------
@@ -61,11 +41,7 @@ const SMALL_CAPS_MIN_PAIRS = 3;
 const SMALL_CAPS_PAIR = /(?<![\p{L}\p{N}\p{M}_'’-])[A-Z] ([A-Z]{2,})(?![\p{L}\p{N}\p{M}_'’-])/gu;
 const SMALL_CAPS_IGNORED = /^(?:II|III|IV|VI|VII|VIII|IX|XI|XII|PREPRINT)$/;
 
-/**
- * Reads the whole extracted text of one document and returns the evidence the operator guards need (ViewProfile).
- * Call it once per document, on the stored text, not per chunk: the guard must see the whole document. Pure; linear
- * in the text length.
- */
+/** Once per document, not per chunk: the guards must see the whole document. */
 export function profileText(text: string): ViewProfile {
   let hits = 0;
   for (const _ of text.matchAll(TEX_SIGNATURE)) hits++;
@@ -85,23 +61,13 @@ export function profileText(text: string): ViewProfile {
 // Driver
 // ---------------------------------------------------------------------------
 
-/**
- * Returns the repairs for one chunk, sorted by position: the insertions of every operator, minus those that would
- * land inside a stored token (insideToken). Operators read the stored chunk only and never see each other's output,
- * so their order does not matter; equal positions keep operator order. Parameters: chunk is the stored chunk text;
- * profile is profileText of the whole document the chunk belongs to. Pure.
- */
+/** Operators read the stored chunk only and never see each other's output, so their order does not matter. */
 export function viewInsertions(chunk: string, profile: ViewProfile): ViewInsertion[] {
   return [...texLigatures(chunk, profile), ...invisibleBreaks(chunk), ...smallCaps(chunk, profile)]
     .filter((insertion) => !insideToken(chunk, insertion.position))
     .sort((a, b) => a.position - b.position);
 }
 
-/**
- * Returns the index view of one chunk: the chunk with each insertion of viewInsertions written at its position as the
- * word surrounded by single spaces. Returns the chunk itself when there is nothing to repair. The tokens of the chunk
- * are a subsequence of the tokens of its view. Pure.
- */
 export function indexView(chunk: string, profile: ViewProfile): string {
   const insertions = viewInsertions(chunk, profile);
   if (insertions.length === 0) return chunk;
@@ -122,11 +88,9 @@ const TOKEN_START = /^[\p{L}\p{N}\p{M}\p{Co}]/u;
 const TOKEN_END = /[\p{L}\p{N}\p{M}\p{Co}]$/u;
 
 /**
- * Whether an insertion at position would land inside a stored token: the code points on both sides of it continue a
- * token. Each is judged after NFKC, which the tokenizer applies first: U+338F is a symbol but becomes "kg", so a letter
+ * Each side is judged after NFKC, which the tokenizer applies first: U+338F is a symbol but becomes "kg", so a letter
  * before it joins it into one token. Judging each side alone is enough because no canonical composition turns a
- * character that cannot continue a token into one that can. position lies on a code point boundary: the operators
- * take it from regular-expression matches and ASCII scans.
+ * character that cannot continue a token into one that can.
  */
 function insideToken(text: string, position: number): boolean {
   if (position <= 0 || position >= text.length) return false;
@@ -150,12 +114,7 @@ const LOWER_ASCII = /^[a-z]$/;
 // or an opening quote.
 const WORD_START = /^[\s([{"'“‘«]$/u;
 
-/**
- * Inserts, after each word that holds a repairable ligature character, the word with every such character replaced
- * by its letters. The word is the run of ASCII letters and repairable characters around it; the insertion goes right
- * after its last letter. Fires only when the profile passes the guard. Linear: each character is visited a bounded
- * number of times, because a word's left edge never moves back past the end of the previous word.
- */
+/** Linear: a word's left edge never moves back past the end of the previous word. */
 function texLigatures(chunk: string, profile: ViewProfile): ViewInsertion[] {
   if (!profile.texLigatures) return [];
   const insertions: ViewInsertion[] = [];
@@ -187,11 +146,8 @@ function texLigatures(chunk: string, profile: ViewProfile): ViewInsertion[] {
 }
 
 /**
- * The number of chunk characters the ligature character at `at` stands for when it is repairable, otherwise 0.
- * Repairable: it follows an ASCII letter or stands at a word start (WORD_START or the start of the text), and a
- * lowercase ASCII letter follows it. After a letter, `¢` may absorb one space before that letter (length 2), as in
- * `coe¢ cient`. At a word start the letter must follow at once, so a `¢` between two spaces stands alone and is kept.
- * A character after a digit, standing alone, or ending a word is never repaired.
+ * 0 when not repairable. After a letter, `¢` may absorb one space, as in `coe¢ cient`; at a word start the letter must
+ * follow at once, so a `¢` between two spaces stands alone and is kept.
  */
 function ligatureLength(chunk: string, at: number): number {
   const previous = chunk[at - 1];
@@ -214,10 +170,7 @@ const BROKEN_WORD =
   /(?<![\p{L}\p{N}\p{M}])[\p{Script=Latin}&&\p{L}]+(?:(?:\u00AD\n?|\u200B)+[\p{Script=Latin}&&\p{L}]+)+/gv;
 const BREAK = /\u00AD\n?|\u200B/g;
 
-/**
- * Inserts, after each run of Latin letters joined by soft hyphens or zero-width spaces, the run with those characters
- * removed. No document guard: between two letters these characters have no other reading.
- */
+/** No document guard: between two letters these characters have no other reading. */
 function invisibleBreaks(chunk: string): ViewInsertion[] {
   const insertions: ViewInsertion[] = [];
   for (const match of chunk.matchAll(BROKEN_WORD)) {
@@ -239,14 +192,11 @@ function invisibleBreaks(chunk: string): ViewInsertion[] {
 // from matching at their join.
 const SMALL_CAPS_RUN =
   /(?<![\p{L}\p{N}\p{M}_'’-])(?:([A-Z]{2,}) )?([A-Z] [A-Z]{2,}(?: [A-Z] [A-Z]{2,})*)(?![\p{L}\p{N}\p{M}_'’-])/gu;
-// The most consecutive words of a run that one joined window spans.
 const SMALL_CAPS_WINDOW = 4;
 
 /**
- * Appends, at the end of the chunk so no stored adjacent phrase is split, every pair joined (WILD, GUARD, TEST) and
- * every joined window of two to four consecutive words of each run, the leading all-caps word included (WILDGUARD,
- * GUARDTEST, WILDGUARDTEST, AGENTBENCH), each word once in encounter order. Fires only when the profile passes the
- * guard.
+ * Appends at the chunk end, so no stored adjacent phrase is split, every pair joined (WILD, GUARD, TEST) and every
+ * joined window of consecutive words (WILDGUARD, GUARDTEST, WILDGUARDTEST, AGENTBENCH).
  */
 function smallCaps(chunk: string, profile: ViewProfile): ViewInsertion[] {
   if (!profile.smallCaps) return [];

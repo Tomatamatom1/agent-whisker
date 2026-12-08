@@ -1,10 +1,6 @@
-// Whether a library document's file on this device moved on since its version entered the library, how a stored
-// location is found here, which ingest's identity rules use as well, and the other way round, which documents a path
-// here names (documentsAt) or holds at or under it (documentsUnder, grep's place, given as onDiskPath resolves it).
-// Two steps, so that no file is statted inside a state transaction or for a document an answer does not name:
-// storeDocumentSources reads what the state recorded, in one transaction; markSource checks the files afterwards.
-// markSource stats or lists a path only after core's exclusion check (exclude.ts) cleared it, and that check looks
-// for markers along a path before it resolves the path.
+// Stored document locations as paths on this device, and the other way round. Two steps, so that no file is statted
+// inside a state transaction or for a document an answer does not name: storeDocumentSources reads the state, then
+// markSource checks the files. Nothing is statted or listed before core's exclusion check (exclude.ts) cleared it.
 
 import { realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, posix, relative, sep, win32 } from "node:path";
@@ -23,29 +19,21 @@ import { checkQueryObject } from "./validation.ts";
 // Checking a location here
 // ---------------------------------------------------------------------------
 
-/**
- * How locations are found here: this store's device id, the real home directory (null when it cannot be resolved, so
- * no location of this device is checkable), and the roots a project path has here (projectRoots: for ingest, the
- * file's own root first, for grep's place the caller's, then this device's path aliases of the project).
- */
+/** home is the real home directory, null when it cannot be resolved, so no location of this device is checkable. */
 export type Here = { device: string; home: string | null; roots: readonly string[] };
 
 /**
- * The roots a project path has here, in their order: root, the directory the project was resolved at (a checkout that
- * may be no registered path of the project: a linked worktree, a second clone), first when it is not null, then
- * aliases, this device's path aliases of the project; each once. Pure.
+ * root, the directory the project was resolved at, may be no registered path of the project (a linked worktree, a
+ * second clone), so it comes first.
  */
 export function projectRoots(root: string | null, aliases: readonly string[]): string[] {
   return [...new Set(root === null ? aliases : [root, ...aliases])];
 }
 
 /**
- * A stored location as paths here: null when it cannot be checked here (another device's, or a project path without a
- * root here). Otherwise its full paths (a project path under each root; a path of this device with `~` and `~/…`
- * under the real home directory) and present, which says whether a path that is missing is gone rather than unknown:
- * the location's volume root is mounted (volumePresent), or every project root is a directory. present stats a path
- * only after cleared accepted it (every path by default, as ingest's identity rules have it), and is false when
- * cleared refuses one. Pure; present stats through fs, node:fs unless a caller observes the calls.
+ * null when the location cannot be checked here (another device's, or a project path without a root here). present
+ * says a missing path is gone rather than unknown: its volume is mounted, or every project root is a directory. It
+ * stats a path only after cleared accepts it.
  */
 export function locationHere(
   location: { device: string; path: string; volume: string | null },
@@ -73,13 +61,8 @@ export function locationHere(
   return null;
 }
 
-/** What stat finds at a full path: a regular file and its modification time, missing, or anything else (other). */
 export type PathStat = { mtimeMs: number } | "missing" | "other";
 
-/**
- * stat of path, following symlinks: `{ mtimeMs }` for a regular file, missing for ENOENT or ENOTDIR, other for any other
- * kind of entry or error. Reads the file system only.
- */
 export function statPath(path: string, fs: PathFs = NODE_FS): PathStat {
   try {
     const stats = fs.statSync(path);
@@ -89,16 +72,14 @@ export function statPath(path: string, fs: PathFs = NODE_FS): PathStat {
   }
 }
 
-/** A stored path on this device as a path here: `~` and `~/…` under the real home directory, others as they are. */
 function fullPath(path: string, home: string): string {
   if (path === "~") return home;
   return path.startsWith("~/") ? join(home, ...path.slice(2).split("/")) : path;
 }
 
 /**
- * Whether a recorded volume root is mounted here: on Windows, stat succeeds; on POSIX, stat finds a directory that is
- * / or whose parent has another st_dev. A mount point left behind as an empty directory of its parent's volume is
- * therefore not present.
+ * On POSIX the root must be / or have another st_dev than its parent, so a mount point left behind as an empty
+ * directory of its parent's volume is not present.
  */
 function volumePresent(root: string, fs: PathFs): boolean {
   try {
@@ -111,7 +92,6 @@ function volumePresent(root: string, fs: PathFs): boolean {
   }
 }
 
-/** Whether stat finds a directory at path; false when it fails. */
 function isDirectory(path: string, fs: PathFs): boolean {
   try {
     return fs.statSync(path).isDirectory();
@@ -124,58 +104,31 @@ function isDirectory(path: string, fs: PathFs): boolean {
 // Document sources
 // ---------------------------------------------------------------------------
 
-/** A document version an answer names: its scope, id and version (64 lowercase hexadecimal characters). */
 export type DocumentRef = { scope: string; docId: string; version: string };
 
-/**
- * Arguments of store.documentSources: the view (its scopes, 1 through 8 as CatalogQuery.scopes, and its maximum tier)
- * and the document versions to look up. Only these three fields are allowed.
- */
 export type DocumentSourcesQuery = { scopes: readonly string[]; maxTier: Tier; docs: readonly DocumentRef[] };
 
-/**
- * What the state records about one document version for markSource, in the view of the query's scopes and maxTier. A
- * version the view cannot see (its scope not among the scopes, its document above the tier or removed, or no such
- * version) has ingestedMs null, source "", no locations and no roots.
- */
+/** A version the view cannot see has ingestedMs null, source "", no locations and no roots. */
 export type DocumentSource = DocumentRef & {
-  /** Time of the doc.version event that first added this version (versions.at_ms), or null. */
   ingestedMs: number | null;
-  /** This store's device id (meta.device_id). */
   device: string;
-  /** The document's label (documents.source), the source library answers show for it. */
   source: string;
-  /** The document's current locations (no doc.unlocate closed them), once each, in byte order of (device, path). */
   locations: { device: string; path: string; volume: string | null }[];
-  /**
-   * The roots the document's project paths have here: this device's path aliases that the project owns in the view
-   * (ownedPaths), in claim order; [] outside a project and for a deregistered project.
-   */
+  /** [] outside a project and for a deregistered project. */
   roots: string[];
 };
 
 /**
- * What a document's file here says about the copy's age: modifiedMs, the latest modification time among its regular
- * files here, with ingestedMs, the time its version entered the library, only when the file was modified after it
- * (the copy is older than the file); or gone, every checkable location gone. The store records no modification time
- * at ingest, so modifiedMs is what the file says now.
+ * ingestedMs is present only when the file was modified after its version entered the library. The store records no
+ * modification time at ingest, so modifiedMs is what the file says now.
  */
 export type SourceMark = { modifiedMs: number; ingestedMs?: number } | { gone: true };
 
-/**
- * store.documentSources: for each distinct document version in query.docs, in first-appearance order, what the state
- * records of it in the query's view (DocumentSource): only a version of a document in query.scopes, at or below
- * query.maxTier and not removed, is found, so a reference a caller did not take from a read in that view learns
- * nothing. One state read through the projector (readState), which may catch up state.db; reads journal.db's meta for
- * the device id before it. Touches no other file. Throws InvalidArgument for a malformed query (an unknown or missing
- * field, bad scopes, a bad tier, scope, document id or version), Busy on a state lock timeout, and Corrupt when
- * journal.db has no meta.device_id.
- */
+/** Only a version visible in the query's view is found: a reference not read in that view learns nothing. */
 export function storeDocumentSources(ctx: CallContext, query: DocumentSourcesQuery): DocumentSource[] {
   const { scopes, maxTier, docs } = asArgumentCheck(() => checkSourcesQuery(query));
   const device = readDeviceId(ctx.journal);
   return readState(ctx, (db) => {
-    // The view in the statement: the scopes, the tier, and a document that is not removed.
     const version = db.prepare(
       `SELECT v.at_ms, d.source FROM versions v
          JOIN documents d ON d.max_tier = v.max_tier AND d.scope = v.scope AND d.doc_id = v.doc_id
@@ -222,12 +175,8 @@ export function storeDocumentSources(ctx: CallContext, query: DocumentSourcesQue
 }
 
 /**
- * The roots a scope's project paths have here (Here.roots): for a project scope, this device's path aliases that the
- * project owns in the maxTier view (ownedPaths), in claim order; [] for any other scope and for a deregistered
- * project. A path two projects claim is the winning claim's only, as everywhere else in core, so another project's
- * file there is never taken for this project's. A deregistered project's kept claims win only among deregistered
- * projects, while an active project may own the same directory now. db is state.db inside a state transaction;
- * read-only.
+ * [] for a deregistered project: its kept claims win only among deregistered projects, while an active project may own
+ * the same directory now.
  */
 function rootsHere(db: DatabaseSync, scope: string, device: string, maxTier: Tier): string[] {
   if (!scope.startsWith("project:")) return [];
@@ -236,17 +185,10 @@ function rootsHere(db: DatabaseSync, scope: string, device: string, maxTier: Tie
 }
 
 /**
- * The documents of scopes in the maxTier view whose file here is place or lies under it: those with a current
- * location (no doc.unlocate closed it) one of whose full paths here (locationHere, against home, this device's id
- * device and each project's roots) is place or a path below it, compared as paths of this platform with both sides in
- * NFC, since ingest records a project path in NFC and a user path as the file system spells it. A project's roots are
- * projectRoots of rootsHere's, with root.dir first for the scope root.scope when root is given (the directory the
- * caller's project was resolved at), as ingest counts the root it resolved the project at. A full path that is not
- * absolute on this platform (a drive or share path in a store opened on POSIX) is no place here and is skipped. place,
- * home and root.dir are absolute and, to match what ingest recorded, as the file system resolves them. Deleted
- * documents are not left out here. Returns the documents as `${scope}\u0000${docId}`. Touches no file: a location is
- * a recorded path, not a stat. db is state.db inside a state transaction; read-only; one scan of the current
- * locations of scopes on this device and of project paths.
+ * The documents whose recorded file here is place or lies under it, as `${scope}\u0000${docId}`; deleted ones are not
+ * left out. Both sides are compared in NFC, since ingest records a project path in NFC and a user path as the file
+ * system spells it. place, home and root.dir must be as the file system resolves them (onDiskPath), to match what
+ * ingest recorded. Touches no file.
  */
 export function documentsUnder(
   db: DatabaseSync,
@@ -292,15 +234,11 @@ export function documentsUnder(
 }
 
 /**
- * The absolute path as the file system resolves it, the way core records a document's location: realpathSync.native
- * of path, or of its longest existing ancestor with the rest of path after it as given, which follows symbolic links
- * and gives the case the file system has for each name it holds; path unchanged when not even its root resolves.
- * Callers give grep's place (at, homeDir) in this form. Never throws; reads the file system only and needs no lock or
- * transaction.
+ * path as core records a location: realpathSync.native of its longest existing ancestor, which follows symlinks and
+ * gives the on-disk case of each name, with the rest as given.
  */
 export function onDiskPath(path: string): string {
   const rest: string[] = [];
-  // Each step moves to the parent, so the loop ends at the root at the latest.
   for (let at = path; ; ) {
     try {
       return join(realpathSync.native(at), ...rest);
@@ -314,28 +252,17 @@ export function onDiskPath(path: string): string {
   }
 }
 
-/** Whether path is dir or lies below it, both absolute, compared as paths of this platform without the file system. */
 function isAtOrUnder(dir: string, path: string): boolean {
   const inside = relative(dir, path);
   return inside === "" || !(inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside));
 }
 
 /**
- * What source's file here says about the copy's age (SourceMark): null when no file of it can be checked here. homeDir
- * is the user's
- * home directory, resolved with realpathSync.native only when a location of this device needs it.
- * Steps: the checkable locations (locationHere); core's exclusion check of every full path, a missing one through its
- * nearest existing ancestor, and null when any is excluded or cannot be cleared, before anything is statted; a stat of
- * each path (statPath), and for a missing project path the file under another normalisation form of its name
- * (otherSpelling); then the latest modification time of a regular file, with ingestedMs when it is newer, or gone when
- * every location is gone. The
- * availability probes that tell gone from unknown are cleared the same way before they are statted.
- * fs is node:fs unless a caller observes the calls. Never throws for what it finds on disk. Reads the file system
- * only; takes no lock.
+ * null when no file of source can be checked here, or when any path is excluded or cannot be cleared: every path is
+ * cleared before anything is statted. A missing project path is also looked for under another normalisation form.
  */
 export function markSource(source: DocumentSource, homeDir: string, fs: PathFs = NODE_FS): SourceMark | null {
   if (source.ingestedMs === null) return null;
-  // Only a location of this device is placed under the home directory; project locations do not resolve it.
   let home: string | null = null;
   if (source.locations.some((location) => location.device !== "" && location.device === source.device)) {
     try {
@@ -369,11 +296,7 @@ export function markSource(source: DocumentSource, homeDir: string, fs: PathFs =
   return gone ? { gone: true } : null;
 }
 
-/**
- * A lookup of the marks of sources by document version: markSource against homeDir, run on a version's first lookup
- * and kept, so each document's files are statted at most once and only for the versions looked up; null for a version
- * not among sources. Stats files when called.
- */
+/** Lazy and memoized, so each document's files are statted at most once and only for the versions looked up. */
 export function sourceMarks(
   sources: readonly DocumentSource[],
   homeDir: string,
@@ -390,34 +313,23 @@ export function sourceMarks(
   };
 }
 
-/** Arguments of store.documentsAt. Only these four fields are allowed. */
 export type DocumentsAtQuery = {
-  /** Visible scopes, 1 through 8, as CatalogQuery.scopes. */
   scopes: readonly string[];
-  /** The view: only documents at or below this tier. */
   maxTier: Tier;
   /**
-   * A file's path as a caller holds it: a document's source as answers show it (relative to the home directory, or
-   * to a project's directory), the same with a leading `~/` (or `~\`), or an absolute path; with a Windows homeDir in
-   * any case and with either separator (locationAt). A non-empty string without U+0000, at most 4096 characters.
+   * A source as answers show it (relative to the home directory or a project's directory), the same with `~/` or `~\`,
+   * or an absolute path.
    */
   path: string;
-  /** The home directory `~/` and absolute paths are taken against: absolute here, or in Windows' drive or share form. */
+  /** Absolute here, or in Windows' drive or share form. */
   homeDir: string;
 };
 
-/** A document found by its path: its scope, id and source label (documents.source). */
 export type DocumentAt = { scope: string; docId: string; source: string };
 
 /**
- * store.documentsAt: the documents in query.scopes, visible and not deleted, with a current location here at
- * query.path, in scope order and then by id; [] when there is none. A user-scope location here is this device's,
- * stored as `~/…` under the home directory and absolute outside it (locationAt, which also gives a Windows home's
- * rules); a project location is relative to the project's directory (device ""), which an absolute path is taken
- * against through the project's paths here (ownedPaths). Each scope costs at most a few lookups in the
- * current-location index, never a scan of the catalog. One state read through the projector (readState), after
- * journal.db's meta for the device id. Throws InvalidArgument for a malformed query, Busy on a state lock timeout, and
- * Corrupt when journal.db has no meta.device_id. Touches no source file.
+ * A project location is relative to the project's directory (device ""), so an absolute path is taken against each of
+ * the project's paths here. Each scope costs a few index lookups, never a scan of the catalog. Touches no source file.
  */
 export function storeDocumentsAt(ctx: CallContext, query: DocumentsAtQuery): DocumentAt[] {
   const { scopes, maxTier, path, homeDir } = asArgumentCheck(() => checkDocumentsAtQuery(query));
@@ -454,20 +366,15 @@ export function storeDocumentsAt(ctx: CallContext, query: DocumentsAtQuery): Doc
   });
 }
 
-/** A path in Windows' drive (`C:\`, `C:/`) or share (`\\server\share`) form. */
 const WINDOWS_FORM = /^(?:[A-Za-z]:[\\/]|\\\\)/u;
 
-/** Whether path begins with the home directory's `~/` or, as typed on Windows, `~\`. */
 const isTilde = (path: string): boolean => path.startsWith("~/") || path.startsWith("~\\");
 
 /**
- * Where storeDocumentsAt looks for path (a DocumentsAtQuery's path and homeDir): label, the user-scope location as
- * stored, `~/…` with `/` between components for a path under the home directory (`~/…`, `~\…`, an absolute path under
- * it, or a relative path, a source as shown), the path as given outside it; absolute, the label as a full path; and
- * rules, the path rules of the home directory's form. A home in drive or share form is Windows' (win32): a path names
- * the same file in any case and with either separator, so `c:\users\me\Notes\a.md`, `~\Notes\a.md` and
- * `Notes\a.md` under `C:\Users\me` are all `~/Notes/a.md`, while `C:\Users\me2\a.md` is outside it. Any other home is
- * POSIX's: case-sensitive, and a backslash is part of a name. Pure.
+ * label is the user-scope location as stored: `~/…` under the home directory, the path as given outside it. A home in
+ * drive or share form takes Windows' rules, any case and either separator, so `c:\users\me\Notes\a.md`, `~\Notes\a.md`
+ * and `Notes\a.md` under `C:\Users\me` are all `~/Notes/a.md`, while `C:\Users\me2\a.md` is outside it. Any other home
+ * is POSIX's: case-sensitive, and a backslash is part of a name.
  */
 export function locationAt(path: string, homeDir: string): { label: string; absolute: string; rules: typeof posix } {
   const windows = WINDOWS_FORM.test(homeDir);
@@ -489,7 +396,6 @@ export function locationAt(path: string, homeDir: string): { label: string; abso
 
 const DOCUMENTS_AT_FIELDS: ReadonlySet<string> = new Set(["scopes", "maxTier", "path", "homeDir"]);
 
-/** Checks a DocumentsAtQuery and returns a copy. Throws InvalidEvent (asArgumentCheck relabels it). Pure. */
 function checkDocumentsAtQuery(query: unknown): DocumentsAtQuery {
   const fields = checkQueryObject(query, DOCUMENTS_AT_FIELDS, "documentsAt");
   const { path, homeDir } = fields;
@@ -503,24 +409,15 @@ function checkDocumentsAtQuery(query: unknown): DocumentsAtQuery {
   return { scopes: checkScopes(fields.scopes), maxTier: checkTier(fields.maxTier), path, homeDir };
 }
 
-/** A document version's key: its scope, id and version. Pure. */
 function refKey(ref: DocumentRef): string {
   return `${ref.scope}\u0000${ref.docId}\u0000${ref.version}`;
 }
 
 /**
- * What statPath finds for a missing project path under another spelling of its last part. Ingest stores a project path
- * in NFC (ingest-file.ts, locateFile), so on a file system that tells normalisation forms apart a file named in another
- * form is not at the stored path. One listing of the path's directory, after the exclusion check cleared it, looks for
- * the entry whose NFC form is the stored name: missing when there is none; the entry's statPath, once the exclusion
- * check cleared it too, when there is exactly one; other (no mark) when the directory cannot be cleared, when several
- * entries have that form, or when listing fails for another reason than a missing directory (EACCES, ...).
- * A missing directory (ENOENT, ENOTDIR) is looked up the same way in the directory above it, and so on up while those
- * are missing too, so a document whose folder was deleted is gone: the path is missing only when that lookup gives
- * missing, and other when the directory exists under another spelling (not followed downwards) or the walk reaches the
- * file-system root. An entry spelled as stored is not another spelling, so a regular file in a directory's place
- * leaves the directory missing, as ENOTDIR does in statPath. Each directory is cleared before it is listed, and each
- * level is listed once, so the walk is bounded by the depth of path.
+ * Ingest stores a project path in NFC, so on a file system that tells normalisation forms apart a file named in another
+ * form is not at the stored path. Several entries with the same NFC form give other (no mark). A missing directory is
+ * looked up the same way one level up, so a document whose folder was deleted is gone; a directory found under another
+ * spelling is not followed downwards and gives other.
  */
 function otherSpelling(path: string, fs: PathFs): PathStat {
   const dir = dirname(path);
@@ -539,11 +436,7 @@ function otherSpelling(path: string, fs: PathFs): PathStat {
   return entry !== null && clearOfExclusion(entry, fs) ? statPath(entry, fs) : "other";
 }
 
-/**
- * Whether core's exclusion check (checkNotExcluded) clears path: true when neither path's directory nor any ancestor
- * holds the marker. A path that does not exist (ENOENT, ENOTDIR) is cleared through its nearest existing ancestor
- * directory; Excluded, or any other error, is false. The loop ends at the file-system root.
- */
+/** A path that does not exist is cleared through its nearest existing ancestor; any other error is not cleared. */
 function clearOfExclusion(path: string, fs: PathFs): boolean {
   for (let at = path; ; at = dirname(at)) {
     try {
@@ -560,10 +453,6 @@ const SOURCES_FIELDS: ReadonlySet<string> = new Set(["scopes", "maxTier", "docs"
 const REF_FIELDS: ReadonlySet<string> = new Set(["scope", "docId", "version"]);
 const VERSION = /^[0-9a-f]{64}$/;
 
-/**
- * Checks a DocumentSourcesQuery and returns a copy. Throws InvalidArgument (checkScopes) or InvalidEvent
- * (asArgumentCheck relabels it). Pure.
- */
 function checkSourcesQuery(query: unknown): { scopes: string[]; maxTier: Tier; docs: DocumentRef[] } {
   const fields = checkQueryObject(query, SOURCES_FIELDS, "documentSources");
   if (!Array.isArray(fields.docs)) throw new StoreError("InvalidEvent", "documentSources needs docs, an array");

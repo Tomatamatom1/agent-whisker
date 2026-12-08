@@ -1,14 +1,11 @@
-// Projects library events into document metadata, versions, locations, labels and deletion state, and serves state
-// queries. Updates only the current scope and tier view, in seq order. A label depends on this store's device id.
+// Projects library events into documents, versions and locations. A label depends on this store's device id.
 import type { DatabaseSync } from "node:sqlite";
 import { checkSource } from "../extract.ts";
 import { checkDeviceId, fitsStringRules, isDocId, type Tier, tierOfId } from "../ids.ts";
 import type { ReduceResult, Reducer, ReducerView, ReplayEvent } from "../replay.ts";
 import { isPlainObject } from "../validation.ts";
 
-/** Supported document kinds in a doc.put payload. */
 export const DOC_KINDS = ["note", "paper", "web", "skill"] as const;
-/** A document kind. */
 export type DocKind = (typeof DOC_KINDS)[number];
 
 const KINDS: ReadonlySet<string> = new Set([
@@ -21,25 +18,12 @@ const KINDS: ReadonlySet<string> = new Set([
   "doc.restore",
 ]);
 
-/** Version and blob hash format: 64 lowercase hex characters. */
 const HEX64 = /^[0-9a-f]{64}$/;
 
 /**
- * Reduce library events within the current view. On the first valid event for a document,
- * initialize its tier from its ID, use an empty label (the source column) and title, note kind, empty metadata,
- * no current version, and deleted = 0. Then apply the event:
- *
- * - doc.put sets kind and title.
- * - doc.locate opens a locations row for this event (its seq), even when the location already has an open row; the
- *   row also holds the path's fold (foldPath), which ingest uses to find another spelling of a path.
- * - doc.unlocate closes the document's open rows of its location whose opening event's seq is listed in closes.
- * - doc.version inserts the version with the event's seq and time if new, then makes it current.
- * - doc.meta replaces metadata with the given object, without merging.
- * - doc.delete sets deleted; doc.restore clears it.
- *
- * After doc.put, doc.locate and doc.unlocate, the only events that change its inputs, the document's label is
- * recomputed (updateLabel). Reject malformed payloads before any write. Ignore extra keys for forward
- * compatibility. Bump the reducer version when transitions change so state.db is rebuilt.
+ * doc.locate opens a row even when the location already has an open one; doc.unlocate closes only the rows whose
+ * opening seqs it lists. Malformed payloads are rejected before any write; extra keys are ignored for forward
+ * compatibility. Bump version when transitions change, so state.db is rebuilt.
  */
 export const libraryReducer: Reducer = {
   stream: "library",
@@ -150,7 +134,6 @@ export const libraryReducer: Reducer = {
   },
 };
 
-/** Initialize a row for this document if the current view has none. */
 function ensureDocument(view: ReducerView, doc: string): void {
   view
     .prepare(
@@ -161,10 +144,7 @@ function ensureDocument(view: ReducerView, doc: string): void {
     .run(view.maxTier, view.scope, doc, tierOfId(doc));
 }
 
-/**
- * Update a document in this view. assignments is a fixed SQL SET clause; values are
- * its bound parameters. The clause never comes from input.
- */
+/** assignments is interpolated into SQL, so it must never come from input. */
 function updateDocument(view: ReducerView, doc: string, assignments: string, ...values: (string | number)[]): void {
   view
     .prepare(`UPDATE documents SET ${assignments} WHERE max_tier = ? AND scope = ? AND doc_id = ?`)
@@ -172,12 +152,9 @@ function updateDocument(view: ReducerView, doc: string, assignments: string, ...
 }
 
 /**
- * Recompute doc's label from its locations rows in this view and its title, and store it in documents.source. The
- * label is the first of these that exists: (1) the path of its current location here whose doc.locate came last;
- * (2) the same among its current locations on other devices; (3) the path of its closed location here whose
- * doc.unlocate came last; (4) the same among its other closed locations; (5) its title. "Here" is a device equal to
- * this store's device id (view.device) or "", which every checkout of a project shares. A path loses a leading ~/.
- * The view's own rows decide, so a lower view that cannot see an event can show another label.
+ * The label prefers current over closed locations, this device's (or "", which every checkout shares) over others,
+ * then the latest; with no location, the title. The view's own rows decide, so a lower view that cannot see an event
+ * can show another label.
  */
 function updateLabel(view: ReducerView, doc: string): void {
   const rows = view
@@ -201,19 +178,14 @@ function updateLabel(view: ReducerView, doc: string): void {
 }
 
 /**
- * A path's fold: Unicode NFC, then lower case (the locale-independent default mapping). Two spellings with one fold
- * may name one file on a case- or normalisation-insensitive file system; only the file system can say whether they
- * do, so the fold selects candidates and decides nothing. Pure.
+ * Two spellings with one fold may name one file on a case- or normalisation-insensitive file system; only the file
+ * system can say, so the fold selects candidates and decides nothing.
  */
 export function foldPath(path: string): string {
   return path.normalize("NFC").toLowerCase();
 }
 
-/**
- * Validate a doc.put payload { docKind, title } and return null on failure. docKind must be note, paper, web, or
- * skill. title must be well-formed Unicode because SQLite would replace lone surrogates, changing the title. Other
- * keys are ignored.
- */
+/** title must be well-formed: SQLite would replace lone surrogates, changing it. */
 function readPut(payload: Readonly<Record<string, unknown>>): { docKind: DocKind; title: string } | null {
   const { docKind, title } = payload;
   if (typeof docKind !== "string" || !(DOC_KINDS as readonly string[]).includes(docKind)) return null;
@@ -221,14 +193,9 @@ function readPut(payload: Readonly<Record<string, unknown>>): { docKind: DocKind
   return { docKind: docKind as DocKind, title };
 }
 
-/** A location as doc.locate and doc.unlocate carry it. */
 type Location = { device: string; path: string };
 
-/**
- * Validate a doc.locate payload { location: { device, path }, volume? } for a document in scope; null when
- * malformed (readLocation's rules, and volume present exactly when device is not "", as a path's form or ~).
- * volume is null for a project location.
- */
+/** volume is present exactly when device is not "". */
 function readLocate(
   scope: string,
   payload: Readonly<Record<string, unknown>>,
@@ -241,10 +208,6 @@ function readLocate(
   return { ...location, volume };
 }
 
-/**
- * Validate a doc.unlocate payload { location: { device, path }, closes } for a document in scope; null when
- * malformed (readLocation's rules, and closes a non-empty array of distinct seqs: positive safe integers).
- */
 function readUnlocate(
   scope: string,
   payload: Readonly<Record<string, unknown>>,
@@ -257,12 +220,7 @@ function readUnlocate(
   return { ...location, closes: closes as number[] };
 }
 
-/**
- * Validate the location object of a doc.locate or doc.unlocate in scope, ignoring extra keys; null when malformed.
- * In a project scope device is "" and path follows checkSource's rules (relative, / separators, no . or ..
- * segment); ingest writes it in NFC, which replay does not check because a payload from another store is projected
- * as written. Elsewhere device is a device id and path is a device path (isDevicePath).
- */
+/** A project path is not checked for NFC: a payload from another store is projected as written. */
 function readLocation(scope: string, value: unknown): Location | null {
   if (!isPlainObject(value)) return null;
   const { device, path } = value as Record<string, unknown>;
@@ -274,11 +232,7 @@ function readLocation(scope: string, value: unknown): Location | null {
   return { device: device as string, path };
 }
 
-/**
- * A path on one device, under the general string rules: `~/` followed by segments that are not empty, `.` or `..`
- * (a path under the home directory), or an absolute path: `/…`, a drive letter with `:` and `\` or `/`, or a UNC
- * path `\\server\share…`. Absolute paths are stored as the system reports them, so nothing else is checked.
- */
+/** Absolute paths are stored as the system reports them, so only their form is checked. */
 function isDevicePath(value: unknown): value is string {
   if (!fitsStringRules(value)) return false;
   if (value.startsWith("~/"))
@@ -289,7 +243,6 @@ function isDevicePath(value: unknown): value is string {
   return value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value) || /^\\\\[^\\/]+\\[^\\/]+/.test(value);
 }
 
-/** Whether check accepts value without throwing; for the shared checks that throw InvalidEvent. */
 function passes(check: (value: unknown) => unknown, value: unknown): boolean {
   try {
     check(value);
@@ -299,7 +252,6 @@ function passes(check: (value: unknown) => unknown, value: unknown): boolean {
   }
 }
 
-/** The six fields read from a doc.version payload. */
 type VersionFields = {
   version: string;
   sourceHash: string;
@@ -310,13 +262,8 @@ type VersionFields = {
 };
 
 /**
- * Validate doc.version, returning null for invalid input. The version and three hashes
- * are lowercase hex strings of 64 characters, extractor is a nonempty string under the
- * common string rules, and bytes is a nonnegative safe integer.
- *
- * requires must name the extracted text and outline, and may also name the source in legacy events.
- * Both forms are sorted and deduplicated. Do not recompute the version ID: changing its
- * algorithm must not make older code skip valid events.
+ * requires may also name the source in legacy events. The version id is not recomputed: changing its algorithm must
+ * not make older code skip valid events.
  */
 function readVersion(payload: Readonly<Record<string, unknown>>): VersionFields | null {
   const { version, sourceHash, textHash, outlineHash, extractor, bytes, requires } = payload;
@@ -340,73 +287,49 @@ function isHex64(value: unknown): value is string {
 // Queries
 // ---------------------------------------------------------------------------
 
-/** Arguments to store.state.documents. includeDeleted defaults to false. */
 export type DocumentsQuery = { scope: string; maxTier: Tier; includeDeleted?: boolean };
 
-/** Arguments to store.state.document. */
 export type DocumentQuery = { scope: string; docId: string; maxTier: Tier };
 
-/** A documents row in one projection view. */
 export type DocumentRecord = {
-  /** Document ID, d<tier-letter>_…. */
   docId: string;
-  /** Scope that owns this document. */
   scope: string;
-  /** Tier encoded in the document ID, unchanged across views. This is not maxTier. */
+  /** Encoded in the document id, unchanged across views; not maxTier. */
   tier: Tier;
-  /**
-   * The label: the path of the location chosen by the label's five steps (without a leading ~/), or the title when
-   * the document has no location. Computed with this store's device id, so another store can show another label.
-   */
+  /** The label, computed with this store's device id, so another store can show another label. */
   source: string;
-  /** Kind from the last doc.put, or note if none has applied. */
   docKind: DocKind;
-  /** Title from the last doc.put, or an empty string. */
   title: string;
-  /** Metadata from the last doc.meta, or an empty object. */
   meta: Record<string, unknown>;
-  /** Version from the last doc.version, as 64 lowercase hex characters, or null. */
   currentVersion: string | null;
-  /** True if the last doc.delete or doc.restore event was a deletion. */
   deleted: boolean;
 };
 
-/** A version of a document in the versions table. */
 type VersionRecord = {
-  /** Version ID, as 64 lowercase hex characters. */
   version: string;
-  /** Hash of the original file (identity only), followed by the two retained blob hashes. */
+  /** Of the original file, for identity only: no blob of it is kept. */
   sourceHash: string;
   textHash: string;
   outlineHash: string;
-  /** Extractor name, for example markdown@1. */
   extractor: string;
-  /** Byte count from the doc.version payload. */
   bytes: number;
-  /** seq of the doc.version event that first added this version. */
+  /** Of the doc.version event that first added this version. */
   seq: number;
-  /** Time of that event in milliseconds: when the version entered the library. */
   atMs: number;
 };
 
-/** A location row of a document: where its file is or was, from the doc.locate that opened the row. */
 type LocationRecord = {
-  /** Device id, or "" for a path relative to the project root, which every checkout shares. */
+  /** "" for a path relative to the project root, which every checkout shares. */
   device: string;
   /** Relative to the project root; under the home directory as ~/…; otherwise absolute. */
   path: string;
-  /** The volume root, written like path (~ for the home directory itself), or null for a project path. */
+  /** Written like path (~ for the home directory itself); null for a project path. */
   volume: string | null;
-  /** seq of the doc.locate that opened this row. */
   sinceSeq: number;
-  /** seq of the doc.unlocate that closed it; null while the location is current. */
+  /** null while the location is current. */
   untilSeq: number | null;
 };
 
-/**
- * A document with all its versions, sorted by the seq of the event that added each, and all its locations, current
- * and closed, sorted by the seq of their opening event.
- */
 export type DocumentDetail = DocumentRecord & { versions: VersionRecord[]; locations: LocationRecord[] };
 
 const DOCUMENT_COLUMNS = "doc_id, scope, tier, source, doc_kind, title, meta, current_version, deleted";
@@ -425,14 +348,11 @@ function documentOfRow(row: Record<string, unknown>): DocumentRecord {
   };
 }
 
-/** A document with current rows at one location: its id and the seqs of the doc.locate events that opened them, ascending. */
 export type LocationHolder = { docId: string; opened: number[] };
 
 /**
- * The documents of query.scope and query.tier, removed ones included, that have the location { device, path } as a
- * current location, read in the sensitive view, which sees every tier. The first is the one whose earliest open
- * doc.locate there came first; the others follow in id order. Ingest takes the first as its target and closes the
- * location on the others. Read-only in the state.db projection transaction; uses the locations_current index.
+ * Removed documents included. The first is the one whose earliest open doc.locate there came first, and ingest takes it
+ * as its target, closing the location on the others.
  */
 export function locationHoldersQuery(
   db: DatabaseSync,
@@ -457,11 +377,7 @@ export function locationHoldersQuery(
   return first === undefined ? [] : [first, ...others];
 }
 
-/**
- * A current location of a document: its open rows of one { device, path }, with the volume recorded by the doc.locate
- * that came last (null for a project path), the seqs of the doc.locate events that opened them, ascending, and the
- * first and last of those.
- */
+/** The open rows of one { device, path }; volume is the one the latest doc.locate recorded. */
 export type CurrentLocation = {
   device: string;
   path: string;
@@ -471,11 +387,6 @@ export type CurrentLocation = {
   last: number;
 };
 
-/**
- * The current locations of doc in scope, read in the sensitive view, in byte order of (device, path) (SQLite compares
- * TEXT by bytes). Ingest checks them, closes the gone ones and picks its target among their documents. Read-only in
- * the state.db projection transaction.
- */
 export function currentLocationsQuery(db: DatabaseSync, scope: string, doc: string): CurrentLocation[] {
   const rows = db
     .prepare(
@@ -502,11 +413,7 @@ export function currentLocationsQuery(db: DatabaseSync, scope: string, doc: stri
   }));
 }
 
-/**
- * List documents in query.scope and query.maxTier by docId, omitting deleted
- * documents unless includeDeleted is true. Read-only in the state.db projection
- * transaction. Pass a validated checkDocumentsQuery result.
- */
+/** Pass a checkDocumentsQuery result. */
 export function documentsQuery(db: DatabaseSync, query: DocumentsQuery): DocumentRecord[] {
   const onlyLive = query.includeDeleted === true ? "" : " AND deleted = 0";
   return db
@@ -515,12 +422,7 @@ export function documentsQuery(db: DatabaseSync, query: DocumentsQuery): Documen
     .map(documentOfRow);
 }
 
-/**
- * Return a document with all its versions and locations, including a deleted document with deleted
- * set. Return null if absent, outside the scope, or above maxTier; content reads can
- * raise NoSuchDocument instead. Read-only in the state.db projection transaction.
- * Pass a validated checkDocumentQuery result.
- */
+/** A deleted document is returned with deleted set. Pass a checkDocumentQuery result. */
 export function documentQuery(db: DatabaseSync, query: DocumentQuery): DocumentDetail | null {
   const row = db
     .prepare(`SELECT ${DOCUMENT_COLUMNS} FROM documents WHERE max_tier = ? AND scope = ? AND doc_id = ?`)
