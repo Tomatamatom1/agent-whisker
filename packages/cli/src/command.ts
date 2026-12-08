@@ -44,8 +44,8 @@ export type CommandContext = {
  *   word is a subcommand, `--x` outside `[…]` a required option, `a|b` a choice. No spaces inside angle brackets.
  * - needsStore: only a declaration, which tests read. Such a command opens the data directory right after checking
  *   usage, so argument content (whether a file exists, say) cannot mask exit code 3 with another.
- * - checksIntegrity: true only for journal writers (init, ingest, project) and doctor. With a 70 MB index.db,
- *   quick_check cost each read command 0.45 s, and the cost grows with the store; index.db is derived and repairable.
+ * - checksIntegrity: quick_check of the truth databases on open, only for journal writers (init, ingest, project) and
+ *   doctor, because its cost grows with the store. Derived databases are never checked on open: they are repairable.
  */
 export type Command = {
   name: string;
