@@ -1,17 +1,11 @@
 import fs from "node:fs";
 import { posix, win32 } from "node:path";
 
-// How taskstate compares the directories of a session and of the entries it wrote. On Windows a path names one folder
-// in any case and with either separator: VS Code's terminal reports `c:\Users\me\api` where Git Bash and Explorer report
-// `C:\Users\me\api`. On every other platform a path is compared exactly as resolved, case and all. Each function takes
-// the platform (process.platform by default), so tests run the Windows rules on every platform.
+// On Windows a path names one folder in any case and with either separator: VS Code's terminal reports
+// `c:\Users\me\api` where Git Bash and Explorer report `C:\Users\me\api`. Elsewhere paths compare exactly as resolved.
 
 const rulesOf = (platform) => (platform === "win32" ? win32 : posix);
 
-/**
- * A directory's comparison key: on win32 the path normalized (`/` to `\`, no trailing separator but at its root) and
- * lowercased; elsewhere the path as given. Two directories are the same when their keys are equal.
- */
 export function dirKey(dir, platform = process.platform) {
   if (platform !== "win32") return dir;
   const normal = win32.normalize(dir);
@@ -20,10 +14,8 @@ export function dirKey(dir, platform = process.platform) {
 }
 
 /**
- * The session's directory from a working directory (a hook input's cwd, the process's, a task entry's), resolved
- * through links with the platform's own spelling (realpathSync.native: on Windows the case on disk), so it compares
- * as the cwd an entry recorded; a directory that no longer exists, resolved lexically. null for a value that is not an
- * absolute path. realpath is fs.realpathSync.native by default (a test passes its own).
+ * Resolved through links with the platform's own spelling (on Windows the case on disk), so that it compares equal to
+ * the cwd an entry recorded; a directory that no longer exists is resolved lexically.
  */
 export function resolveDir(cwd, platform = process.platform, realpath = fs.realpathSync.native) {
   const rules = rulesOf(platform);
@@ -35,17 +27,13 @@ export function resolveDir(cwd, platform = process.platform, realpath = fs.realp
   }
 }
 
-/** Whether directory a lies inside directory b (both absolute), component by component, under dirKey's rule. */
 export function dirInside(a, b, platform = process.platform) {
   const [inner, outer] = [dirKey(a, platform), dirKey(b, platform)];
   const sep = rulesOf(platform).sep;
   return inner.startsWith(outer.endsWith(sep) ? outer : outer + sep);
 }
 
-/**
- * Whether directory here is the directory dir a task was opened in, or inside it; the root and home (null when
- * unknown) lie above every project, so as dir each counts only as itself. All three are absolute and resolved alike.
- */
+/** The root and home lie above every project, so a task opened in either covers only that directory itself. */
 export function openedIn(here, dir, home, platform = process.platform) {
   const key = dirKey(dir, platform);
   if (dirKey(here, platform) === key) return true;
@@ -54,9 +42,8 @@ export function openedIn(here, dir, home, platform = process.platform) {
 }
 
 /**
- * Whether an entry's directory is near the session's directory dir: the same, or one above or below it where neither
- * of the two is home (null when unknown) or the root, which lie above every project and so count only as themselves.
- * Returns the test for one entry's directory.
+ * Near: the same directory, or one above or below it where neither is home or the root, which lie above every project
+ * and so count only as themselves.
  */
 export function nearDir(dir, home, platform = process.platform) {
   const key = dirKey(dir, platform);
