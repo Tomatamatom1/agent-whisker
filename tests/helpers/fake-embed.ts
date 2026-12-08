@@ -49,7 +49,7 @@ export type EmbedReply =
   | { vectors: (texts: readonly string[]) => unknown[] };
 
 /** The words of a text as the fake counts them: lower case, a run of Han characters one word, letters and digits in runs. */
-export function wordsOf(text: string): string[] {
+function wordsOf(text: string): string[] {
   return text.toLowerCase().match(/\p{Script=Han}+|[\p{L}\p{N}]+/gu) ?? [];
 }
 
@@ -128,7 +128,7 @@ export function sections(name: string, count: number): string {
 export const BIG_NOTE_CHUNKS = 150;
 
 /** Whole big notes a plan takes: it goes on until it holds PLAN_CHUNKS chunks. */
-export const BIG_PLAN_DOCUMENTS = Math.ceil(PLAN_CHUNKS / BIG_NOTE_CHUNKS);
+const BIG_PLAN_DOCUMENTS = Math.ceil(PLAN_CHUNKS / BIG_NOTE_CHUNKS);
 
 /** Requests the texts of a plan of big notes take, REQUEST_TEXTS texts to a request: the first plan's, as a sync sends them. */
 export const BIG_PLAN_REQUESTS = Math.ceil((BIG_PLAN_DOCUMENTS * BIG_NOTE_CHUNKS) / REQUEST_TEXTS);

@@ -6,7 +6,7 @@ import type { Host, HostFetch } from "../../packages/core/src/host.ts";
 export type FakeCall = { command: string; args: readonly string[]; input?: string; cwd?: string; timeoutMs?: number };
 
 /** Recorded request URL, copied headers, and body. */
-export type FakeFetch = { url: string; headers: Record<string, string>; body: string };
+type FakeFetch = { url: string; headers: Record<string, string>; body: string };
 
 /** Fixed command result or per-call function; omitted code defaults to 0, stdout/stderr to empty strings. */
 export type FakeCommand =
@@ -55,7 +55,7 @@ export type FakeHost = Host & {
 };
 
 /** Fixed default now(): milliseconds for 2026-01-01T00:00:00Z, independent of real time. */
-export const FAKE_NOW_MS = Date.UTC(2026, 0, 1);
+const FAKE_NOW_MS = Date.UTC(2026, 0, 1);
 
 /**
  * Creates a fake Host. run records command, copied args, and supplied input/cwd/timeoutMs only.

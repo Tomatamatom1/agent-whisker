@@ -18,7 +18,7 @@ export const TEST_RERANK_ENV = {
 };
 
 /** One passage of a request, as tests inspect it: the model, the question, and the passage's three fields. */
-export type JudgeRequest = {
+type JudgeRequest = {
   model: string;
   query: string;
   document: string;
@@ -77,7 +77,7 @@ export const TEST_RANK_ENV = {
 };
 
 /** A rerank-format request: exactly model, query and documents. */
-export type RankRequest = { model: string; query: string; documents: string[] };
+type RankRequest = { model: string; query: string; documents: string[] };
 
 /**
  * Response choice: an array of numbers returns HTTP 200 with one result per number ({ index, relevance_score },
