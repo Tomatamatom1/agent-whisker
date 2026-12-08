@@ -69,10 +69,16 @@ export function assertExit(result: CliResult, code: number, what: string): void 
   );
 }
 
-/** Output of --json: exactly one line, parsed into an object. */
+/**
+ * Output of --json: exactly one line, an object whose first key is `schema` 1, parsed and returned without that key,
+ * so a test compares the fields it is about.
+ */
 export function jsonOf(result: CliResult): unknown {
   assert.match(result.stdout, /^[^\n]+\n$/, `expected one line of JSON, got: ${result.stdout}`);
-  return JSON.parse(result.stdout);
+  const { schema, ...fields } = JSON.parse(result.stdout);
+  assert.equal(schema, 1, `expected schema 1 first, got: ${result.stdout}`);
+  assert.equal(Object.keys(JSON.parse(result.stdout))[0], "schema");
+  return fields;
 }
 
 /** One call recorded by memoryKeyStore. */

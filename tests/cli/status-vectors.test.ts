@@ -42,16 +42,7 @@ test("a store that never embedded has no vectors row and no vectors field, and s
     ["home", "initialised", "device", "project", "index", "service", ""],
   );
   const json = jsonOf(await run(["status", "--json"])) as Json;
-  assert.deepEqual(Object.keys(json), [
-    "schema",
-    "home",
-    "initialised",
-    "device",
-    "project",
-    "index",
-    "service",
-    "error",
-  ]);
+  assert.deepEqual(Object.keys(json), ["home", "initialised", "device", "project", "index", "service", "error"]);
   assert.equal(existsSync(vectorsPath(home)), false, "status made no vectors.db");
 });
 
@@ -81,7 +72,6 @@ test("after index embed, a vectors row follows the index row, and --json has the
 
   const json = jsonOf(await run(["status", "--json"])) as Json;
   assert.deepEqual(Object.keys(json), [
-    "schema",
     "home",
     "initialised",
     "device",

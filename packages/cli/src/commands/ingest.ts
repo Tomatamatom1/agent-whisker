@@ -29,6 +29,7 @@ import {
   errorLine,
   parseCommandArgs,
   UsageError,
+  writeResult,
 } from "../command.ts";
 import { VIEW_MAX_TIER, withStore } from "../store-access.ts";
 import { docKindOption } from "./catalog.ts";
@@ -326,7 +327,7 @@ function ingestAll(
   );
   if (ctx.json) {
     const skippedByExtension = Object.fromEntries(extensions.map((extension) => [extension, skipped.get(extension)]));
-    ctx.host.out(`${JSON.stringify({ files: reports, skippedByExtension, excludedDirectories: excluded })}\n`);
+    writeResult(ctx, { files: reports, skippedByExtension, excludedDirectories: excluded }, []);
   }
   return failed ? EXIT.failure : EXIT.ok;
 }

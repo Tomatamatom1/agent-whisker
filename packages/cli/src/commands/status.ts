@@ -25,14 +25,8 @@ import { VIEW_MAX_TIER } from "../store-access.ts";
 import { nameOf } from "./project.ts";
 
 /**
- * `schema` in --json output: fixed at 1. Adding fields keeps it; it is bumped only when an existing field changes
- * meaning.
- */
-const STATUS_SCHEMA = 1;
-
-/**
- * The single line of `status --json`. Key order is output order: the object literal is built in this order and
- * JSON.stringify writes keys in insertion order.
+ * The single line of `status --json`, after the `schema` writeResult puts first. Key order is output order: the object
+ * literal is built in this order and JSON.stringify writes keys in insertion order.
  * - home: absolute path of the data directory (resolveHome's result, ctx.home).
  * - initialised: whether it is a data directory: probeStore's layout (home, maintenance/ and store.lock) is there and
  *   openStore does not report NotAStore. A store from before agent-whisker's first public format has the layout, but its
@@ -52,7 +46,6 @@ const STATUS_SCHEMA = 1;
  * - error: the error code (StoreError's code) when the data directory exists but cannot be opened or read, else null.
  */
 type StatusReport = {
-  schema: number;
   home: string;
   initialised: boolean;
   device: string | null;
@@ -94,7 +87,6 @@ export const statusCommand: Command = {
 function runStatus(ctx: CommandContext): { report: StatusReport; pending: Pending | null } {
   const home = ctx.home;
   const uninitialised: StatusReport = {
-    schema: STATUS_SCHEMA,
     home,
     initialised: false,
     device: null,
@@ -127,7 +119,6 @@ function runStatus(ctx: CommandContext): { report: StatusReport; pending: Pendin
   }
   // Step 3: the service state.
   const report: StatusReport = {
-    schema: STATUS_SCHEMA,
     home,
     initialised: true,
     device: read.device,

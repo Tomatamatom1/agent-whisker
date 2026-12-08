@@ -73,7 +73,7 @@ async function doctor(host: FakeHost): Promise<{ code: number; byId: Record<stri
   const json = await machineCli(host, ["doctor", "--json"]);
   assert.equal(json.stderr, "", `doctor --json wrote to standard error: ${json.stderr}`);
   const parsed = JSON.parse(json.stdout) as { checks: CheckJson[] };
-  assert.deepEqual(Object.keys(parsed), ["checks"]);
+  assert.deepEqual(Object.keys(parsed), ["schema", "checks"]);
   assert.deepEqual(
     parsed.checks.map((check) => check.id),
     CHECK_IDS,

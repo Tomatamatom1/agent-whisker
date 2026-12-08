@@ -82,7 +82,7 @@ test("nudge on Windows starts the service when it is not running, and reports wh
   const { machine, host, home, launcher } = await ready(t);
   const nudged = await machineCli(host, ["nudge", "--json"]);
   assert.equal(nudged.code, 0);
-  assert.deepEqual(JSON.parse(nudged.stdout), { nudged: true, running: false });
+  assert.deepEqual(JSON.parse(nudged.stdout), { schema: 1, nudged: true, running: false });
   assert.deepEqual(host.started, [expectedStart(host, launcher, home)]);
   assert.equal(host.started[0]?.args[0], wrapperPathOf(host), "the service package builds the path the CLI does");
 
@@ -90,7 +90,7 @@ test("nudge on Windows starts the service when it is not running, and reports wh
   const failed = await machineCli(refusing, ["nudge", "--json"]);
   assert.deepEqual(
     [failed.code, JSON.parse(failed.stdout)],
-    [0, { nudged: true, running: false }],
+    [0, { schema: 1, nudged: true, running: false }],
     "a failed start changes nothing",
   );
 
@@ -108,7 +108,7 @@ test("nudge starts nothing when the lock is held or the data directory is not in
   guardRealEnvironment(t);
   const bare = windowsHost(fakeMachine(t));
   const result = await machineCli(bare, ["nudge", "--json"]);
-  assert.deepEqual([result.code, JSON.parse(result.stdout), bare.started], [0, { nudged: false }, []]);
+  assert.deepEqual([result.code, JSON.parse(result.stdout), bare.started], [0, { schema: 1, nudged: false }, []]);
 });
 
 /** Runs `mcp` with a standard input that ends at once, so the server returns. */

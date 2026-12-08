@@ -1310,10 +1310,11 @@ export async function installJson(
   const result = await machineCli(host, ["install", ...args, "--json"], options);
   assert.equal(result.stderr, "", `install ${args.join(" ")} wrote to standard error: ${result.stderr}`);
   const parsed = JSON.parse(result.stdout) as { steps: StepJson[]; notes?: string[] };
-  // `rule` (the rule block's text and size) follows `steps` while a rules step still has the block to add; `notes`
-  // (what stays, and how to delete it) follows them in a removal of the launchers or the data directory's step.
+  // `schema` comes first; `rule` (the rule block's text and size) follows `steps` while a rules step still has the
+  // block to add; `notes` (what stays, and how to delete it) follows them in a removal of the launchers or the data
+  // directory's step.
   assert.ok(
-    ["steps", "steps,rule", "steps,notes"].includes(Object.keys(parsed).join(",")),
+    ["schema,steps", "schema,steps,rule", "schema,steps,notes"].includes(Object.keys(parsed).join(",")),
     Object.keys(parsed).join(","),
   );
   const byId: Record<string, StepJson> = {};

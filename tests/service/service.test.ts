@@ -889,7 +889,7 @@ test("the service and nudge commands report every outcome and never fail a calle
     added[0]?.(signal);
     const stopped = await pending;
     assertExit(stopped, 0, `service run stopped by ${signal}`);
-    if (json) assert.equal(stopped.stdout, `${JSON.stringify({ status: "stopped" })}\n`);
+    if (json) assert.equal(stopped.stdout, `${JSON.stringify({ schema: 1, status: "stopped" })}\n`);
     else assert.equal(stopped.stdout, "", "the stop line is the service's own log line");
     assert.match(stopped.stderr, /agent-whisker service started[^\n]*\n.*agent-whisker service stopped\n$/s);
     assert.deepEqual(process.listeners(signal), before, `service run removes its ${signal} listener`);

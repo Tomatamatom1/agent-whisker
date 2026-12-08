@@ -67,7 +67,7 @@ async function statusJson(host: FakeHost, args: readonly string[] = []): Promise
   assertExit(result, 0, `status --json ${args.join(" ")}`);
   assert.equal(result.stderr, "");
   const value = jsonOf(result) as StatusValue;
-  assert.deepEqual(Object.keys(value), FIELDS);
+  assert.deepEqual(Object.keys(value), FIELDS.slice(1));
   return { line: result.stdout.trimEnd(), value };
 }
 

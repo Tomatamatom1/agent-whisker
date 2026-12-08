@@ -579,7 +579,7 @@ export async function check(tarball: string): Promise<Record<string, unknown>> {
     const cli = (...args: string[]) => run(process.execPath, [entry, ...args], env);
     const shown = cli("version", "--json");
     assert.equal(shown.code, 0, shown.stderr);
-    assert.deepEqual(JSON.parse(shown.stdout), { version, node: process.versions.node });
+    assert.deepEqual(JSON.parse(shown.stdout), { schema: 1, version, node: process.versions.node });
     const init = cli("init");
     assert.equal(init.code, 0, init.stderr);
     const fromPackage = await mcpLines(process.execPath, [entry, "mcp"], env);

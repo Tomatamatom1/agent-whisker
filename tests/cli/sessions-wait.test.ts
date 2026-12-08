@@ -222,6 +222,7 @@ test("wait: --json gives one object instead of the line", async (t) => {
   assert.equal(typeof result.waited, "number");
   delete result.waited;
   assert.deepEqual(result, {
+    schema: 1,
     result: "entries",
     session: w.id,
     harness: "codex",

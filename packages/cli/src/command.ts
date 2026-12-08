@@ -238,12 +238,17 @@ export function listOf(items: readonly string[]): string {
 }
 
 /**
- * Writes a command's result: when ctx.json is true, value serialised as one JSON line (no whitespace) to stdout;
- * otherwise each line of text plus a newline to stdout. An empty text array writes nothing. Side effects: host.out only.
+ * Writes a command's result: when ctx.json is true, `{ schema: JSON_SCHEMA, ...value }` as one JSON line (no
+ * whitespace) to stdout; otherwise each line of text plus a newline to stdout. An empty text array writes nothing.
+ * Side effects: host.out only.
  */
-export function writeResult(ctx: Pick<CommandContext, "host" | "json">, value: unknown, text: readonly string[]): void {
+export function writeResult(
+  ctx: Pick<CommandContext, "host" | "json">,
+  value: Readonly<Record<string, unknown>> | null,
+  text: readonly string[],
+): void {
   if (ctx.json) {
-    ctx.host.out(`${JSON.stringify(value)}\n`);
+    ctx.host.out(`${JSON.stringify({ schema: JSON_SCHEMA, ...value })}\n`);
     return;
   }
   if (text.length > 0) ctx.host.out(text.map((line) => `${line}\n`).join(""));
