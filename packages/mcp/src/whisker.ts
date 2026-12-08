@@ -79,7 +79,6 @@ function foundIn(tool: Found["tool"], answer: Record<string, unknown>): Found | 
       pages: items.some((item) => item.pages !== undefined),
     };
   }
-  // A hit names its session, which the answer's sessions list once with its harness; a group carries both.
   const harnessOf = new Map(objects(answer.sessions).map((s) => [s.session, s.harness]));
   const groups = objects(answer.groups).map((group) => ({ harness: group.harness, hits: objects(group.hits) }));
   const hits = Array.isArray(answer.groups)
@@ -89,7 +88,6 @@ function foundIn(tool: Found["tool"], answer: Record<string, unknown>): Found | 
   const times = hits.map((hit) => (typeof hit.time === "string" ? Date.parse(hit.time) : Number.NaN));
   return {
     tool,
-    // A hit whose session is not listed, or whose harness is not a string, names no program.
     programs: new Set(hits.map((hit) => hit.harness).filter((harness) => typeof harness === "string")).size,
     oldestMs: times.some(Number.isNaN) ? null : times.reduce((oldest, time) => Math.min(oldest, time)),
     echo: hasEcho(answer.library_search),
@@ -97,8 +95,7 @@ function foundIn(tool: Found["tool"], answer: Record<string, unknown>): Found | 
 }
 
 /**
- * The built-in line: the first row of the specification's table whose condition holds. Each line is a statement, at
- * most 90 bytes, true whenever its condition holds, and never says that the hit answers the task. Pure.
+ * Each line is at most 90 bytes, true whenever its condition holds, and never says that the hit answers the task.
  */
 function builtInLine(found: Found, facts: { first: boolean; now: number }): string {
   const session = found.tool === "session_search";
@@ -126,7 +123,6 @@ function builtInLine(found: Found, facts: { first: boolean; now: number }): stri
     : "Purr — your whiskers found tracks in the library.";
 }
 
-/** The plain objects of value when it is an array, else none. Pure. */
 function objects(value: unknown): Record<string, unknown>[] {
   return Array.isArray(value) ? value.filter(isPlainObject) : [];
 }
