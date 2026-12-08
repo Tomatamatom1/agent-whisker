@@ -1,10 +1,5 @@
-// agent-whisker's plugin for DeepSeek Harness (dsh), loaded through one row of dsh's home patch layer
-// ($DSH_HOME/cordis.patch.yml) that names this file by absolute path, so every profile the dsh launcher starts has it.
-// It gives a root session's model the start line and the attached task's view as
-// two runtime contexts and a subagent its root's view; sets two DSH_* variables in every shell call, which taskstate
-// reads to name a writer, and refuses a command that sets them; starts `agent-whisker nudge` when a turn or a root
-// session ends; and records the time, dsh's version and the session at each root session's start for `agent-whisker
-// doctor`.
+// Loaded through one row of dsh's home patch layer ($DSH_HOME/cordis.patch.yml), so every profile the dsh launcher
+// starts has it.
 // It runs inside dsh's process, where a throw in agent/created fails a session's creation and an unhandled rejection
 // ends dsh: no listener or callback throws, every promise is caught, every child is killed at its bound and never
 // awaited past it, and a missing service or an event of another shape silences that part alone. Plain ESM on Node's
@@ -31,33 +26,23 @@ import { isAbsolute, join, win32 } from "node:path";
 // - agent.session.header.{id, origin ("subagent"), parentSession, cwd}; exec.name ("bash", "pwsh") and
 //   exec.arguments.command.
 
-/** Cordis's name for this plugin, in dsh's diagnostics. */
 export const name = "agent-whisker";
 
-/** The variables every shell call gets: the root session's id, and its writer, `main` or `<child id>/<provider>`. */
 const SESSION_VAR = "DSH_AGENT_WHISKER_TASK_SESSION";
 const WRITER_VAR = "DSH_AGENT_WHISKER_TASK_AGENT";
 
 /**
- * A shell command that names taskstate and sets one of these is refused, as the other programs' hooks refuse one that
- * sets AGENT_WHISKER_TASK_AGENT: the two above; that one, which taskstate reads where the plugin's session is not set;
- * AGENT_WHISKER_TASK_MODEL, the model an entry records, which the command that started the program sets; and EARLIER,
- * the session variables taskstate reads before SESSION_VAR, which would file the entry under another session with no
- * writer. For an ordinary call the plugin names the session and the writer, and the refusal keeps an honest call
- * honest; it is no boundary, since a shell that can write the task home can append any entry there directly. A command
- * that does not name taskstate is left alone, as taskstate's pre-bash hook is given only those that do: a nested launch
- * (`env -u AGENT_WHISKER_TASK_SESSION -u AGENT_WHISKER_TASK_AGENT AGENT_WHISKER_TASK_MODEL=<model> codex exec ...`)
- * runs.
+ * EARLIER: the session variables taskstate reads before SESSION_VAR, which would file an entry under another session
+ * with no writer. The refusal keeps an honest call honest; it is no boundary, since a shell that can write the task
+ * home can append any entry there directly. A command that does not name taskstate is left alone, so that a nested
+ * launch (`env -u AGENT_WHISKER_TASK_SESSION ... codex exec ...`) runs.
  */
 const EARLIER = ["AGENT_WHISKER_TASK_SESSION", "CODEX_SESSION_ID", "PI_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID"];
 const NAMES = `(?:${[SESSION_VAR, WRITER_VAR, "AGENT_WHISKER_TASK_AGENT", "AGENT_WHISKER_TASK_MODEL", "ANTIGRAVITY_SOURCE_METADATA", ...EARLIER].join("|")})`;
 /**
- * The ways a shell or PowerShell sets one of NAMES, in any case: `NAME=`, `NAME+=` or `NAME ??=`; the whole name with a
- * closing quote or `}` before them (`"NAME"=`, `${env:NAME} =`), unless it is a `$NAME` read; the name as an operand of
- * declare, typeset, export, readonly, local, read or env in the same simple command, or after printf's -v;
- * `Set-Item env:NAME`; and SetEnvironmentVariable("NAME", …). One that only reads or names them (a search, a print, a
- * comparison of `"$NAME"`) runs. taskstate's pre-bash hook builds the same pattern over its own names, and
- * tests/claude-plugin/taskstate-writer-forms.test.ts holds the two to the same verdicts.
+ * A command that only reads or names them (a search, a print, a comparison of `"$NAME"`) runs. taskstate's pre-bash
+ * hook builds the same pattern over its own names, and tests/claude-plugin/taskstate-writer-forms.test.ts holds the two
+ * to the same verdicts.
  */
 const REFUSED = new RegExp(
   [
@@ -71,17 +56,14 @@ const REFUSED = new RegExp(
   "i",
 );
 const REFUSAL = `${SESSION_VAR} and ${WRITER_VAR} are set by agent-whisker's plugin for each shell call, and AGENT_WHISKER_TASK_MODEL by the command that started dsh; run the command without setting them, AGENT_WHISKER_TASK_AGENT, ANTIGRAVITY_SOURCE_METADATA, or a session variable taskstate reads before them (${EARLIER.join(", ")})`;
-/** A command that names taskstate, the only one REFUSED is tried on. */
 const NAMES_TASKSTATE = /\btaskstate\b/;
 
-/** dsh's shell tools, each with its command in `arguments.command`. */
 const SHELL_TOOLS = new Set(["bash", "pwsh"]);
 
-/** The contexts' names and places: after dsh's own (its highest is 220). */
+/** After dsh's own contexts, whose highest order is 220. */
 const START_CONTEXT = { name: "agent-whisker:start", order: 900 };
 const VIEW_CONTEXT = { name: "agent-whisker:task", order: 901 };
 
-/** The load record's file name in dsh's home. */
 const RECORD = "agent-whisker-plugin.json";
 
 /**
@@ -123,7 +105,7 @@ export function windowsLaunch(command, args, env, listDir) {
   return { file: "cmd.exe", args: ["/d", "/v:off", "/s", "/c", `"${quoted}"`], verbatim: true };
 }
 
-/** spawn, and on Windows through windowsLaunch. A refusal throws, as a start that failed: the callers' catch answers it. */
+/** A refusal throws, as a start that failed: the callers' catch answers it. */
 function start(program, args, options) {
   if (process.platform !== "win32") return spawn(program, args, options);
   const listDir = (dir) => {
@@ -139,7 +121,6 @@ function start(program, args, options) {
   return spawn(found.file, found.args, { ...options, windowsHide: true, windowsVerbatimArguments: found.verbatim });
 }
 
-/** The most stdout a hook child may give; past it the child is killed and its answer dropped. */
 const MAX_ANSWER_BYTES = 64 * 1024;
 
 function taskHome(env) {
@@ -172,21 +153,13 @@ async function attachedTask(root, home) {
 }
 
 /**
- * Make the plugin's apply from what it runs.
- * - launcher, taskstate: the agent-whisker launcher and the taskstate command, names looked up on env.PATH, or paths.
- * - env: their environment, PATH included.
- * - limits.hook: the milliseconds a hook child may run before it is killed (SIGKILL) and its answer dropped.
- * The apply it returns, `apply(ctx, config)`, takes the row's config as Cordis passes it to a plugin without a Config
- * schema (unchanged): its `launcher` and `taskstate`, when each is an absolute path, replace deps' (install writes the
- * paths of the launchers it wrote there, since a dsh started from the Finder has no ~/.local/bin on its PATH); anything
- * else in config is ignored. It registers the listeners, the two contexts and the shell variables on ctx, and never
- * throws.
+ * config's absolute `launcher` and `taskstate` replace deps': install writes them there, since a dsh started from the
+ * Finder has no ~/.local/bin on its PATH.
  */
 export function createPlugin(deps) {
   return (ctx, config) => guard(() => install(ctx, withPaths(deps, config)));
 }
 
-/** deps with config's absolute `launcher` and `taskstate` in place of its own; deps itself when config gives neither. */
 function withPaths(deps, config) {
   const path = (key) => {
     const value = config !== null && typeof config === "object" ? config[key] : undefined;
@@ -196,7 +169,6 @@ function withPaths(deps, config) {
   return Object.keys(given).length === 0 ? deps : { ...deps, ...given };
 }
 
-/** What Cordis calls: the row's paths, else the launcher and taskstate by name on dsh's PATH; 5 seconds per child. */
 export const apply = createPlugin({
   launcher: "agent-whisker",
   taskstate: "taskstate",
@@ -204,12 +176,10 @@ export const apply = createPlugin({
   limits: { hook: 5_000 },
 });
 
-/** Registers everything on ctx, each listener and service registration on its own, so one that throws costs itself. */
+/** Each listener and service registration is guarded on its own, so that one that throws costs itself. */
 function install(ctx, deps) {
-  // A root session's answers: the agent, the input its hooks get, the start line, the view, and the chain of answers
-  // (each waits for the one before, so a later answer never lands before an earlier one).
+  // Each root's answers form a chain, so that a later answer never lands before an earlier one.
   const roots = new Map();
-  // Every agent's root session id, by its session id; and a child's provider, by its session id.
   const rootIds = new Map();
   const providers = new Map();
   let nextNudge = -Infinity;
@@ -220,7 +190,6 @@ function install(ctx, deps) {
     nudge(deps);
   };
 
-  /** The session id of header's root: its own, or for a subagent its parent's root; null when unknown. */
   const rootIdOf = (header) => {
     if (header.origin !== "subagent") return header.id;
     const known = rootIds.get(header.id);
@@ -228,7 +197,6 @@ function install(ctx, deps) {
     const parent = header.parentSession;
     return typeof parent === "string" && parent !== "" ? (rootIds.get(parent) ?? parent) : null;
   };
-  /** The answers of agent's root session, or undefined; own: only when agent is that root. */
   const rootFor = (agent, own) => {
     const header = headerOf(agent);
     if (header === null) return undefined;
@@ -410,7 +378,6 @@ function install(ctx, deps) {
   });
 }
 
-/** Call fn, and swallow what it throws. */
 function guard(fn) {
   try {
     fn();
@@ -419,7 +386,7 @@ function guard(fn) {
   }
 }
 
-/** agent's session header when it has a non-empty string id, else null; reading it may throw. */
+/** Reading the header may throw. */
 function headerOf(agent) {
   const header = agent?.session?.header;
   return header !== null && typeof header === "object" && typeof header.id === "string" && header.id !== ""
@@ -427,11 +394,7 @@ function headerOf(agent) {
     : null;
 }
 
-/**
- * Start program with args and input on stdin, and resolve to its stdout when it exits 0 within deps.limits.hook, else
- * to null (missing, failed, killed at the bound, or past MAX_ANSWER_BYTES). stderr is ignored. The bound's timer does
- * not hold dsh's exit; the child does, until it ends or is killed. Never rejects.
- */
+/** Never rejects. The bound's timer does not hold dsh's exit; the child does, until it ends or is killed. */
 function run(deps, program, args, input) {
   return new Promise((resolve) => {
     let child;
@@ -483,7 +446,7 @@ function run(deps, program, args, input) {
   });
 }
 
-/** Start `agent-whisker nudge` detached, with no stdio, and unref it: nothing waits for it, dsh's exit included. */
+/** Nothing waits for the nudge, dsh's exit included. */
 function nudge(deps) {
   try {
     const child = start(deps.launcher, ["nudge"], { env: deps.env, detached: true, stdio: "ignore" });
@@ -497,10 +460,8 @@ function nudge(deps) {
 }
 
 /**
- * Write `<dsh home>/agent-whisker-plugin.json`, `{"at": <ISO time>, "dsh": <dsh's version, or null>, "session": <the root
- * session's id>}`, through a temporary file renamed over it, so a reader sees the old record or the new one whole. The
- * session lets doctor tell a dsh session that started after the record but loaded the plugin (its own id) from one
- * that did not. Nothing without dsh's profileContext. Rejects on any failure, after removing the temporary file.
+ * For doctor: the session lets it tell a dsh session that started after the record but loaded the plugin (its own id)
+ * from one that did not.
  */
 async function writeRecord(ctx, session) {
   const profile = ctx.get("profileContext");

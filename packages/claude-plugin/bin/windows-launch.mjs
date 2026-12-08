@@ -52,7 +52,6 @@ const readDir = (dir) => {
 // finds (Git for Windows keeps git.exe in cmd\, and in mingw64\bin\, which Git Bash puts first), then bash.exe on the
 // PATH. Never Windows' own bash.exe: the one under the Windows folder and the alias in a WindowsApps folder start WSL,
 // where a path of this machine means nothing; such a PATH folder is passed over, so a Git Bash after it is found.
-// Variable names are read in any case. Null: none.
 export function gitBash(env = process.env, exists = fs.existsSync, list = readDir) {
   const get = (name) => env[Object.keys(env).find((key) => key.toUpperCase() === name) ?? name];
   const folder = (dir) => `${win32.normalize(dir).replace(/\\+$/, "")}\\`.toLowerCase();
