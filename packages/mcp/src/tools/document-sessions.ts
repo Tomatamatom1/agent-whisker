@@ -1,8 +1,4 @@
-// The lines that join a document to its sessions and a session to its documents: a library_read answer ends with the
-// sessions that named the document's file (namedIn), a session_read answer with the library documents among the files
-// its entries name (namedPaths, libraryDocuments, documentsLine). Both are looked up last on the call's handle, read
-// the session index and the state as they stand, and never fail the read they end; the paths looked up and the
-// documents listed are bounded.
+// The lines that join a document to its sessions and a session to its documents never fail the read they end.
 import { isAbsolute, join, normalize, relative, sep } from "node:path";
 import { type DocumentAt, type DocumentSource, type Store, StoreError } from "@agent-whisker/core";
 import { INVALID_ARGUMENTS } from "./arguments.ts";
@@ -11,14 +7,7 @@ import { reasonOf } from "./other-store.ts";
 import type { ShownItem } from "./session-entries.ts";
 import { isoSecond, joinNotes } from "./text.ts";
 
-/**
- * The named_in line of a library_read answer: `{ line }` with `{ sessions, last, session_search }`, how many sessions
- * core's countSessions finds naming the document's source here, the latest such entry's time, and the session_search
- * arguments that list them; `{ note }` when the session index could not be read; null when there is nothing to say (no
- * path here to ask for, no usable session index, no session, or a source no query can hold). A project's document is
- * counted in the project's sessions only (projectCwd cwd: its paths here and their git worktrees), and its call carries
- * project: true. Reads the session index as it stands, as session_search does. Never throws.
- */
+/** A project's document is counted in the project's sessions only: another repository holds the same relative paths. */
 export function namedIn(
   store: Store,
   source: DocumentSource | undefined,
@@ -50,11 +39,8 @@ export function namedIn(
 }
 
 /**
- * The path a document's sessions are counted by: its source, when that is the path of one of its current locations
- * here (a project location, or this device's under the home directory without `~/` or outside it as it stands), with
- * project true for a project location: a project's document is read from inside the project, and another repository
- * holds the same relative paths; null for a source that is a title or another device's path, and for a bare file name
- * in the home directory, which no scope narrows. Pure.
+ * null for a source that is a title or another device's path, and for a bare file name in the home directory, which no
+ * scope narrows.
  */
 function sourceQuery(source: DocumentSource | undefined): { path: string; project: boolean } | null {
   if (source === undefined || source.ingestedMs === null || source.source === "") return null;
@@ -69,18 +55,12 @@ function sourceQuery(source: DocumentSource | undefined): { path: string; projec
   return { path: label, project: here.device === "" };
 }
 
-/** Distinct file paths of a session_read answer looked up in the library, in the order they appear. */
 const NAMED_PATHS = 64;
 
-/**
- * Spans of an entry's text that may hold a path: a JSON string (group 1), a '…' or `…` span on one line (2, 3), or a
- * run without whitespace, quotes, brackets, `,`, `;`, `|` and `=` (4). Keep URLs whole, including `=`, so their
- * query parameter values cannot be mistaken for files.
- */
+/** URLs are kept whole, `=` included, so that their query parameter values cannot be mistaken for files. */
 const NAMED_SPANS =
   /"((?:[^"\\\n]|\\.){1,4096})"|'([^'\n]{1,1024})'|`([^`\n]{1,1024})`|((?:[a-z][a-z\d+.-]*:\/\/|\/\/)[^\s"'`()<>[\]{},;|]+|[^\s"'`()<>[\]{},;|=]+)/giu;
 
-/** A last part with an extension, which a path named as a file has. */
 const NAMED_EXTENSION = /\.([\p{L}\p{N}]{1,8})$/u;
 const BARE_EXTENSIONS = new Set(
   (
@@ -92,14 +72,7 @@ const BARE_EXTENSIONS = new Set(
 const MEMBER_CHAIN = /^[\p{ID_Start}_$][\p{ID_Continue}$]*(?:\.[\p{ID_Start}_$][\p{ID_Continue}$]*){2,}$/u;
 const VERSION_OR_MEASURE = /^v?\d*(?:\.\d+)+(?:[a-z]+|[-+.][a-z\d.-]+)?$/iu;
 
-/**
- * The file paths text names, in order, as absolute paths here: a span of NAMED_SPANS whose last part has an
- * extension (a known document or source extension for bare names), excluding URLs, numbers and bare member chains;
- * trailing punctuation and a `:line` or `:line:column` are dropped;
- * `~/…` under homeDir, an absolute path normalised, a relative one against cwd when cwd is absolute. A JSON string is
- * taken whole when it holds no whitespace or is absolute or `~/…`, and when it holds whitespace it is read again as
- * text, once: a command's arguments sit inside one. Paths over 4096 characters are dropped. Pure.
- */
+/** A JSON string holding whitespace is also read again as text, once: a command's arguments sit inside one. */
 export function namedPaths(text: string, cwd: string, homeDir: string): string[] {
   const found: string[] = [];
   const take = (raw: string) => {
@@ -152,19 +125,12 @@ export function namedPaths(text: string, cwd: string, homeDir: string): string[]
   return found;
 }
 
-/**
- * What the library holds of the files a session_read answer's items name: the documents found at each path looked up
- * (none for a path that names none; a path absent was not looked up), or the sentence saying the library was not read.
- */
+/** A path absent from found was not looked up. */
 export type LibraryDocuments = { found: ReadonlyMap<string, readonly DocumentAt[]> } | { note: string };
 
 /**
- * LibraryDocuments of the files a session_read answer's items name: the documents core's documentsAt finds at each of
- * the first NAMED_PATHS distinct paths (paths, by item), in the view library_read reads from cwd (the registered project
- * there and the user scope); `{ note }` when the library could not be read. When the session's own directory belongs
- * to that project through a checkout here (a worktree, resolved as resolveProject resolves it), a path under that
- * checkout that names nothing is looked up again as the project-relative path. A session directory that cannot be
- * resolved (gone, or unreadable) gives no checkout. Reads state only after the read it shapes; never throws.
+ * When the session's own directory belongs to the project through a checkout here (a worktree), a path under that
+ * checkout that names nothing is looked up again as the project-relative path.
  */
 export function libraryDocuments(
   store: Store,
@@ -212,21 +178,10 @@ export function libraryDocuments(
   }
 }
 
-/**
- * Library documents a session_read answer lists: as many as library_search lists by default with group: "document".
- * The paths looked up are bounded (NAMED_PATHS), but not the documents at each: documentsAt gives every document whose
- * current location is that path.
- */
+/** As many as library_search lists by default with group: "document". */
 export const NAMED_DOCUMENTS = 20;
 
-/**
- * The library_read line of a session_read answer holding items: `line`, one `{ doc, source, at }` per document found at
- * a path the items name (pathsOf), the first listed (NAMED_DOCUMENTS, or fewer to keep max_bytes) in the order of their
- * first mention, at listing the entries that named it (a tool output without at counts for its call's), and no line
- * when listed is 0; `note`, the sentence saying how many of the items' distinct paths were looked up when not all were
- * and the one saying how many documents they name when more than are listed, or the one saying the library was not
- * checked when the items name any file. Pure.
- */
+/** A tool output without at counts for its call's entry. */
 export function documentsLine(
   items: readonly ShownItem[],
   pathsOf: ReadonlyMap<ShownItem, readonly string[]>,
