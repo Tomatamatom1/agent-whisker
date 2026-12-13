@@ -4637,7 +4637,24 @@
       "search pi": {
         "mode": "hits",
         "syncedMs": 1777593600000,
-        "hits": [],
+        "hits": [
+          {
+            "session": "pi-38368100aeaa4d10",
+            "harness": "pi",
+            "nativeId": "aa000000-0000-4000-8000-000000000003",
+            "cwd": "/synthetic/agent-whisker",
+            "title": "Check the assigned implementation notes; report findings before changing the design.",
+            "subagent": false,
+            "firstMs": 1791028801000,
+            "lastMs": 1791028812000,
+            "entries": 12,
+            "at": 11,
+            "role": "user",
+            "timeMs": 1791028812000,
+            "excerpt": "For statementCache keying, we scoped one cache to each projection round and dropped it afterwards.",
+            "matched": ["cache"]
+          }
+        ],
         "confident": false,
         "evidence": {
           "intent": "lookup",

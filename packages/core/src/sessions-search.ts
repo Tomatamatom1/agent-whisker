@@ -832,9 +832,12 @@ function findEntries(
       history,
     );
   const route = resolved?.route;
-  const targeted = route && route.intent !== "lookup";
-  if (targeted) {
-    q.matches = [wantsDecision(route) ? null : conceptMatches(route).join(" OR ") || null];
+  // As in library search: only a chain replaces the ordinary lists, and entries naming the topic come before them.
+  const chained = wantsDecision(route) && Boolean(resolved?.ranked.length);
+  const concept = route && route.intent !== "lookup" && !chained ? conceptMatches(route).join(" OR ") : "";
+  const targeted = chained || concept !== "";
+  if (chained) {
+    q.matches = [null];
     q.allMatches = [null];
   }
   const one = q.session !== undefined;
@@ -859,11 +862,11 @@ function findEntries(
   // Entries a list left out for their session's room, with the place each would have taken.
   const aside = new Map<number, Fused>();
   const read = new Map<string, Set<number>>();
-  const compounds = targeted ? [] : q.words.map((words, i) => hanCompoundMatch(q.queries[i] as string, words));
+  const compounds = chained ? [] : q.words.map((words, i) => hanCompoundMatch(q.queries[i] as string, words));
   // Prefer intact compounds before the cutoff. Both lists share one budget and one vote per entry.
   const ordered = (match: string, query: number, atCap: string[], reach: number) => {
     const params = [...filter.params, JSON.stringify(atCap), reach];
-    const compound = compounds[query];
+    const compound = match === concept ? undefined : compounds[query];
     const rows = statement.all(compound ?? match, ...params);
     if (!compound || rows.length === reach) return rows;
     const seen = new Set(rows.map((row) => row.entry_id));
@@ -917,6 +920,7 @@ function findEntries(
   // Every-word lists that filled their places: an entry holding every word may lie beyond them.
   const full: string[] = [];
   const partial: number[] = [];
+  if (concept) add(concept, 0, true);
   q.matches.forEach((match, query) => {
     if (match === null) return;
     const all = q.allMatches[query] ?? null;
@@ -1038,7 +1042,7 @@ function findEntries(
       role,
       row.origin,
       text,
-      targeted ? route.terms : q.queries,
+      targeted && route ? route.terms : q.queries,
       q.maxExcerptBytes,
     );
     const held = complete ? null : words.filter((word) => holds.get(word.match, BigInt(entryId)) !== undefined);
@@ -1123,14 +1127,9 @@ function findEntries(
     if (split) resolved.missing.push("all terms in one passage");
     if (hits.length || !titledSessions.length) info = assessment(resolved, mentions, supported || split);
     if (info.evidence) info.evidence = limitReport(info.evidence, q.maxExcerptBytes);
-    if (!supported && !split) hits.length = 0;
   } else if (!titledSessions.length) {
     if (!hits.length) info = literalAbsence(q.queries);
-    const rejected = unsupportedAlternatives(q.queries, texts);
-    if (rejected) {
-      info = rejected;
-      hits.length = 0;
-    }
+    info = unsupportedAlternatives(q.queries, texts) ?? info;
   }
   return {
     hits,

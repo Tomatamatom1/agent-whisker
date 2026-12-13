@@ -35,7 +35,7 @@ import {
 /** Frozen read-only tool definitions, checked for names, descriptions, and parameters. */
 const FROZEN = JSON.parse(readFileSync(join(import.meta.dirname, "tool-definitions.json"), "utf8")) as unknown[];
 
-const TOOLS_LIST_BYTES = 9642;
+const TOOLS_LIST_BYTES = 9651;
 const TOOLS_LIST_BUDGET = Math.ceil(TOOLS_LIST_BYTES / 256) * 256;
 
 /** Codex compacts an input schema over 5000 bytes, starting by dropping its field descriptions. */
@@ -315,7 +315,7 @@ test("a single query comes first in both search tools and surveys keep reranking
   const { properties } = search.inputSchema;
   assert.doesNotMatch(search.description, /rerank: false/);
   assert.match(properties.rerank.description, /confident: false/);
-  assert.match(properties.group.description, /matching documents/);
+  assert.match(properties.group.description, /never cut/);
 });
 
 // Match the frozen tools/list result both structurally and with JSON.stringify to preserve key order;

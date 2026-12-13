@@ -177,22 +177,23 @@ export function storeSearch(ctx: CallContext, query: SearchQuery): SearchResult 
   const route = base && libraryAliases(ctx, q, base);
   const ledger = route && libraryRecords(ctx, q, route);
   const resolved = route && resolve(ledger?.records ?? [], route);
-  if (route && route.intent !== "lookup") {
-    q.matches = [wantsDecision(route) ? [] : conceptMatches(route)];
-    if (wantsDecision(route)) q.titles = [];
+  // A decision chain answers by itself. Otherwise passages naming the topic come first and the ordinary lists follow:
+  // what the rules cannot recognize must stay findable.
+  const chained = wantsDecision(route) && Boolean(resolved?.ranked.length);
+  const concepts = route && route.intent !== "lookup" && !chained ? conceptMatches(route) : [];
+  if (chained) {
+    q.matches = [[]];
+    q.titles = [];
   }
   const index = readIndex(ctx, (db) => ({
-    ...readCandidates(db, q, onWindows(ctx), resolved),
+    ...readCandidates(db, q, onWindows(ctx), resolved, concepts),
     failed: hasFailed(db, q, onWindows(ctx)),
     semantic: q.semantic === undefined || "skipped" in q.semantic ? null : readSemantic(db, ctx, q, q.semantic),
   }));
   ctx.observers?.search?.afterIndexRead?.();
 
   const semantic = index.found?.semantic;
-  const fused = fuse(
-    index.found?.lists ?? [],
-    semantic?.applied && (!route || route.intent === "lookup") ? semantic.candidates : [],
-  );
+  const fused = fuse(index.found?.lists ?? [], semantic?.applied && !chained ? semantic.candidates : []);
 
   const checked = checkAgainstState(ctx, q, fused);
   ctx.observers?.search?.afterStateRead?.();
@@ -228,7 +229,7 @@ export function storeSearch(ctx: CallContext, query: SearchQuery): SearchResult 
   if (resolved && ledger) {
     const changed = checked.cursor.seq !== ledger.head?.seq || checked.journalId !== ledger.head.journalId;
     if (changed && (resolved.chain.length || resolved.route.learned)) {
-      result.hits = [];
+      // The chain may be out of date. Every hit was checked against the newer state.
       Object.assign(result, assessment(resolve([], base ?? resolved.route), [], false, true));
     } else {
       const mentions = hits.map((hit) => ({
@@ -260,16 +261,13 @@ export function storeSearch(ctx: CallContext, query: SearchQuery): SearchResult 
       if (split) resolved.missing.push("all terms in one passage");
       let coverage: { best: number; total: number } | undefined;
       if (supported && vector && !strong && !direct && !split) resolved.missing.push("lexical or concept support");
-      if (!supported) {
-        result.hits = [];
-        if (resolved.route.intent === "lookup" && mentions.length) {
-          const gap = keywordCoverage(
-            resolved.route.topic,
-            mentions.map((m) => m.text),
-          );
-          if (gap) coverage = { best: gap.best, total: gap.total };
-          if (gap?.missing.length) resolved.missing = gap.missing.slice(0, 4);
-        }
+      if (!supported && resolved.route.intent === "lookup" && mentions.length) {
+        const gap = keywordCoverage(
+          resolved.route.topic,
+          mentions.map((m) => m.text),
+        );
+        if (gap) coverage = { best: gap.best, total: gap.total };
+        if (gap?.missing.length) resolved.missing = gap.missing.slice(0, 4);
       }
       Object.assign(
         result,
@@ -295,8 +293,8 @@ export function storeSearch(ctx: CallContext, query: SearchQuery): SearchResult 
     if (rejected?.evidence && vector) {
       rejected.evidence.status = "partial";
       rejected.evidence.missing = ["lexical or concept support"];
-      Object.assign(result, rejected);
-    } else if (rejected) Object.assign(result, rejected, { hits: [] });
+    }
+    Object.assign(result, rejected);
   }
   if (index.found?.overflow) result.moreCandidates = true;
   if (q.group === undefined && droppedSlots.length)
@@ -450,11 +448,17 @@ type Candidate = {
  * counts enter SQL text. Use all/get here: run() returns last_insert_rowid, which may exceed Number's safe range after
  * FTS5 writes. Chunk IDs and offsets are safe.
  */
-function readCandidates(db: DatabaseSync, q: CheckedSearch, windows: boolean, resolved?: Resolution) {
+function readCandidates(
+  db: DatabaseSync,
+  q: CheckedSearch,
+  windows: boolean,
+  resolved: Resolution | undefined,
+  concepts: readonly string[],
+) {
   const { sql, filters } = candidateSql(q, windows);
   const statement = db.prepare(sql);
   const extra = new Set<number>();
-  const lists = q.matches.map((matches) => {
+  const lists = q.matches.map((matches, query) => {
     const ranked = new Map<number, Candidate>();
     if (resolved?.ranked.length) {
       const entry =
@@ -468,8 +472,8 @@ function readCandidates(db: DatabaseSync, q: CheckedSearch, windows: boolean, re
         if (ranked.size === q.perQuery) break;
       }
     }
-    if (resolved && resolved.route.intent !== "lookup" && matches.length > 1) {
-      const groups = matches.map((match) => statement.all(match, ...filters));
+    if (query === 0 && concepts.length) {
+      const groups = concepts.map((match) => statement.all(match, ...filters));
       for (let i = 0; i <= q.perQuery; i++)
         for (const group of groups) {
           const row = group[i];
@@ -480,7 +484,6 @@ function readCandidates(db: DatabaseSync, q: CheckedSearch, windows: boolean, re
           }
           ranked.set(Number(row.chunk_id), candidateOf(row));
         }
-      return [...ranked.values()];
     }
     for (const match of matches) {
       for (const row of statement.all(match, ...filters)) {

@@ -67,7 +67,7 @@ plugins:
 
 ## 语义检索
 
-服务的环境里设置了 `AGENT_WHISKER_EMBED_URL` 和 `AGENT_WHISKER_EMBED_MODEL` 时，`library_search` 对普通查询使用 core 的语义阶段（[语义检索](../core/README.zh-CN.md#语义检索)）。服务在打开存储之前，用一次请求为这次调用的 `queries` 和 `question` 生成向量，所以端点答复期间不持有任何锁（重排服务答复期间同样如此），随后由 core 把最接近的分块与词汇检索的几个列表融合。这时回答在 `rerank` 之后带有 `semantic`：`{ "applied": true, "candidates": 50 }`；这个阶段没有运行时则是 `{ "applied": false, "reason": "…" }`，此时命中的就是词汇检索的结果。原因是 core 自己写的措辞，从不重复端点的回答或地址里的凭据：还没有生成向量、向量属于另一个模型、端点不可用或太慢、设置被拒绝。语义阶段没有配置，或因识别出概念、决策或存在性查询而跳过时，回答没有 `semantic` 字段。工具定义里没有对应的参数；数据目录不是一个存储时，会在发出任何请求之前得到它自己的错误。
+服务的环境里设置了 `AGENT_WHISKER_EMBED_URL` 和 `AGENT_WHISKER_EMBED_MODEL` 时，`library_search` 使用 core 的语义阶段（[语义检索](../core/README.zh-CN.md#语义检索)）。服务在打开存储之前，用一次请求为这次调用的 `queries` 和 `question` 生成向量，所以端点答复期间不持有任何锁（重排服务答复期间同样如此），随后由 core 把最接近的分块与词汇检索的几个列表融合。这时回答在 `rerank` 之后带有 `semantic`：`{ "applied": true, "candidates": 50 }`；这个阶段没有运行时则是 `{ "applied": false, "reason": "…" }`，此时命中的就是词汇检索的结果。原因是 core 自己写的措辞，从不重复端点的回答或地址里的凭据：还没有生成向量、向量属于另一个模型、端点不可用或太慢、设置被拒绝。语义阶段没有配置时，回答没有 `semantic` 字段。决策链已能回答问题时，不加入向量列表。工具定义里没有对应的参数；数据目录不是一个存储时，会在发出任何请求之前得到它自己的错误。
 
 只有向量找到的命中，不含查询里的任何词：（在带多个查询的回答里）它的 `matched_queries` 为空；`max_excerpt_bytes` 或文档摘录要截取它的文本时，从段落的开头截起；命中会带有 `semantic_only: true`。服务只读取向量：它从不生成向量，也从不创建 `vectors.db`；向量由[后台服务](../service/README.zh-CN.md#向量部分)在后台保持最新，也可以用 `agent-whisker index embed` 随时生成。在长期运行的进程里，这个阶段使一次检索的耗时中位数从 31 毫秒增加到 99 毫秒，文档库有 8,944 篇文档（369,956 个分块），用本地 llama-server 提供的 granite-embedding-97m-multilingual-r2 测得。
 

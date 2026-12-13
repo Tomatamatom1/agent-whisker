@@ -71,10 +71,7 @@ test("held-out lookalikes, opposite polarity and proposals: abstain offline, in 
             ? store.searchSessions({ queries: [query] })
             : await finishLibrarySearch(startLibrarySearch(store, { ...view, queries: [query] }, host.env), host);
         assert.ok("hits" in result && Array.isArray(result.hits));
-        const ok =
-          set === 0
-            ? result.confident === false && result.hits.length === 0
-            : result.confident !== false && result.hits.length > 0;
+        const ok = set === 0 ? result.confident === false : result.confident !== false && result.hits.length > 0;
         if (ok) correct[set] = (correct[set] ?? 0) + 1;
         else misses.push(`${mode} ${query}`);
       }

@@ -43,7 +43,7 @@ test("MCP flags weak CJK passage queries in usage", async (t) => {
     };
   };
   const weak = await search(["量化风险制度"]);
-  assert.deepEqual(weak.hits, []);
+  assert.ok(weak.hits.length > 0);
   assert.equal(weak.confident, false);
   assert.match(weak.usage?.[0] ?? "", /queries \[0\] matched few of their CJK words.*question, not queries/);
   for (const query of ["量化投资策略", "量化投资策略 English", "量化投资策略 Ｅｎｇｌｉｓｈ", "量 化"]) {

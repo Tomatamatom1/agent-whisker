@@ -41,7 +41,7 @@ import {
 import { callingSession, MCP_MAX_TIER, type ToolContext } from "./context.ts";
 import type { ToolName } from "./definitions.ts";
 import { namedIn } from "./document-sessions.ts";
-import { evidenceFields } from "./evidence.ts";
+import { evidenceFields, undecidedNote } from "./evidence.ts";
 import { GREP_DEADLINE_MS, grepCutNote, stoppedNote } from "./grep.ts";
 import { sessionLine } from "./other-store.ts";
 import { runSessionGrep, runSessionTool } from "./sessions.ts";
@@ -236,20 +236,18 @@ export function runTool(
           : proof && proof.intent !== "lookup"
             ? proof.status === "absent"
               ? [`No grounded match for ${JSON.stringify(proof.topic)} in this view.`]
-              : []
+              : proof.status === "insufficient" && focus !== "decision" && focus !== "evolution"
+                ? searchUsage(queries, found.hits, pending, args.queries !== undefined)
+                : [undecidedNote(proof, found.hits.length)].filter((s) => s !== null)
             : searchUsage(queries, found.hits, pending, args.queries !== undefined);
       if (
         !("documents" in found) &&
         proof?.intent === "lookup" &&
         proof.status !== "partial" &&
-        proof.missing?.length
-      ) {
-        const { coverage } = proof;
-        if (coverage && coverage.total > 1 && coverage.best === 0)
-          usage.splice(0, usage.length, `The best candidate covers 0 of ${coverage.total} complete keywords.`);
-        else if (!usage.length)
-          usage.push(`Missing terms include ${proof.missing.map((s) => JSON.stringify(s)).join(", ")}.`);
-      }
+        proof.missing?.length &&
+        !usage.length
+      )
+        usage.push(`Missing terms include ${proof.missing.map((s) => JSON.stringify(s)).join(", ")}.`);
       const single = queries.length === 1;
       const empty =
         (found.confident !== false || proof?.status === "absent" || proof?.status === "incomplete") &&

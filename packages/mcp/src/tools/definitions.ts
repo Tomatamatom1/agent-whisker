@@ -70,7 +70,7 @@ export const TOOL_DEFINITIONS = deepFreeze([
           type: "string",
           description: "Original question for intent and ranking. Also works alone.",
         },
-        group: { type: "string", enum: ["document"], description: "Return matching documents." },
+        group: { type: "string", enum: ["document"], description: "Rank documents, never cut by score." },
         deep: {
           type: "boolean",
           description: `Recall ${candidateDepth(true)} candidates per list instead of ${candidateDepth(false)}.`,

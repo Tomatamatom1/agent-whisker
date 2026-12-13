@@ -58,7 +58,7 @@ agent-whisker evidence record "$DOC" --version "$VERSION" --scope user \
 - 调用 `session_read` 时使用 `session` 和 `at`。字节区间相对于留存条目。`max_excerpt_bytes: 0` 保留定位，省略文字。
 - 在已注册项目中，`session_search` 设置 `project: true` 后可以从会话中的复审追溯至项目文档。`library_search` 设置 `scope: "project"` 后的会话预览也能看到这条链。按时间、文件、会话、父会话或单个角色筛选时不跨库追溯。两边的置信标记各自针对本侧结果。
 
-看到 `confident: false` 时需要进一步核实。`partial` 会列出缺少的证据。仅由向量召回，或中英文关键词分散在不同段落的结果，只作线索。`index status` 单独统计无法读取的历史版本。`insufficient` 表示依据薄弱或冲突，`absent` 表示在本次范围内没找到匹配证据，`incomplete` 表示某个索引或来源未能完整核查。这些结果都不能证明某件事从未发生。按文档浏览时可能保留低分位置，供进一步查看。
+看到 `confident: false` 时需要进一步核实，但搜到的内容不会因此隐藏：命中来自普通检索，答案可能就在其中。问到决策而没有相应记录时也一样，提到该主题的段落排在最前。设有阈值的重排器认可某个段落后，疑问即告解除，但它不能代替缺失的决策记录。`partial` 会列出缺少的证据。仅由向量召回，或中英文关键词分散在不同段落的结果，只作线索。`index status` 单独统计无法读取的历史版本。`insufficient` 表示依据薄弱或冲突，`absent` 表示在本次范围内没找到匹配证据，`incomplete` 表示某个索引或来源未能完整核查。这些结果都不能证明某件事从未发生。按文档浏览时可能保留低分位置，供进一步查看。
 
 ## 可选的模型提案
 

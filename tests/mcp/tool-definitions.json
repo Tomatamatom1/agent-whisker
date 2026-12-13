@@ -27,7 +27,7 @@
           "enum": [
             "document"
           ],
-          "description": "Return matching documents."
+          "description": "Rank documents, never cut by score."
         },
         "deep": {
           "type": "boolean",

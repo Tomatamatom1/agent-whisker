@@ -1,6 +1,13 @@
 import type { Assessment } from "@agent-whisker/core";
 import { isoSecond } from "./text.ts";
 
+/** What hits are worth when the question asked for a decision and no record of one was found. */
+export function undecidedNote(evidence: Assessment["evidence"], hits: number): string | null {
+  if (!hits || evidence?.chain.length || (evidence?.intent !== "decision" && evidence?.intent !== "evolution"))
+    return null;
+  return `No recorded decision about ${JSON.stringify(evidence.topic)} was found. These hits come from ordinary search and may still hold the answer.`;
+}
+
 export function evidenceFields(result: Assessment, cap = 480, secondary = false) {
   const e = result.evidence;
   if (!e || (secondary && e.intent === "lookup" && !e.chain.length)) return {};

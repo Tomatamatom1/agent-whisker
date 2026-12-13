@@ -8,7 +8,6 @@ import type { CatalogQuery, CatalogResult } from "./catalog.ts";
 import { displayUrl, type Failure, isLoopback, OFF_WORDS, ON_WORDS, postJson, withDeadline } from "./endpoint.ts";
 import { invalidArgument, StoreError } from "./errors.ts";
 import { limitReport, RANK_MIN } from "./evidence/graph.ts";
-import { routeQuery, wantsDecision } from "./evidence/query.ts";
 import type { Assessment } from "./evidence/types.ts";
 import { excerptWithin } from "./excerpt.ts";
 import type { Host, HostFetch } from "./host.ts";
@@ -227,11 +226,9 @@ export function canEmbedLibraryQuery(
 ): boolean {
   try {
     checkSearchFields(input);
-    const question = checkQuestion(input.question);
+    checkQuestion(input.question);
     for (const query of input.queries) checkQuery(query);
-    const asked = question ? routeQuery([question]) : undefined;
-    const base = routeQuery(input.queries);
-    return !wantsDecision(asked) && asked?.intent !== "presence" && (!base || base.intent === "lookup");
+    return true;
   } catch (error) {
     if (error instanceof StoreError && error.code === "InvalidArgument") return false;
     throw error;
@@ -450,7 +447,9 @@ export async function finishLibrarySearch(
   // Sensitive passages never leave; personal ones only to a loopback address the owner opted in to (endpointOf).
   const eligible: number[] = [];
   found.hits.forEach((hit, position) => {
-    if (mayRerank(hit) && (hit.tier === "open" || (local && hit.tier === "personal"))) eligible.push(position);
+    // A judge with a fixed threshold reads every passage; only a ranker without one needs the local rules first.
+    if ((threshold !== null || mayRerank(hit)) && (hit.tier === "open" || (local && hit.tier === "personal")))
+      eligible.push(position);
   });
   if (eligible.length === 0) return unranked(local ? "no open or personal candidates" : "no open candidates");
   const key = keyOf(host, endpoint.url);
@@ -534,9 +533,7 @@ export async function finishLibrarySearch(
     };
   };
   if (pending.group === "document") {
-    const returned = (confident || !found.evidence ? order : [])
-      .slice(0, limit)
-      .filter((position) => found.hits[position] !== undefined);
+    const returned = order.slice(0, limit).filter((position) => found.hits[position] !== undefined);
     return {
       documents: returned.flatMap((position) => {
         const hit = found.hits[position];
@@ -546,7 +543,7 @@ export async function finishLibrarySearch(
       rerank: report(returned),
       stale: found.stale,
       dropped: found.dropped,
-      ...semanticOf(found, maxExcerptBytes, confident),
+      ...semanticOf(found, maxExcerptBytes, confident, threshold !== null),
     };
   }
   const slots = limit - fallback.dropped;
@@ -579,7 +576,7 @@ export async function finishLibrarySearch(
     rerank: report(returned),
     stale: found.stale,
     dropped: fallback.dropped,
-    ...semanticOf(found, maxExcerptBytes, confident),
+    ...semanticOf(found, maxExcerptBytes, confident, threshold !== null),
   };
 }
 
@@ -587,9 +584,22 @@ function semanticOf(
   found: SearchResult,
   cap: number | undefined,
   confident = true,
+  judged = false,
 ): Assessment & { semantic?: SemanticReport } {
+  const semantic = found.semantic && { semantic: found.semantic };
+  // The judge read the question and cleared a passage, which outweighs the local word rules. It cannot stand in for a
+  // recorded decision.
+  const { intent, status } = found.evidence ?? {};
+  if (
+    judged &&
+    confident &&
+    intent !== "decision" &&
+    intent !== "evolution" &&
+    /^(?:insufficient|partial)$/u.test(status ?? "")
+  )
+    return { ...semantic };
   return {
-    ...(found.semantic && { semantic: found.semantic }),
+    ...semantic,
     ...(found.confident === false && { confident: false }),
     ...(found.evidence && {
       evidence: limitReport(confident ? found.evidence : { ...found.evidence, status: "insufficient" as const }, cap),

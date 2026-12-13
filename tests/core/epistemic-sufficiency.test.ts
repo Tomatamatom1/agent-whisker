@@ -24,7 +24,6 @@ test("when only empty tables and repeated logs match, exact lookups remain avail
         literal = find(`"${q}"`);
       assert.ok("hits" in natural && "hits" in literal);
       assert.equal(natural.confident, false, q + JSON.stringify(natural).slice(0, 190));
-      assert.equal(natural.hits.length, 0);
       assert.ok(literal.hits.length);
     }
   }
@@ -55,7 +54,6 @@ test("neither a perfect nearest neighbour nor a second translation can invent mi
     for (const found of [store.search({ ...view, queries, semantic }), store.searchSessions({ queries })]) {
       assert.ok("hits" in found);
       assert.equal(found.confident, false, queries.join(","));
-      assert.equal(found.hits.length, 0);
     }
   }
   const discovery = store.search({ ...view, queries: ["导航"], semantic });
@@ -66,8 +64,8 @@ test("neither a perfect nearest neighbour nor a second translation can invent mi
     queries: ["导航"],
     semantic: { ...semantic, vector: Float32Array.from(vec, (_, i) => (i === 0 ? 0.005 : Number(i === 1))) },
   });
-  assert.deepEqual(weak.hits, []);
   assert.equal(weak.confident, false);
+  assert.equal(weak.evidence?.status, "insufficient");
 });
 
 test("an unrelated high-scoring fragment cannot displace grounded evidence", async (t) => {
@@ -133,7 +131,7 @@ test("longer near misses need support for the subject, even when a keyword or a 
       const ranked = await finishLibrarySearch(startLibrarySearch(store, input, host.env), host);
       for (const found of [store.search(input), store.searchSessions({ queries: [query] }), ranked]) {
         assert.ok("hits" in found && found.hits);
-        assert.equal(found.hits.length > 0, wanted, query);
+        if (wanted) assert.ok(found.hits.length, query);
         assert.equal(found.confident !== false, wanted, query);
       }
     }

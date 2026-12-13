@@ -23,7 +23,7 @@ import {
   NAMED_DOCUMENTS,
   namedPaths,
 } from "./document-sessions.ts";
-import { evidenceFields } from "./evidence.ts";
+import { evidenceFields, undecidedNote } from "./evidence.ts";
 import { GREP_DEADLINE_MS, grepCutNote, stoppedNote } from "./grep.ts";
 import { libraryLine } from "./other-store.ts";
 import { noticeOf, type ShownItem, shapeItem } from "./session-entries.ts";
@@ -179,11 +179,12 @@ export function runSessionTool(
             : empty
               ? missNote(args, outside, off)
               : outsideNote(outside),
-      searched?.evidence?.status === "partial"
-        ? "Only part of the question has evidence. Check evidence.missing."
-        : searched?.evidence?.status === "insufficient"
-          ? "Evidence is insufficient for this query."
-          : null,
+      undecidedNote(searched?.evidence, empty ? 0 : 1) ??
+        (searched?.evidence?.status === "partial"
+          ? "Only part of the question has evidence. Check evidence.missing."
+          : searched?.evidence?.status === "insufficient" && searched.weakCjk === undefined
+            ? "Evidence is insufficient for this query."
+            : null),
       searched?.weakCjk === undefined || empty
         ? null
         : `queries [${searched.weakCjk.join(", ")}] matched few of their CJK words in these hits; if the sessions are mostly in another language, add keyword queries in that language.`,
