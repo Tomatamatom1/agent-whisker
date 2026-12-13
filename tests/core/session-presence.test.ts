@@ -456,3 +456,16 @@ test("the outside counts include subagent sessions the search covers, and tool e
   assert.deepEqual(outside({ role: "dialogue", parent: native(150) }), { otherRoles: 1, subagents: 0, both: 0 });
   assert.deepEqual(outside({ role: "dialogue" }), { otherRoles: 2, subagents: 0, both: 0 });
 });
+
+test("a focused answer outranks scattered matches without losing the distant words", (t) => {
+  const long = `orchard ${FILLER.repeat(100)} irrigation ${FILLER.repeat(100)} records`;
+  const short = "The orchard irrigation runs at sunrise.";
+  const store = storeOf(t, [
+    { native: native(1), said: [["assistant", long]] },
+    { native: native(2), said: [["assistant", short]] },
+  ]);
+  const hits = hitsOf(store, { queries: ["orchard irrigation records"] });
+  assert.equal(hits[0]?.excerpt, short);
+  assert.equal(hits[1]?.nativeId, native(1));
+  assert.equal(hits[1]?.matched, undefined);
+});

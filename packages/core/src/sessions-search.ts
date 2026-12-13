@@ -81,6 +81,7 @@ import {
   hanCompoundMatch,
   keywordCoverage,
   MAX_QUERY_BYTES,
+  nearWordsMatch,
   type QueryWord,
   queryWords,
   tokenizeForIndex,
@@ -800,7 +801,7 @@ type RankedEntry = {
   ordinal: number;
 };
 
-/** complete: holds every word of a subquery. injected (dialogue search only): its shown origin is not NULL. */
+/** complete gives a nearby match priority. Scattered matches still report all the words they hold. */
 type Fused = {
   candidate: RankedEntry;
   ranks: number[];
@@ -923,12 +924,13 @@ function findEntries(
   q.matches.forEach((match, query) => {
     if (match === null) return;
     const all = q.allMatches[query] ?? null;
-    // An entry the any-word match ranks below 50 others may still hold every word, so that match has its own list,
-    // taken first.
     if (all === null) {
       if (add(match, query, true) === PER_QUERY) full.push(match);
-    } else if (add(all, query, true) < PER_QUERY) partial.push(query);
-    else full.push(all);
+    } else {
+      const near = nearWordsMatch(q.words[query] ?? [], all);
+      if (add(near, query, true) < PER_QUERY) partial.push(query);
+      else full.push(near);
+    }
   });
   // Partial matches rank after the complete ones, so the any-word lists, as costly for common words, are read only
   // when the complete entries cannot fill the hits by themselves: those of a session count up to the cap.
@@ -974,6 +976,14 @@ function findEntries(
       summary: false,
     });
   }
+  const topicLength = new Map<number, number>();
+  if (concept && wantsDecision(route)) {
+    const size = db.prepare("SELECT length(text) AS n FROM kept.entries WHERE entry_id=?");
+    for (const [id, entry] of fused) {
+      if (entry.complete && !entry.injected && holds.get(concept, BigInt(id)))
+        topicLength.set(id, Math.max(EXCERPT_CHARS, Number(size.get(id)?.n)));
+    }
+  }
   const ranked = [...fused.values()]
     .map((entry) => ({
       ...entry,
@@ -983,6 +993,7 @@ function findEntries(
     .sort(
       (a, b) =>
         (priority.get(a.candidate.entryId) ?? Infinity) - (priority.get(b.candidate.entryId) ?? Infinity) ||
+        (topicLength.get(a.candidate.entryId) ?? Infinity) - (topicLength.get(b.candidate.entryId) ?? Infinity) ||
         Number(b.complete) - Number(a.complete) ||
         b.score - a.score ||
         compareText(a.candidate.session, b.candidate.session) ||
@@ -1044,7 +1055,10 @@ function findEntries(
       targeted && route ? route.terms : q.queries,
       q.maxExcerptBytes,
     );
-    const held = complete ? null : words.filter((word) => holds.get(word.match, BigInt(entryId)) !== undefined);
+    const held =
+      complete || q.allMatches.some((match) => match && holds.get(match, BigInt(entryId)))
+        ? null
+        : words.filter((word) => holds.get(word.match, BigInt(entryId)) !== undefined);
     const left = summary ? earlier.get(session) : undefined;
     return {
       session,

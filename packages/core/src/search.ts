@@ -381,7 +381,7 @@ function checkSearchQuery(query: unknown): CheckedSearch {
   const maxTier = checkTier(fields.maxTier);
   const { queries, ...options } = checkSearchFields(fields);
   if (fields.intentQuestion !== undefined) checkQuery(fields.intentQuestion);
-  const matches = Array.from(queries, libraryMatches);
+  const matches = Array.from(queries, (text) => libraryMatches(text, queries.length > 1));
   const syncIndex = fields.syncIndex === undefined ? true : fields.syncIndex;
   if (typeof syncIndex !== "boolean") throw invalidArgument("syncIndex must be a boolean");
   const semantic = checkSemantic(fields.semantic);
@@ -443,11 +443,7 @@ type Candidate = {
   outlineHash: string;
 };
 
-/**
- * One list per query, empty for a query without tokens, so that list positions stay query indexes. Only placeholder
- * counts enter SQL text. Use all/get here: run() returns last_insert_rowid, which may exceed Number's safe range after
- * FTS5 writes. Chunk IDs and offsets are safe.
- */
+/** Keep the original query indexes, including empty lists. */
 function readCandidates(
   db: DatabaseSync,
   q: CheckedSearch,
@@ -472,11 +468,21 @@ function readCandidates(
         if (ranked.size === q.perQuery) break;
       }
     }
-    if (query === 0 && concepts.length) {
-      const groups = concepts.map((match) => statement.all(match, ...filters));
+    const readRows = (match: string) => statement.all(match, ...filters);
+    function* groups() {
+      if (query === 0 && concepts.length) yield concepts.map(readRows);
+      const pending = matches.values();
+      for (const match of pending) {
+        const rows = readRows(match);
+        // Share a crowded pool with BM25 so another query can still vote for a partial match.
+        const next = q.matches.length > 1 && rows.length > q.perQuery / 2 && pending.next().value;
+        yield next ? [rows, readRows(next)] : [rows];
+      }
+    }
+    for (const group of groups()) {
       for (let i = 0; i <= q.perQuery; i++)
-        for (const group of groups) {
-          const row = group[i];
+        for (const rows of group) {
+          const row = rows[i];
           if (!row || ranked.has(Number(row.chunk_id))) continue;
           if (ranked.size === q.perQuery) {
             extra.add(Number(row.chunk_id));
@@ -484,17 +490,6 @@ function readCandidates(
           }
           ranked.set(Number(row.chunk_id), candidateOf(row));
         }
-    }
-    for (const match of matches) {
-      for (const row of statement.all(match, ...filters)) {
-        const id = Number(row.chunk_id);
-        if (ranked.has(id)) continue;
-        if (ranked.size === q.perQuery) {
-          extra.add(id);
-          return [...ranked.values()];
-        }
-        ranked.set(id, candidateOf(row));
-      }
     }
     return [...ranked.values()];
   });

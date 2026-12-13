@@ -74,7 +74,6 @@ export function tokenizeForIndex(text: string): { terms: string; pairs: string }
 
 type Run = { cjk: boolean; text: string; substantive?: boolean };
 
-/** Preserves technical identifiers as typed. */
 export function queryRuns(text: string, { tagCjk = false } = {}): Run[] {
   return splitQuery(text, undefined, tagCjk);
 }
@@ -171,9 +170,16 @@ export function phrasesOnly(queries: readonly string[]): boolean {
   return present.length > 0 && present.every((q) => quotedPhrase(q) !== undefined);
 }
 
+function phrase(text: string): string {
+  return `"${normalized(text).replace(CJK_RUN, unigrams).replaceAll('"', '""')}"`;
+}
+
+export function nearWordsMatch(words: readonly QueryWord[], all: string): string {
+  return `(${all}) AND terms : NEAR(${words.map(({ word }) => phrase(word)).join(" ")}, 40)`;
+}
+
 export function phraseMatch(text: string): string | null {
-  const terms = normalized(text).replace(CJK_RUN, unigrams);
-  return CONTENT.test(terms) ? `{terms h_terms} : "${terms.replaceAll('"', '""')}"` : null;
+  return CONTENT.test(normalized(text)) ? `{terms h_terms} : ${phrase(text)}` : null;
 }
 
 export function queryWords(query: string): QueryWord[] {
@@ -219,20 +225,25 @@ export function hanCompoundMatch(query: string, words: readonly QueryWord[]): st
   return `{pairs h_pairs} : "${jiebaWords(text).join(" ")}" AND ${phraseMatch(text)}`;
 }
 
-export function libraryMatches(query: string): string[] {
+export function libraryMatches(query: string, fused = false): string[] {
   const words = queryWords(query);
   const any = anyWordMatch(words);
   if (!any) return [];
   const only = words.length === 1 ? words[0]?.word : undefined;
   const identifier = only && identifierForms(only).length > 1 ? phraseMatch(only) : null;
   if (identifier) return [identifier, any];
-  // Keep BM25 order for scattered single characters.
+  const fallback = [any];
+  if (fused) {
+    const typed = words.map(({ word, match }) => (identifierForms(word).length > 1 ? phraseMatch(word) : match));
+    const exact = typed.join(" OR ");
+    if (exact !== any) fallback.unshift(exact);
+  }
   const all = words.some(({ word }) => SINGLE.test(word)) ? null : allWordsMatch(words);
   const compound = hanCompoundMatch(query, words);
-  if (!all) return compound ? [compound, any] : [any];
+  if (!all) return compound ? [compound, ...fallback] : fallback;
   const phrase = /^[a-zA-Z0-9_\s]+$/u.test(query) ? phraseMatch(query) : null;
-  if (phrase) return [`(${all}) OR ${phrase}`, any];
-  return compound ? [compound, all, any] : [all, any];
+  if (phrase) return [`(${all}) OR ${phrase}`, ...fallback];
+  return compound ? [compound, all, ...fallback] : [all, ...fallback];
 }
 
 function closeWords(text: string, words: string[]): boolean {

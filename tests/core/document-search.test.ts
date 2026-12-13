@@ -13,7 +13,6 @@ import { blobFile } from "./index-helpers.ts";
 import { ingestScoped, setupSearch, withSearchHook } from "./search-helpers.ts";
 import { throwsStoreError } from "./store-helpers.ts";
 
-/** A rerank server that scores each passage by its document's title. */
 function documentBatch(score: (title: string) => number): HostFetch {
   return judgeFetch((request) => score(request.document));
 }
@@ -57,6 +56,28 @@ test("a Chinese compound ranks before scattered and partial words with one vote 
   const [first] = find("缓存数据库", "beacon");
   assert.deepEqual(first?.matchedQueries, [0, 1]);
   assert.equal(first?.score, 2 / 61);
+});
+
+test("a partial match corroborated by a second query survives a pool of complete matches", (t) => {
+  const { dir, store } = setupSearch(t);
+  const target = ingestScoped(store, dir, "target", `${"kiln ".repeat(12)}porcelain`);
+  for (let i = 0; i < 55; i++) {
+    ingestScoped(store, dir, `catalog${i}`, `kiln firing ${"schedule ".repeat(80)} ${i}`);
+  }
+  const result = store.search({ queries: ["kiln firing", "porcelain"], scopes: ["user"], maxTier: "open" });
+  assert.equal(result.hits[0]?.docId, target.docId);
+  assert.deepEqual(result.hits[0]?.matchedQueries, [0, 1]);
+});
+
+test("fused partial matches prefer the typed identifier and retain its variant", (t) => {
+  const { dir, store } = setupSearch(t);
+  const literal = ingestScoped(store, dir, "literal", "a longer description of decodeFrame for the reader");
+  const variant = ingestScoped(store, dir, "variant", "decode_frame");
+  const result = store.search({ queries: ["decodeFrame encoder", "archive"], scopes: ["user"], maxTier: "open" });
+  assert.deepEqual(
+    result.hits.map((h) => h.docId),
+    [literal.docId, variant.docId],
+  );
 });
 
 test("a complete passage beats over fifty short partial matches and still admits partial results", (t) => {
