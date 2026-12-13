@@ -24,7 +24,6 @@ import { fixtures, newStore, tempDir, wholeText } from "./store-helpers.ts";
 
 const utf8 = (text: string): number => Buffer.byteLength(text, "utf8");
 
-// Match PDF and DOCX extensions without regard to ASCII case, selecting pdf-poppler@1 and docx-pandoc@1 respectively.
 test("the extractor for .pdf and .docx is a converter's", () => {
   assert.equal(extractorFor("papers/a.pdf").name, "pdf-poppler@1");
   assert.equal(extractorFor("/abs/B.PDF").name, "pdf-poppler@1");
@@ -1162,4 +1161,19 @@ test("adversarial PDF bookmarks finish in bounded time (< 300 ms instead of > 5 
   const sections = bookmarkSections(pageText, outlines);
   assert.equal(sections.length, 20);
   assert.ok(performance.now() - tb < 300, `bookmarkSections took ${Math.round(performance.now() - tb)} ms`);
+});
+
+test("PowerPoint uses the sandboxed presentation reader and indexes slide headings", () => {
+  const path = "talk.PPTX";
+  const spec = extractorFor(path);
+  const result = extractFile(spec, path, Buffer.from("deck"), {
+    run(program, args) {
+      assert.equal(program, "pandoc");
+      assert.deepEqual(args, ["+RTS", "-M1g", "-RTS", "--sandbox", "-f", "pptx", "-t", "gfm", path]);
+      return { code: 0, stdout: "# Habitat\n\n湿地恢复", stderr: "" };
+    },
+  });
+  assert.equal(result.extractor, "pptx-pandoc@1");
+  assert.equal(result.outline.sections[0]?.title, "Habitat");
+  assert.match(result.text, /湿地恢复/u);
 });

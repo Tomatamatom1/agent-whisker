@@ -65,14 +65,20 @@ export function extractPdf(file: SourceFile, spec: ExtractorSpec): Extracted {
 /**
  * As pandoc's manual advises for input from others: a 1 GiB heap bound (GHC runtime options, since pandoc 1.9.4.2)
  * and `--sandbox` (since 2.15), under which its reader opens no file but the input. No run without the sandbox is tried.
- * A .docx is a zip, so 100 KB of file can hold 34 MB of document XML, which pandoc takes 3 GB to read; under the bound
- * it stops near 1 GiB with "Heap exhausted" (exit 251). The bound still reads made-up Word paragraphs of 960,000 words
- * (13 MB of XML). Neither option changes pandoc's output.
  */
 const PANDOC_LIMITS = ["+RTS", "-M1g", "-RTS", "--sandbox"];
 
-export function extractDocx(file: SourceFile, spec: ExtractorSpec): Extracted {
-  return { markdown: runConverter(file, spec, "pandoc", [...PANDOC_LIMITS, "-f", "docx", "-t", "gfm", file.path]) };
+export function extractOffice(file: SourceFile, spec: ExtractorSpec): Extracted {
+  return {
+    markdown: runConverter(file, spec, "pandoc", [
+      ...PANDOC_LIMITS,
+      "-f",
+      spec.extensions[0]?.slice(1) ?? "",
+      "-t",
+      "gfm",
+      file.path,
+    ]),
+  };
 }
 
 /**

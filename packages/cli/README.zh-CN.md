@@ -82,7 +82,7 @@
 
 ## 外部工具
 
-- **文档转换工具**：`PATH` 上的 Poppler `pdftotext` 提取 PDF 正文；装有 `qpdf` 时可提取 PDF 书签并为 `extract` 按页切分；导入 `.docx` 需要 Pandoc `>=2.15`。Markdown 和纯文本不需要这些工具。
+- **文档转换工具**：`PATH` 上的 Poppler `pdftotext` 提取 PDF 正文；装有 `qpdf` 时可提取 PDF 书签并为 `extract` 按页切分；导入 `.docx` 需要 Pandoc `>=2.15`。导入 PowerPoint 文件（`.pptx`）需要 `pandoc --list-input-formats` 列出 `pptx`。Markdown 和纯文本不需要这些工具。
 - **表格和文字识别**用 Python `>=3.8`（Unix 上的 `python3`，Windows 上的 `python`）读取表格，macOS 用 Apple Vision 识别图片，其他系统和扫描 PDF 用 `tesseract`，用 Poppler 的 `pdftoppm` 渲染 PDF 扫描页。运行 `agent-whisker doctor` 可检查这些程序。
 - **重排服务（可选）**：运行 `install --apply wrapper` 时设置 `AGENT_WHISKER_RERANK_URL`、`AGENT_WHISKER_RERANK_MODEL`、`AGENT_WHISKER_RERANK_KEY`，按需设置 `AGENT_WHISKER_RERANK_THRESHOLD`（或用 `AGENT_WHISKER_RERANK=off` 关闭）；见[重排](../core/README.zh-CN.md#重排)，回环层级开关也在那里。
 - **嵌入端点（可选）**：运行 `install --apply wrapper` 时设置 `AGENT_WHISKER_EMBED_URL` 和 `AGENT_WHISKER_EMBED_MODEL`，按需设置 `AGENT_WHISKER_EMBED_LOCAL`、`AGENT_WHISKER_EMBED_QUERY_TEMPLATE` 和 `AGENT_WHISKER_EMBED_PASSAGE_TEMPLATE`（模型卡要求加在被嵌入文本前后的文字），这样每个程序都用上[语义阶段](../core/README.zh-CN.md#语义检索)。然后用 `agent-whisker index embed` 生成向量，`doctor` 的 `embed` 一行会说明它是否可用。这里没有密钥要设置。

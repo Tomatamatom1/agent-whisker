@@ -3,8 +3,8 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
   CONVERTER_OUTPUT_MAX_BYTES,
-  extractDocx,
   extractImage,
+  extractOffice,
   extractPdf,
   extractSpreadsheet,
   PYTHON,
@@ -92,15 +92,17 @@ export const EXTRACTORS: readonly ExtractorSpec[] = [
     extract: ({ raw }) => ({ text: normalizeText(decodeSource(raw)), sections: [] }),
   },
   PDF,
-  {
-    name: "docx-pandoc@1",
-    extensions: [".docx"],
-    programs: [{ program: "pandoc", versionFlag: "--version", oldest: "2.15" }],
-    deadlineMs: 120_000,
-    title: "file-stem",
-    locator: "text",
-    extract: extractDocx,
-  },
+  ...["docx", "pptx"].map(
+    (format): ExtractorSpec => ({
+      name: `${format}-pandoc@1`,
+      extensions: [`.${format}`],
+      programs: [{ program: "pandoc", versionFlag: "--version", oldest: "2.15" }],
+      deadlineMs: 120_000,
+      title: "file-stem",
+      locator: "text",
+      extract: extractOffice,
+    }),
+  ),
   ...SHEETS,
   IMAGE,
 ];
@@ -156,7 +158,6 @@ export function reuseConversion<T extends Pick<Extraction, "extractor" | "textBy
   return cached;
 }
 
-/** What `SourceFile.once` kept, per Host. */
 const ASKED = new WeakMap<object, Map<string, unknown>>();
 
 export function extractFile(
