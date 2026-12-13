@@ -1,8 +1,3 @@
-// Tests tokenization rules and all four chunk_fts columns.
-// Six test names follow the specification's required cases. Except for string-only checks in the first,
-// every test queries a real in-memory FTS5 table: string equality alone cannot prove matching semantics.
-// No files are written. T"x" below denotes {terms h_terms} : "x", and P"x" denotes {pairs h_pairs} : "x".
-// Expected expressions are written literally, not assembled using helpers that could share implementation bugs.
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -12,6 +7,7 @@ import {
   allWordsMatch,
   buildMatch,
   cjkCoverage,
+  keywordCoverage,
   libraryMatches,
   MAX_QUERY_BYTES,
   MAX_QUERY_UNITS,
@@ -696,4 +692,21 @@ test("every code point treated as CJK is a token of the FTS tokenizer", () => {
   } finally {
     db.close();
   }
+});
+
+test("a compound can span nearby words in one passage, but not isolated mentions", () => {
+  const q = "仓库里的温度控制";
+  assert.equal(keywordCoverage(q, ["仓库采用自动控制来调节温度。"]), null);
+  for (const passages of [
+    ["仓库温度。控制面板。"],
+    ["仓库温度", "控制面板"],
+    [`仓库温度${"无关文字".repeat(30)}控制面板`],
+  ])
+    assert.deepEqual(keywordCoverage(q, passages)?.missing, ["温度控制"]);
+});
+
+test("a repeated term can link two sentences but unrelated sentences cannot complete a query", () => {
+  const query = "温室湿度调节";
+  assert.equal(keywordCoverage(query, ["测量温室中的湿度。湿度可通过通风调节。"]), null);
+  assert.ok(keywordCoverage(query, ["测量温室中的湿度。调节照明。"]));
 });

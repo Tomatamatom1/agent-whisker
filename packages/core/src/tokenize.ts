@@ -235,12 +235,47 @@ export function libraryMatches(query: string): string[] {
   return compound ? [compound, all, any] : [all, any];
 }
 
-/** A Han compound stays one topic even when the index finds individual words. */
+function closeWords(text: string, words: string[]): boolean {
+  const [only] = words;
+  if (words.length === 1 && only && only.length >= 4) {
+    const parts = jiebaWords(only).filter((part) => part !== only);
+    if (parts.join("") === only) words = parts;
+  }
+  if (words.length < 2 || words.length > MAX_QUERY_UNITS || !words.every((word) => text.includes(word))) return false;
+  // Nearby words connect within a sentence. Only a repeated word can connect two sentences.
+  const parent = words.map((_, i) => i);
+  const root = (i: number) => {
+    while (parent[i] !== i) i = parent[i] as number;
+    return i;
+  };
+  let remaining = words.length - 1;
+  for (const sentence of text.split(/[。！？!?]|(?<!\d)\.(?!\d)/u)) {
+    const positions = words.map((word) => sentence.indexOf(word));
+    let previous = -1,
+      end = -Infinity;
+    for (;;) {
+      let next = -1;
+      for (const [i, at] of positions.entries())
+        if (at >= 0 && (next < 0 || at < (positions[next] as number))) next = i;
+      if (next < 0) break;
+      const start = positions[next] as number;
+      if (start - end < 40 && root(previous) !== root(next)) {
+        parent[root(previous)] = root(next);
+        if (--remaining === 0) return true;
+      }
+      previous = next;
+      end = start;
+      positions[next] = sentence.indexOf(words[next] as string, start + 1);
+    }
+  }
+  return false;
+}
+
 export function keywordCoverage(query: string, passages: readonly string[]) {
   if (!passages.length || quotedPhrase(query) !== undefined) return null;
   const key = normalized(query).trim();
   if (!/[\s\p{Script=Han}]/u.test(key)) return null;
-  const terms = new Map<string, { label: string; forms: string[] }>();
+  const terms = new Map<string, { label: string; forms: string[]; words?: string[] }>();
   const fold = (text: string) =>
     text
       .normalize("NFD")
@@ -250,10 +285,27 @@ export function keywordCoverage(query: string, passages: readonly string[]) {
       .replace(/[^\p{L}\p{N}]+/gu, " ")
       .trim();
   for (const [run] of key.matchAll(CJK_RUN)) {
-    const parts = cut(run, true).map((word) => (PARTICLES.has(word) ? " " : word));
-    for (const group of parts.join("").split(" ")) {
-      if (group) terms.set(group, { label: group, forms: [group] });
+    let group = "";
+    let words: string[] = [];
+    const flush = () => {
+      if (group) terms.set(group, { label: group, forms: [group], words: [...new Set(words)] });
+      group = "";
+      words = [];
+    };
+    for (const { word, tag: pos } of tag(run, true)) {
+      if (
+        PARTICLES.has(word) ||
+        /^r/u.test(pos) ||
+        (pos === "l" && word.startsWith("怎么")) ||
+        (SINGLE.test(word) && (pos === "v" || (CLOSED_CLASS.test(pos) && !/^[dm]/u.test(pos))))
+      ) {
+        flush();
+        continue;
+      }
+      group += word;
+      if (!SINGLE.test(word) || /^[dm]/u.test(pos)) words.push(word);
     }
+    flush();
   }
   const cjk = terms.size;
   for (const run of contentRuns(query)) {
@@ -261,24 +313,25 @@ export function keywordCoverage(query: string, passages: readonly string[]) {
     const word = fold(run.text);
     if (word) terms.set(word, { label: run.text, forms: identifierForms(run.text).map((form) => ` ${fold(form)} `) });
   }
-  if (terms.size === 1 && cjk) {
-    const word = [...terms.keys()][0] ?? "";
-    if (!/^\p{Script=Han}{2,}$/u.test(word) || passages.some((text) => normalized(text).includes(word))) return null;
-    return { best: 0, total: 1, missing: [word] };
-  }
-  if (terms.size < 2 || terms.size > MAX_QUERY_UNITS) return null;
+  if (terms.size === 1 && !/^\p{Script=Han}{2,}$/u.test(terms.keys().next().value ?? "")) return null;
+  if (!terms.size || terms.size > MAX_QUERY_UNITS) return null;
+  const compound =
+    terms.size > 1 && /^\p{Script=Han}+$/u.test(key) && [...terms.values()].every((t) => t.words?.length)
+      ? [...new Set([...terms.values()].flatMap((t) => t.words ?? []))]
+      : [];
   const covered = new Set<string>();
   let best = 0;
   for (const text of passages) {
-    const body = ` ${fold(normalized(text).replace(CJK_RUN, (run) => ` ${run} `))} `;
+    const passage = normalized(text);
+    const body = ` ${fold(passage.replace(CJK_RUN, (run) => ` ${run} `))} `;
     let count = 0;
-    for (const [word, { forms }] of terms) {
-      if (forms.some((form) => body.includes(form))) {
+    for (const [word, { forms, words }] of terms) {
+      if (forms.some((form) => body.includes(form)) || (words && closeWords(passage, words))) {
         covered.add(word);
         count++;
       }
     }
-    if (count === terms.size) return null;
+    if (count === terms.size || closeWords(passage, compound)) return null;
     best = Math.max(best, count);
   }
   // Parallel translations can be in different passages.

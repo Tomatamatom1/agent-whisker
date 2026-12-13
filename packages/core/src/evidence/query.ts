@@ -201,6 +201,12 @@ export function localSupport(route: Route, text: string): number {
   const body = topicKey(text);
   if (lexicalTerms(route).some((term) => containsTerm(body, term))) return 1;
   if (route.intent !== "lookup") return 0;
+  if (
+    /^\p{Script=Han}{3,}[?？]?$/u.test(route.topic) &&
+    queryWords(route.topic).some((w) => w.word.length > 1 && body.includes(w.word)) &&
+    !keywordCoverage(route.topic, [text])
+  )
+    return 0.95;
   if (/(?:吗|呢|多少|怎么|如何|哪[一几些个种]|什么|怎样|多大|多久)[?？]?$/u.test(route.topic)) {
     const keywords = queryWords(route.topic)
       .map((w) => w.word)
