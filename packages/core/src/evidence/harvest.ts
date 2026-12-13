@@ -270,7 +270,7 @@ export function harvest(text: string, source: "note" | "reference" | "session" =
     if (adr) return [adr];
   }
   if (
-    !/[:：!（(]|不做|否掉|备选|\b(?:rejected alternatives|deferred)\b|拒绝|放弃|决定|延后|采用|暂缓|推迟|重审|复测|维持|考虑|评估|重申|改用|否决|决策|\b(?:reject|defer|adopt|didn|did not|accept|approv|reconsider|revisit|retest|reaffirm|supersed|replac|refin|contradict|chose|select|shelv|declin|ruled out|postpon)/iu.test(
+    !/[:：!]|不做|否掉|备选|\b(?:rejected alternatives|deferred)\b|拒绝|放弃|决定|延后|采用|暂缓|推迟|重审|复测|维持|考虑|评估|重申|改用|否决|决策|\b(?:reject|defer|adopt|didn|did not|accept|approv|reconsider|revisit|retest|reaffirm|supersed|replac|refin|contradict|chose|select|shelv|declin|ruled out|postpon)/iu.test(
       text,
     )
   )
@@ -310,18 +310,6 @@ export function harvest(text: string, source: "note" | "reference" | "session" =
         ...(timeMs !== undefined && Number.isFinite(timeMs) && { timeMs }),
       });
     };
-    if (source !== "session" && line.length <= 128) {
-      const title = clean(line.replace(/^(?:#{1,6}|[-*+])\s+/u, ""));
-      const pair =
-        /^([\p{Script=Han}]{2,16})\s*[（(]([a-z][a-z -]{2,63})[）)]$/iu.exec(title) ??
-        /^([a-z][a-z -]{2,63})\s*[（(]([\p{Script=Han}]{2,16})[）)]$/iu.exec(title);
-      if (pair?.[1] && pair[2])
-        emit(
-          { kind: "finding", stance: "observed", topic: pair[1].trim(), aliases: [pair[2].trim()], claim: line },
-          line,
-          start,
-        );
-    }
     if (/^#{1,6}\s/u.test(line)) {
       const heading = clean(line.replace(/^#+\s*/u, ""));
       section =

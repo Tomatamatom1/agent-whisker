@@ -124,13 +124,16 @@ test("a user-defined bilingual concept reaches earlier entries without re-ingest
   assert.ok(after.mode === "hits" && after.hits.length === 0);
 });
 
-test("bilingual labels teach both directions and a later edition can withdraw them", (t) => {
+test("only a definition teaches a synonym, in both directions, and a later edition can withdraw it", (t) => {
   const { dir, store } = setupSearch(t);
   const en = ingestScoped(store, dir, "kiln", "Salt glazing needs ventilation.");
   const zh = ingestScoped(store, dir, "clay", "陶土泥浆经过筛滤处理。");
   const find = (q: string, id: string) => store.search({ ...view, queries: [q] }).hits.some((h) => h.docId === id);
   assert.equal(find("盐釉", en.docId), false);
+  // A bracket after a heading is as often a note as a translation: 公式（English）, 敏感性（Panel D）.
   ingestScoped(store, dir, "terms", "## 盐釉（Salt glazing）\n\nClay slip (陶土泥浆)");
+  assert.equal(find("盐釉", en.docId), false);
+  ingestScoped(store, dir, "terms", "概念：盐釉 | Salt glazing\n\nConcept: Clay slip | 陶土泥浆");
   assert.ok(find("盐釉", en.docId));
   assert.ok(find("Clay slip", zh.docId));
   assert.equal(find('"盐釉"', en.docId), false);
