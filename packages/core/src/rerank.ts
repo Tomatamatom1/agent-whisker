@@ -7,6 +7,9 @@ import { createHash } from "node:crypto";
 import type { CatalogQuery, CatalogResult } from "./catalog.ts";
 import { displayUrl, type Failure, isLoopback, OFF_WORDS, ON_WORDS, postJson, withDeadline } from "./endpoint.ts";
 import { invalidArgument, StoreError } from "./errors.ts";
+import { limitReport, RANK_MIN } from "./evidence/graph.ts";
+import { routeQuery, wantsDecision } from "./evidence/query.ts";
+import type { Assessment } from "./evidence/types.ts";
 import { excerptWithin } from "./excerpt.ts";
 import type { Host, HostFetch } from "./host.ts";
 import type { PageSpan } from "./pages.ts";
@@ -14,10 +17,12 @@ import {
   checkSearchFields,
   type HitContext,
   limitSearchResult,
+  mayRerank,
   type SearchHit,
   type SearchQuery,
   type SearchResult,
   type SemanticReport,
+  usesPrivateEvidence,
   widenHits,
 } from "./search.ts";
 import { resultLimit, SEARCH_CANDIDATES, scoringLimit } from "./search-budget.ts";
@@ -184,10 +189,7 @@ function formatOf(url: string): Format | null {
 
 const BAD_THRESHOLD = `the threshold in ${RERANK_ENV.threshold} is not a number`;
 
-/**
- * A rerank server has no default threshold: its score scale differs between servers of one model. undefined when the
- * variable is set to anything but a finite number.
- */
+/** Defer the /rerank default until the score range is known. */
 function thresholdOf(env: Env, format: Format): number | null | undefined {
   const raw = env[RERANK_ENV.threshold]?.trim();
   if (!raw) return format !== "rerank" ? RERANK_THRESHOLD : null;
@@ -207,8 +209,7 @@ export type LibrarySearchQuery = SearchQuery & {
    */
   maxExcerptBytes?: number;
   /**
-   * The user's original question in any language, for scoring only, not FTS: adding another language to keyword
-   * retrieval can lower relevance. Absent or blank, the judge reads fallbackQuestion(queries).
+   * The original question selects a decision or presence route and is also used for scoring.
    */
   question?: string;
   /** Quoted phrases skip reranking by default. */
@@ -226,9 +227,11 @@ export function canEmbedLibraryQuery(
 ): boolean {
   try {
     checkSearchFields(input);
-    checkQuestion(input.question);
+    const question = checkQuestion(input.question);
     for (const query of input.queries) checkQuery(query);
-    return true;
+    const asked = question ? routeQuery([question]) : undefined;
+    const base = routeQuery(input.queries);
+    return !wantsDecision(asked) && asked?.intent !== "presence" && (!base || base.intent === "lookup");
   } catch (error) {
     if (error instanceof StoreError && error.code === "InvalidArgument") return false;
     throw error;
@@ -305,25 +308,25 @@ type RerankReport =
  * false. Document mode has no threshold filter, and is confident: false when no document's score, a pinned
  * exact-title one's included, meets the threshold.
  */
-export type LibrarySearchResult = { titles?: CatalogResult["documents"] } & (
-  | {
-      hits: LibraryHit[];
-      more?: HitLocation[];
-      confident?: false;
-      rerank: RerankReport;
-      stale: boolean;
-      dropped: number;
-      semantic?: SemanticReport;
-    }
-  | {
-      documents: LibraryDocument[];
-      confident?: false;
-      rerank: RerankReport;
-      stale: boolean;
-      dropped: number;
-      semantic?: SemanticReport;
-    }
-);
+export type LibrarySearchResult = Assessment & { titles?: CatalogResult["documents"] } & (
+    | {
+        hits: LibraryHit[];
+        more?: HitLocation[];
+        confident?: false;
+        rerank: RerankReport;
+        stale: boolean;
+        dropped: number;
+        semantic?: SemanticReport;
+      }
+    | {
+        documents: LibraryDocument[];
+        confident?: false;
+        rerank: RerankReport;
+        stale: boolean;
+        dropped: number;
+        semantic?: SemanticReport;
+      }
+  );
 
 /** Document mode is never widened, so it has no context. */
 type LibraryDocument = Omit<HitLocation, "context"> & {
@@ -374,7 +377,11 @@ export function startLibrarySearch(
   const pool = scoringLimit(rerankPool);
   const exact = Array.isArray(rest.queries) && phrasesOnly(rest.queries);
   const wanted = (rerank ?? !exact) && switchedOn(env);
-  const found = store.search(wanted ? { ...rest, limit: SEARCH_CANDIDATES } : rest);
+  const found = store.search({
+    ...rest,
+    ...(!exact && asked && Buffer.byteLength(asked) <= 1024 && { intentQuestion: asked }),
+    ...(wanted && { limit: SEARCH_CANDIDATES }),
+  });
   const title = rest.queries.length === 1 ? rest.queries[0]?.trim() : undefined;
   const titles =
     !exact && found.hits.length === 0 && !found.dropped && title && /[\p{L}\p{N}]/u.test(title) && !title.includes("\0")
@@ -428,7 +435,7 @@ export async function finishLibrarySearch(
     rerank: { applied: false, reason },
     stale: found.stale,
     dropped: fallback.dropped,
-    ...semanticOf(found),
+    ...semanticOf(fallback, maxExcerptBytes),
   });
   if (!pending.wanted) return unranked("switched off");
   const configured = configuredOf(host.env);
@@ -439,10 +446,11 @@ export async function finishLibrarySearch(
   const threshold = thresholdOf(host.env, endpoint.format);
   if (threshold === undefined) return unranked(BAD_THRESHOLD);
   if (found.hits.length === 0) return unranked("no candidates");
+  if (usesPrivateEvidence(found)) return unranked("scoped evidence stays local");
   // Sensitive passages never leave; personal ones only to a loopback address the owner opted in to (endpointOf).
   const eligible: number[] = [];
   found.hits.forEach((hit, position) => {
-    if (hit.tier === "open" || (local && hit.tier === "personal")) eligible.push(position);
+    if (mayRerank(hit) && (hit.tier === "open" || (local && hit.tier === "personal"))) eligible.push(position);
   });
   if (eligible.length === 0) return unranked(local ? "no open or personal candidates" : "no open candidates");
   const key = keyOf(host, endpoint.url);
@@ -490,8 +498,8 @@ export async function finishLibrarySearch(
     scores[position] = result.scores[index] ?? null;
   });
   const winner = result.winner === undefined ? undefined : sent[result.winner];
-  // Without a threshold every score passes: nothing is dropped and the answer is never unsure.
-  const passes = (score: number): boolean => threshold === null || score >= threshold;
+  const minimum = threshold ?? (result.scores.every((s) => s !== null && s >= 0 && s <= 1) ? RANK_MIN : null);
+  const passes = (score: number): boolean => minimum === null || score >= minimum;
   const scoreAt = (position: number): number => scores[position] ?? Number.NEGATIVE_INFINITY;
 
   // Only an explicit choice breaks a score tie; otherwise preserve retrieval order.
@@ -507,7 +515,9 @@ export async function finishLibrarySearch(
   });
 
   // Pinned exact-title documents keep their slots, but their scores still count toward confidence.
-  const confident = scores.some((score) => score !== null && passes(score));
+  const confident =
+    scores.some((score) => score !== null && passes(score)) ||
+    (found.evidence?.status === "supported" && fallback.hits.some((hit) => hit.tier !== "open" && !local));
   const report = (returned: readonly number[]): RerankReport => {
     const kept = new Set(returned);
     const left = scores.flatMap((score, position) => (score === null || kept.has(position) ? [] : [score]));
@@ -524,7 +534,9 @@ export async function finishLibrarySearch(
     };
   };
   if (pending.group === "document") {
-    const returned = order.slice(0, limit).filter((position) => found.hits[position] !== undefined);
+    const returned = (confident || !found.evidence ? order : [])
+      .slice(0, limit)
+      .filter((position) => found.hits[position] !== undefined);
     return {
       documents: returned.flatMap((position) => {
         const hit = found.hits[position];
@@ -534,7 +546,7 @@ export async function finishLibrarySearch(
       rerank: report(returned),
       stale: found.stale,
       dropped: found.dropped,
-      ...semanticOf(found),
+      ...semanticOf(found, maxExcerptBytes, confident),
     };
   }
   const slots = limit - fallback.dropped;
@@ -567,12 +579,22 @@ export async function finishLibrarySearch(
     rerank: report(returned),
     stale: found.stale,
     dropped: fallback.dropped,
-    ...semanticOf(found),
+    ...semanticOf(found, maxExcerptBytes, confident),
   };
 }
 
-function semanticOf(found: SearchResult): { semantic?: SemanticReport } {
-  return found.semantic === undefined ? {} : { semantic: found.semantic };
+function semanticOf(
+  found: SearchResult,
+  cap: number | undefined,
+  confident = true,
+): Assessment & { semantic?: SemanticReport } {
+  return {
+    ...(found.semantic && { semantic: found.semantic }),
+    ...(found.confident === false && { confident: false }),
+    ...(found.evidence && {
+      evidence: limitReport(confident ? found.evidence : { ...found.evidence, status: "insufficient" as const }, cap),
+    }),
+  };
 }
 
 const DOCUMENT_EXCERPT_BYTES = 200;

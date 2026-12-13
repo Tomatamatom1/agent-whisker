@@ -39,9 +39,9 @@
 | `truth/journal.db` | 权威 | 只追加的日志：`library`、`registry` 和 `trace` 三个流的事件，按追加的顺序以 `seq` 编号，以及设备 id。 | 由 `init` 创建。之后只由 core 的追加函数写入，服务于修改文档库或项目的 CLI 命令（`ingest`、`document`、`project`、`index reclassify-kinds`）。 |
 | `truth/blobs/` | 权威 | 以 SHA-256 命名的不可变文件：每个版本提取出的文本和大纲（不保存源文件本身）。 | `ingest` 写入；`index gc` 在独占锁下删除没有任何事件引用的文件。 |
 | `truth/sessions.db` | 权威 | 每个 agent 程序留存的会话，包括条目和保留下来的工具结果摘录；程序删除自己的文件后仍可读取。 | `sessions sync` 和后台服务的每一轮；`sessions forget`；从 CLI 或 MCP 服务读取一个会话时，会刷新它读取的那一个会话。使用它自己的 SQLite 事务，而不是日志事件。 |
-| `derived/state.db` | 可重建 | 日志的投影：项目及其路径、文档、版本、位置。 | core 的投影，在打开存储时和读取之前，由打开存储的那个进程进行。 |
-| `derived/index.db` | 可重建 | 文档库中块和标题的 FTS5 索引。 | `agent-whisker index`、后台服务的每一轮，以及发现它落后的文档检索。 |
-| `derived/sessions.db` | 可重建 | 留存的会话条目的 FTS5 索引。 | `sessions sync` 和后台服务的每一轮；读取一个会话会更新该会话的行，`sessions forget` 删除它们。 |
+| `derived/state.db` | 可重建 | 项目、路径、文档、版本、位置、已录证据、别名、修订关系及提取检查点的日志投影。 | core 的投影，在打开存储时和读取之前，由打开存储的那个进程进行。 |
+| `derived/index.db` | 可重建 | 文档块和标题的 FTS5 索引，以及各版本的证据、别名和噪声标记。 | `agent-whisker index`、后台服务的每一轮，以及发现它落后的文档检索。 |
+| `derived/sessions.db` | 可重建 | 留存条目的 FTS5 索引，以及本地证据、别名和噪声标记。 | `sessions sync` 和后台服务的每一轮；读取一个会话会更新该会话的行，`sessions forget` 删除它们。 |
 | `derived/vectors.db` | 可重建，需要嵌入端点 | 语义阶段的向量：每篇文档一行，其片段以有符号字节保存，只在这一行仍与索引里的对应行一致时才算数（8,944 篇文档为 146 MB）。只在存储做过嵌入之后才有。 | `agent-whisker index embed`，以及配置了该阶段时的 `index repair`，它保留完好的文件，只补上缺的部分；`index repair --vectors` 删掉它，让每个向量都重新生成。检索只读它，从不创建它。 |
 | `run/` | 进程状态 | `nudge`、`stop`、`service.lock`、`service.json` 和 `service.log`（[后台服务的文件](../packages/service/README.zh-CN.md)）。 | `nudge`：由 `agent-whisker nudge` 写入，插件的钩子和 pi 扩展会运行它。`stop`：Windows 上由 `service uninstall` 和重启写入。其余文件：后台服务；`service.log` 在 macOS 上由 launchd 打开，在 Windows 上由分离启动（`service ensure`）打开。 |
 | `~/.local/state/agent-whisker-task/state.jsonl`（`$AGENT_WHISKER_TASK_HOME` 是绝对路径时为它），**在存储之外** | 权威，用于任务状态 | Claude Code 插件只追加的任务记录：目标、预期、带退出码的运行、声明、结论。运行记录和会话文件放在它旁边。 | 只有 `taskstate`。它从不打开存储，也从不触碰 `truth/`（[插件指南](../packages/claude-plugin/README.zh-CN.md#状态)）。 |
@@ -66,6 +66,8 @@
 核心包在 `search-budget.ts` 中管理预算。CLI 和 MCP 在生成查询向量前校验输入。重排请求每批发多少由传输层决定。摘录上限只管展示，要将段落留在本机请关闭重排。
 
 按[信息公理](https://web.mit.edu/pccs/pub/2003/tlee-complexity.pdf#page=48)，`node scripts/eval-design.ts` 以标注证据进入前八名的题目比例估计 `I = −log₂ P(success)`。61 道样题在两个深度下均命中 57 道，均为 0.0978 比特，首个证据的名次也没有变化。平局时默认选工作量较小的 50。本次只测了一项需求和一组语料。变更默认值前请用有代表性的数据复测。
+
+遇到决策问题，core 会先按范围查主题索引，再截取候选。手工关系直接指定前一条记录。自动关联需要找到匹配的已定决策，且原文明确提及变更或复审。[证据指南](epistemic-retrieval.zh-CN.md)介绍召回后的核验流程。从会话提取的文字不进入事件日志，遗忘会话时可一并移除其证据。
 
 ## 平台边界
 

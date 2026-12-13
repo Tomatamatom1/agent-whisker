@@ -22,6 +22,10 @@
 
 公开 API 提供 `runService`、`serviceStatus`、`serviceRunning`、`nudgeService`、`installService`、`uninstallService`、`restartService`、`ensureService`、`launchAgentState`，`startService` 和 `stopService`（Windows 上的按需启动和停止文件），`stateFields`（`service.json` 的字段），`ServiceError` 及其 `ServiceErrorCode`，以及 `foreignPlist`：安装程序和 `doctor` 对一个不是安装程序写的 plist 给出的那句话。命令解析和信号处理由 CLI 的代码负责。它在工作区里唯一的依赖是 core。平台相关的行为见[架构](../../docs/architecture.zh-CN.md)。
 
+## 证据提取
+
+本地提取随文档和会话索引一起运行。要收集模型提案，请配置[证据端点](../../docs/epistemic-retrieval.zh-CN.md)，在服务环境中设置 `AGENT_WHISKER_EVIDENCE_BACKGROUND=1`。每轮最多检查两段。`service status` 报告最近一批的结果。会话和敏感文本留在本地。远程端点只接收公开段落。
+
 ## 向量部分
 
 配置了语义阶段时（服务的环境里有 `AGENT_WHISKER_EMBED_URL` 和 `AGENT_WHISKER_EMBED_MODEL`，与 `agent-whisker index embed` 一样；这个阶段本身见 [core](../core/README.zh-CN.md#语义检索)），每一轮的最后是向量部分：`syncVectors` 为索引里有而 `derived/vectors.db` 里还没有的文档生成向量，所以配置过一次端点的用户不必再运行那条命令。这一部分每走一步（规划，以及保存回来的结果）才打开一次存储，并在向端点发请求之前关掉它，所以端点工作期间不持有任何锁。30 秒之后它不再开始新的规划，正在进行的一批会做完。它带着剩下的工作停下时，下一轮在下一个 tick 就开始，而不是等提醒或空闲间隔，一个大的文档库就这样在后台分段处理：8,944 篇文档（369,956 个分块）的第一次向量化在 GPU 被共用的情况下用了 40 分钟，大约每秒 75 到 145 个分块。向量部分只在它结束之前拖住下一轮；端点一直不答复的请求，则拖到这个请求自己的期限。语义阶段没有配置或被拒绝时（两个变量只设了一个、地址不是 `http` 或 `https`、要求把个人文本发往不是回环的地址），这一部分什么也不做：不发请求，没有 `vectors.db`，`service.json` 里也没有对应字段。

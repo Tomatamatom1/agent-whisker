@@ -904,7 +904,23 @@ test("a hit is read from the blobs of the snapshot it was checked against", (t) 
     const narrow = withSearchHook(t, "afterStateRead", breakBlob, () =>
       withSearchHook(t, "onBlobRead", count, () => store.search(userQuery([word], { limit: 2 }))),
     );
-    assert.deepEqual(narrow, { hits: [], stale: false, dropped: 2 }, label);
+    assert.deepEqual(
+      narrow,
+      {
+        hits: [],
+        stale: false,
+        dropped: 2,
+        confident: false,
+        evidence: {
+          intent: "lookup",
+          status: "incomplete",
+          topic: word,
+          chain: [],
+          facets: { literal: [], concept: [], decisions: [] },
+        },
+      },
+      label,
+    );
     assert.equal(reads.get(hash), 1, `${label}: the unreadable blob is tried once`);
     const wide = store.search(userQuery([word], { limit: 3 }));
     assert.deepEqual(
@@ -995,7 +1011,19 @@ test("an index built under other revisions is not used", (t) => {
     observersFor(t).index.revs = (revs) => ({ ...revs, [field]: nextRev(field, revs[field]) });
     assert.deepEqual(
       whileSyncBusy(t, () => store.search(query)),
-      { hits: [], stale: true, dropped: 0 },
+      {
+        hits: [],
+        stale: true,
+        dropped: 0,
+        confident: false,
+        evidence: {
+          intent: "lookup",
+          status: "incomplete",
+          topic: "revword",
+          chain: [],
+          facets: { literal: [], concept: [], decisions: [] },
+        },
+      },
       field,
     );
     assert.deepEqual(readIndex(home), before, `${field}: the index was not touched`);

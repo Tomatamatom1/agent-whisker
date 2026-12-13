@@ -16,6 +16,7 @@ import {
   withReadSnapshot,
 } from "./db.ts";
 import { asArgumentCheck, invalidArgument, StoreError } from "./errors.ts";
+import type { Assessment } from "./evidence/types.ts";
 import { registeredProjectPaths } from "./project.ts";
 import { KEPT_SESSIONS_SCHEMA, SESSIONS_SCHEMA } from "./schema.ts";
 import {
@@ -120,7 +121,8 @@ export type SessionSearchResult = (
   | ({ mode: "hits"; syncedMs: number | null; hits: SessionHit[]; titled?: SessionSummary[] } & LeftOut)
   | ({ mode: "groups"; syncedMs: number | null; groups: SessionHitGroup[]; titled?: SessionSummary[] } & LeftOut)
   | { mode: "sessions"; syncedMs: number | null; sessions: SessionSummary[]; next?: string }
-) & { ignored?: string[]; noProject?: true; off?: Harness };
+) &
+  Assessment & { ignored?: string[]; noProject?: true; off?: Harness };
 
 /**
  * more: the hits and titled sessions a larger limit adds, among the 50 candidates each subquery retrieves (at most
@@ -171,6 +173,7 @@ export type SessionSearchQuery = {
   subagents?: boolean;
   group?: "session";
   projectCwd?: string;
+  projectEvidence?: boolean;
   limit?: number;
   after?: string;
   countOutside?: boolean;

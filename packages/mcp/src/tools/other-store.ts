@@ -3,6 +3,7 @@
 import { type SessionSearchQuery, type Store, StoreError } from "@agent-whisker/core";
 import { cut } from "../instructions.ts";
 import { MCP_MAX_TIER } from "./context.ts";
+import { evidenceFields } from "./evidence.ts";
 import { noticeOf } from "./session-entries.ts";
 import { isoSecond } from "./text.ts";
 
@@ -19,12 +20,26 @@ const CJK_WORDS = new Intl.Segmenter("zh-CN", { granularity: "word" });
 type Line = { first: Record<string, unknown>[]; more: number | boolean; note?: string } | { note: string };
 
 /** Reads the session index as it stands, as session_search does: it starts no sync and refreshes no session. */
-export function sessionLine(store: Store, queries: readonly string[], caller?: SessionSearchQuery["caller"]): Line {
+export function sessionLine(
+  store: Store,
+  queries: readonly string[],
+  caller?: SessionSearchQuery["caller"],
+  cap?: number,
+  projectCwd?: string,
+  projectEvidence = true,
+): Line {
   try {
-    const found = store.searchSessions({ queries, role: "dialogue", subagents: false, ...(caller && { caller }) });
+    const found = store.searchSessions({
+      queries,
+      role: "dialogue",
+      subagents: false,
+      ...(caller && { caller }),
+      ...(projectCwd && { projectCwd, projectEvidence }),
+    });
     if (found.syncedMs === null) return notChecked("Sessions were", "no usable session index");
     const hits = found.mode === "hits" ? found.hits : [];
     return {
+      ...evidenceFields(found, cap, true),
       first: hits.slice(0, LINE_ENTRIES).map((hit) => ({
         session: hit.session,
         at: hit.at,
@@ -32,7 +47,7 @@ export function sessionLine(store: Store, queries: readonly string[], caller?: S
         who: hit.role,
         ...noticeOf(hit),
         title: lineTitle(hit.title),
-        text: lineText(hit.excerpt, queries),
+        ...preview(hit.excerpt, queries, cap),
       })),
       more: Math.max(0, hits.length - LINE_ENTRIES),
     };
@@ -45,7 +60,7 @@ export function sessionLine(store: Store, queries: readonly string[], caller?: S
  * Without the judge, and on the document index as it stands: catching it up is library_search's work, which can
  * index pending documents and wait on the index's write lock.
  */
-export function libraryLine(store: Store, queries: readonly string[], cwd: string): Line {
+export function libraryLine(store: Store, queries: readonly string[], cwd: string, cap?: number): Line {
   try {
     const project = store.resolveProject({ cwd, maxTier: MCP_MAX_TIER });
     const found = store.search({
@@ -60,11 +75,12 @@ export function libraryLine(store: Store, queries: readonly string[], cwd: strin
       ...(found.dropped > 0 ? ["some passages could not be read"] : []),
     ];
     return {
+      ...evidenceFields(found, cap, true),
       first: found.hits.slice(0, LINE_ENTRIES).map((hit) => ({
         doc: hit.docId,
         chunk: hit.ordinal,
         title: lineTitle(hit.title),
-        text: lineText(hit.text, queries),
+        ...preview(hit.text, queries, cap),
       })),
       // An unreadable passage keeps its slot and is not replaced, so more passages match than first shows.
       more: found.hits.length > LINE_ENTRIES || found.dropped > 0,
@@ -77,6 +93,11 @@ export function libraryLine(store: Store, queries: readonly string[], cwd: strin
   } catch (error) {
     return notChecked("The library was", reasonOf(error));
   }
+}
+
+function preview(text: string, queries: readonly string[], cap = LINE_TEXT_BYTES) {
+  if (cap < 3) return {};
+  return { text: cut(lineText(text, queries), cap) };
 }
 
 function notChecked(subject: string, reason: string): { note: string } {

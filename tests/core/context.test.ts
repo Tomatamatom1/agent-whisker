@@ -470,6 +470,14 @@ test("a chunk that is not open is never sent and keeps its rank", async (t) => {
 
   const nothing = await librarySearch(store, quiet, { queries: ["nosuchword"] });
   assert.deepEqual(nothing, {
+    confident: false,
+    evidence: {
+      intent: "lookup",
+      topic: "nosuchword",
+      status: "absent",
+      facets: { concept: [], literal: [], decisions: [] },
+      chain: [],
+    },
     hits: [],
     rerank: { applied: false, reason: "no candidates" },
     stale: false,

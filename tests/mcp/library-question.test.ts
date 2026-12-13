@@ -151,6 +151,7 @@ test("the CJK advice of a call without queries asks only for keyword queries", a
 
 test("without a question the judge reads a later CJK query rather than an ASCII keyword bag", async (t) => {
   const lib = library(t);
+  withStore(lib.home, (store) => ingestScoped(store, lib.homeDir, "wick", "Trim a lantern wick before lighting."));
   const host = lib.host(lib.elsewhere, { env: TEST_RERANK_ENV, fetch: judgeFetch(() => 0.9) });
   const server = startServer(t, host);
   await server.initialize();

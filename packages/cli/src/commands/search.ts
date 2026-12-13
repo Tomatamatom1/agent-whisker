@@ -33,6 +33,8 @@ import { documentPath, markerChecker } from "../exclusion.ts";
 import { currentView, VIEW_MAX_TIER, withStore } from "../store-access.ts";
 import { docKindOption } from "./catalog.ts";
 
+import { evidenceLines } from "./evidence.ts";
+
 const OPTIONS = {
   limit: { type: "string" },
   deep: { type: "boolean" },
@@ -232,7 +234,9 @@ function searchText(
     lines.push(
       `note: no project for ${displayField(cwd)}; searched only the user scope (register one with: agent-whisker project add)`,
     );
-  if (result.confident === false) lines.push("note: no scored candidate reached the relevance threshold");
+  lines.push(...evidenceLines(result));
+  if (result.confident === false && !result.evidence)
+    lines.push("note: no scored candidate reached the relevance threshold");
   if (!result.rerank.applied && result.rerank.reason !== "switched off")
     lines.push(`note: rerank not applied: ${result.rerank.reason}`);
   if (result.semantic?.applied === false)

@@ -100,7 +100,7 @@ const DEFAULT_HOME_NAME = ".agent-whisker";
  * Secrets that Host.run leaves out of every child's environment: every program it starts is another's and none needs
  * them, while a model's shell in an agent program would show them to the model. host.env keeps them for this process.
  */
-const WITHHELD_ENV = ["AGENT_WHISKER_RERANK_KEY", "AGENT_WHISKER_EXTRACT_KEY"] as const;
+const WITHHELD_ENV = ["AGENT_WHISKER_RERANK_KEY", "AGENT_WHISKER_EXTRACT_KEY", "AGENT_WHISKER_EVIDENCE_KEY"] as const;
 
 const RUN_DEFAULT_TIMEOUT_MS = 20_000;
 

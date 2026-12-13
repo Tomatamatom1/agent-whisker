@@ -32,6 +32,8 @@ README、各包指南、本页、架构页、路线图，以及内容评测和�
 
 `search` 和 `sessions search` 把每个位置参数当作一条查询，最多 8 条，每条最多 1024 个 UTF-8 字节。用引号把多个词作为一条查询，例如 `agent-whisker search "audit risk"`。
 
+参阅[查找决定并核实出处](epistemic-retrieval.zh-CN.md)，了解如何定义双语术语、追踪决策变化并核对问题是否有证据。
+
 ## 指南与设计
 
 - 各包：[CLI](../packages/cli/README.zh-CN.md)、[MCP](../packages/mcp/README.zh-CN.md)、[core](../packages/core/README.zh-CN.md)、[后台服务](../packages/service/README.zh-CN.md)、[pi 扩展](../packages/pi-extension/README.zh-CN.md)、[Herdr](../packages/herdr-plugin/README.zh-CN.md)、[Claude Code 插件](../packages/claude-plugin/README.zh-CN.md)、[Antigravity 插件](../packages/antigravity-plugin/README.zh-CN.md)、[dsh 插件](../packages/dsh-plugin/README.zh-CN.md)。

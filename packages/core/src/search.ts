@@ -8,6 +8,18 @@ import type { CallContext } from "./context.ts";
 import { placeholders } from "./db.ts";
 import type { QuerySemantic } from "./embed.ts";
 import { asArgumentCheck, InternalError, invalidArgument, StoreError } from "./errors.ts";
+import {
+  assessment,
+  LOCAL_MIN,
+  literalAbsence,
+  type Resolution,
+  resolve,
+  unsupportedAlternatives,
+  VECTOR_MIN,
+} from "./evidence/graph.ts";
+import { libraryAliases, libraryRecords } from "./evidence/library.ts";
+import { conceptMatches, localSupport, parallelTerms, routeQuery, wantsDecision } from "./evidence/query.ts";
+import { type Assessment, docAnchor } from "./evidence/types.ts";
 import { checkCharRange, decodeStrict, type Outline, parseOutline } from "./extract.ts";
 import { hasPages } from "./extractors.ts";
 import type { Host } from "./host.ts";
@@ -32,7 +44,7 @@ import type { DocKind } from "./reducers/library.ts";
 import { readCursor } from "./replay.ts";
 import { candidateDepth, resultLimit, SEARCH_CANDIDATES } from "./search-budget.ts";
 import { readState } from "./state.ts";
-import { libraryMatches, phrasesOnly } from "./tokenize.ts";
+import { checkQuery, keywordCoverage, libraryMatches, phrasesOnly } from "./tokenize.ts";
 import { checkQueryObject, isPlainObject } from "./validation.ts";
 import { KERNEL_MAX_DIMS } from "./vector-kernel.ts";
 import { eligibleKey, keyOf, scanVectors, type VectorKey } from "./vectors.ts";
@@ -53,6 +65,7 @@ export type SearchQuery = {
   maxTier: Tier;
   /** Searched independently and then fused. A blank or punctuation-only query has no rank list. */
   queries: readonly string[];
+  intentQuestion?: string;
   /** Default 8 for passages and 20 for documents. */
   limit?: number;
   docKinds?: readonly DocKind[];
@@ -109,7 +122,7 @@ type SearchAlso = { docId: string; source: string };
  * dropped counts unreadable candidates. In passage mode they occupy slots without backfill; in document mode they
  * count even outside the limit. Rejected state candidates and duplicate copies are not drops.
  */
-export type SearchResult = {
+export type SearchResult = Assessment & {
   hits: SearchHit[];
   stale: boolean;
   dropped: number;
@@ -120,13 +133,25 @@ export type SearchResult = {
 export type SemanticReport = { applied: true; candidates: number } | { applied: false; reason: string };
 
 // Keep the internal slot list off the public result and let it expire with that result.
-const unreadableSlots = new WeakMap<SearchResult, readonly number[]>();
+const localEvidence = new WeakSet<SearchResult>();
+const ungrounded = new WeakSet<SearchHit>();
+export function mayRerank(hit: SearchHit) {
+  return !ungrounded.has(hit);
+}
+export function usesPrivateEvidence(result: SearchResult): boolean {
+  return localEvidence.has(result);
+}
+const unreadableSlots = new WeakMap<SearchResult, { slots: readonly number[]; empty?: Assessment }>();
 
 /** Re-limit the same snapshot without I/O; unreadable passages still occupy slots. */
 export function limitSearchResult(result: SearchResult, limit: number): SearchResult {
-  const slots = unreadableSlots.get(result);
+  const unreadable = unreadableSlots.get(result);
+  const slots = unreadable?.slots;
   const dropped = slots === undefined ? result.dropped : slots.filter((slot) => slot < limit).length;
   return {
+    ...(result.confident === false && { confident: false }),
+    ...(result.evidence && { evidence: result.evidence }),
+    ...(limit === dropped && unreadable?.empty),
     hits: result.hits.slice(0, slots === undefined ? limit : limit - dropped),
     stale: result.stale,
     dropped,
@@ -147,14 +172,27 @@ export function storeSearch(ctx: CallContext, query: SearchQuery): SearchResult 
   if (q.syncIndex) catchUpIndex(ctx);
   ctx.observers?.search?.afterSync?.();
 
+  const asked = query.intentQuestion ? routeQuery([query.intentQuestion]) : undefined;
+  const base = wantsDecision(asked) || asked?.intent === "presence" ? asked : routeQuery(query.queries);
+  const route = base && libraryAliases(ctx, q, base);
+  const ledger = route && libraryRecords(ctx, q, route);
+  const resolved = route && resolve(ledger?.records ?? [], route);
+  if (route && route.intent !== "lookup") {
+    q.matches = [wantsDecision(route) ? [] : conceptMatches(route)];
+    if (wantsDecision(route)) q.titles = [];
+  }
   const index = readIndex(ctx, (db) => ({
-    ...readCandidates(db, q, onWindows(ctx)),
+    ...readCandidates(db, q, onWindows(ctx), resolved),
+    failed: hasFailed(db, q, onWindows(ctx)),
     semantic: q.semantic === undefined || "skipped" in q.semantic ? null : readSemantic(db, ctx, q, q.semantic),
   }));
   ctx.observers?.search?.afterIndexRead?.();
 
   const semantic = index.found?.semantic;
-  const fused = fuse(index.found?.lists ?? [], semantic?.applied ? semantic.candidates : []);
+  const fused = fuse(
+    index.found?.lists ?? [],
+    semantic?.applied && (!route || route.intent === "lookup") ? semantic.candidates : [],
+  );
 
   const checked = checkAgainstState(ctx, q, fused);
   ctx.observers?.search?.afterStateRead?.();
@@ -176,8 +214,96 @@ export function storeSearch(ctx: CallContext, query: SearchQuery): SearchResult 
   const stale = index.staleAgainst(checked.cursor, checked.journalId);
   const report = semanticReport(q.semantic, semantic);
   const result: SearchResult = { hits, stale, dropped, ...(report === undefined ? {} : { semantic: report }) };
+  const vector =
+    semantic?.applied === true &&
+    query.queries.every(
+      (q) => /^(?:\p{Script=Han}{1,4}|[a-z]{2,})$/iu.test(q) && routeQuery([q])?.intent === "lookup",
+    ) &&
+    (!route || route.intent === "lookup") &&
+    semantic.candidates.some(
+      (c) =>
+        (c.similarity ?? 0) >= VECTOR_MIN &&
+        hits.some((h) => !h.matchedQueries.length && h.docId === c.docId && h.ordinal === c.ordinal),
+    );
+  if (resolved && ledger) {
+    const changed = checked.cursor.seq !== ledger.head?.seq || checked.journalId !== ledger.head.journalId;
+    if (changed && (resolved.chain.length || resolved.route.learned)) {
+      result.hits = [];
+      Object.assign(result, assessment(resolve([], base ?? resolved.route), [], false, true));
+    } else {
+      const mentions = hits.map((hit) => ({
+        source: docAnchor(hit.docId, hit.version, hit.start, hit.end),
+        text: [
+          ...hit.headings,
+          hit.text,
+          ...(hit.titleMatch || q.titles.includes(normalizeTitle(hit.title)) ? [hit.title] : []),
+        ].join("\n"),
+      }));
+      const direct = resolved.ranked.length > 0;
+      const qualified = mentions.map((m, i) =>
+        Boolean(hits[i]?.matchedQueries.length && localSupport(resolved.route, m.text) >= LOCAL_MIN),
+      );
+      const strong = qualified.includes(true);
+      if (strong && !direct && !semantic?.applied)
+        hits.forEach((hit, i) => {
+          if (!qualified[i]) ungrounded.add(hit);
+        });
+      const split =
+        !direct &&
+        !strong &&
+        parallelTerms(
+          resolved.route,
+          mentions.map((m) => m.text),
+        );
+      const supported =
+        (direct && wantsDecision(resolved.route)) || (hits.length > 0 && (direct || strong || vector || split));
+      if (split) resolved.missing.push("all terms in one passage");
+      let coverage: { best: number; total: number } | undefined;
+      if (supported && vector && !strong && !direct && !split) resolved.missing.push("lexical or concept support");
+      if (!supported) {
+        result.hits = [];
+        if (resolved.route.intent === "lookup" && mentions.length) {
+          const gap = keywordCoverage(
+            resolved.route.topic,
+            mentions.map((m) => m.text),
+          );
+          if (gap) coverage = { best: gap.best, total: gap.total };
+          if (gap?.missing.length) resolved.missing = gap.missing.slice(0, 4);
+        }
+      }
+      Object.assign(
+        result,
+        assessment(
+          resolved,
+          mentions,
+          supported,
+          ledger.unreadable || stale || dropped > 0 || (!supported && index.found?.failed === true),
+        ),
+      );
+      if (result.evidence && coverage) result.evidence.coverage = coverage;
+      if (split || resolved.route.learned || resolved.chain.some((r) => r.tier !== "open")) localEvidence.add(result);
+    }
+  }
+  if (!resolved && !hits.length)
+    Object.assign(result, literalAbsence(query.queries, stale || dropped > 0 || index.found?.failed === true));
+  if (!resolved && query.queries.length > 1) {
+    const rejected = unsupportedAlternatives(
+      query.queries,
+      hits.filter((hit) => hit.matchedQueries.length).map((hit) => [...hit.headings, hit.text, hit.title].join("\n")),
+      stale || dropped > 0 || index.found?.failed === true,
+    );
+    if (rejected?.evidence && vector) {
+      rejected.evidence.status = "partial";
+      rejected.evidence.missing = ["lexical or concept support"];
+      Object.assign(result, rejected);
+    } else if (rejected) Object.assign(result, rejected, { hits: [] });
+  }
   if (index.found?.overflow) result.moreCandidates = true;
-  if (q.group === undefined) unreadableSlots.set(result, droppedSlots);
+  if (q.group === undefined && droppedSlots.length)
+    unreadableSlots.set(result, {
+      slots: droppedSlots,
+      ...(resolved && !result.evidence && { empty: assessment(resolved, [], false, true) }),
+    });
   return result;
 }
 
@@ -197,6 +323,7 @@ const SEARCH_FIELDS: ReadonlySet<string> = new Set([
   "scopes",
   "maxTier",
   "queries",
+  "intentQuestion",
   "limit",
   "docKinds",
   "folder",
@@ -255,6 +382,7 @@ function checkSearchQuery(query: unknown): CheckedSearch {
   const scopes = checkScopes(fields.scopes);
   const maxTier = checkTier(fields.maxTier);
   const { queries, ...options } = checkSearchFields(fields);
+  if (fields.intentQuestion !== undefined) checkQuery(fields.intentQuestion);
   const matches = Array.from(queries, libraryMatches);
   const syncIndex = fields.syncIndex === undefined ? true : fields.syncIndex;
   if (typeof syncIndex !== "boolean") throw invalidArgument("syncIndex must be a boolean");
@@ -304,6 +432,7 @@ function catchUpIndex(ctx: CallContext): void {
 }
 
 type Candidate = {
+  similarity?: number;
   chunkId: number;
   scope: string;
   docId: string;
@@ -321,12 +450,38 @@ type Candidate = {
  * counts enter SQL text. Use all/get here: run() returns last_insert_rowid, which may exceed Number's safe range after
  * FTS5 writes. Chunk IDs and offsets are safe.
  */
-function readCandidates(db: DatabaseSync, q: CheckedSearch, windows: boolean) {
+function readCandidates(db: DatabaseSync, q: CheckedSearch, windows: boolean, resolved?: Resolution) {
   const { sql, filters } = candidateSql(q, windows);
   const statement = db.prepare(sql);
   const extra = new Set<number>();
   const lists = q.matches.map((matches) => {
     const ranked = new Map<number, Candidate>();
+    if (resolved?.ranked.length) {
+      const entry =
+        db.prepare(`SELECT c.chunk_id,c.scope,c.doc_id,c.ordinal,c.start_byte,c.end_byte,c.section,d.version,d.text_hash,d.outline_hash
+       FROM chunks c JOIN docs d USING(scope,doc_id)
+       WHERE c.scope=? AND c.doc_id=? AND d.version=? AND c.start_byte<=? AND c.end_byte>? ORDER BY c.ordinal LIMIT 1`);
+      for (const { source, scope } of resolved.ranked) {
+        if (!("doc" in source)) continue;
+        const row = entry.get(scope, source.doc, source.version, source.start, source.start);
+        if (row) ranked.set(Number(row.chunk_id), candidateOf(row));
+        if (ranked.size === q.perQuery) break;
+      }
+    }
+    if (resolved && resolved.route.intent !== "lookup" && matches.length > 1) {
+      const groups = matches.map((match) => statement.all(match, ...filters));
+      for (let i = 0; i <= q.perQuery; i++)
+        for (const group of groups) {
+          const row = group[i];
+          if (!row || ranked.has(Number(row.chunk_id))) continue;
+          if (ranked.size === q.perQuery) {
+            extra.add(Number(row.chunk_id));
+            return [...ranked.values()];
+          }
+          ranked.set(Number(row.chunk_id), candidateOf(row));
+        }
+      return [...ranked.values()];
+    }
     for (const match of matches) {
       for (const row of statement.all(match, ...filters)) {
         const id = Number(row.chunk_id);
@@ -351,7 +506,7 @@ function candidateSql(q: CheckedSearch, windows: boolean): { sql: string; filter
   const { sql: eligible, params } = eligibleDocuments("c.scope", q, windows);
   const sql = `SELECT c.chunk_id, c.scope, c.doc_id, c.ordinal, c.start_byte, c.end_byte, c.section,
        d.version, d.text_hash, d.outline_hash,
-       bm25(chunk_fts, ${BM25_WEIGHTS.join(", ")}) AS score
+       (CASE WHEN c.noise THEN 0.02 ELSE 1 END) * bm25(chunk_fts, ${BM25_WEIGHTS.join(", ")}) AS score
   FROM chunk_fts
   JOIN chunks c ON c.chunk_id = chunk_fts.rowid
   JOIN docs d ON d.scope = c.scope AND d.doc_id = c.doc_id
@@ -379,6 +534,14 @@ function eligibleDocuments(
    AND d.tier IN (${placeholders(tiers.length)})${kindFilter}${folder === null ? "" : `\n      AND ${folder.sql}`}`,
     params: [...q.scopes, ...tiers, ...(q.docKinds ?? []), ...(folder?.params ?? [])],
   };
+}
+
+function hasFailed(db: DatabaseSync, q: CheckedSearch, windows: boolean) {
+  const { sql, params } = eligibleDocuments("d.scope", q, windows);
+  return (
+    db.prepare(`SELECT 1 FROM docs d WHERE (status='failed' OR history_failed>0) AND ${sql} LIMIT 1`).get(...params) !==
+    undefined
+  );
 }
 
 function candidateOf(row: Record<string, unknown>): Candidate {
@@ -426,9 +589,9 @@ function readSemantic(
        FROM chunks c JOIN docs d ON d.scope = c.scope AND d.doc_id = c.doc_id
       WHERE c.scope = ? AND c.doc_id = ? AND c.ordinal = ?`,
   );
-  const candidates = scanned.chunks.flatMap(({ scope, docId, ordinal }) => {
+  const candidates = scanned.chunks.flatMap(({ scope, docId, ordinal, score }) => {
     const row = chunk.get(scope, docId, ordinal);
-    return row === undefined ? [] : [candidateOf(row)];
+    return row === undefined ? [] : [{ ...candidateOf(row), similarity: score * scanned.inverseQueryNorm }];
   });
   return { applied: true, candidates };
 }

@@ -54,7 +54,7 @@ export const TOOL_DEFINITIONS = deepFreeze([
   {
     name: "library_search",
     description:
-      'Search saved documents with query. Top hits include context (context.in indexes hits). Use group "document" for a list.',
+      'Search saved documents. A single query can return bilingual facets and a decision chain in evidence. Verify sources with library_read. Check confident and missing evidence. Use group "document" for a list.',
     inputSchema: {
       type: "object",
       properties: {
@@ -68,9 +68,9 @@ export const TOOL_DEFINITIONS = deepFreeze([
         },
         question: {
           type: "string",
-          description: "Optional ranking question. Also works alone.",
+          description: "Original question for intent and ranking. Also works alone.",
         },
-        group: { type: "string", enum: ["document"], description: "Rank documents, never cut by score." },
+        group: { type: "string", enum: ["document"], description: "Return matching documents." },
         deep: {
           type: "boolean",
           description: `Recall ${candidateDepth(true)} candidates per list instead of ${candidateDepth(false)}.`,
@@ -189,7 +189,8 @@ export const TOOL_DEFINITIONS = deepFreeze([
   },
   {
     name: "session_search",
-    description: "Find prior work or decisions with query. Omit search terms to list recent sessions.",
+    description:
+      "Find prior work with query. Verify evidence chains with session_read. A false confident flag means support is insufficient. Omit search terms to list recent sessions.",
     inputSchema: {
       type: "object",
       properties: {

@@ -13,7 +13,7 @@ test("boilerplate and repeated paths cannot displace a decision, raw sources sta
   const ranks = [rank("决策记录"), rank("wrapper_run.log")];
   t.diagnostic(JSON.stringify({ noiseTop1: ranks.filter((id) => id === signal).length, total: 2 }));
   assert.match(store.readSection({ ...view, docId: template }).text, /日期/);
-  assert.equal(store.readSection({ ...view, docId: log }).text, (noise + "\n").repeat(40));
+  assert.equal(store.readSection({ ...view, docId: log }).text, `${noise}\n`.repeat(40));
   assert.deepEqual(ranks, [signal, signal]);
   const found = store.searchSessions({ queries: ["wrapper_run.log"], limit: 1 });
   assert.ok(found.mode === "hits" && found.hits[0]?.excerpt.includes("exit code"));
@@ -60,7 +60,7 @@ test("versioned verbatim evidence, scoped aliases and directed revisions survive
       [two.id, "active"],
     ],
   );
-  assert.equal(rows[0]?.source.start, Buffer.byteLength(prefix));
+  assert.equal(rows[0]?.source.start, Buffer.byteLength(prefix.replace("\r\n", "\n")));
   for (const row of rows) {
     const anchor = row.source;
     assert.ok("doc" in anchor);
@@ -85,7 +85,14 @@ test("versioned verbatim evidence, scoped aliases and directed revisions survive
   const next = open(t, home);
   next.syncIndex();
   assert.deepEqual(inspect(next), rows);
-  next.setDocumentDeleted({ scope: "user", docId: first.docId, deleted: true, entry: "test" });
+  next.setDocumentDeleted({
+    maxTier: "personal",
+    actor: "human",
+    scope: "user",
+    docId: first.docId,
+    deleted: true,
+    entry: "test",
+  });
   assert.deepEqual(inspect(next), []);
   assert.deepEqual(next.search({ ...view, queries: ["蓝色端口"], syncIndex: false }).hits, []);
 });

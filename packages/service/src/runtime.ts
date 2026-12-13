@@ -9,6 +9,7 @@ import {
   type CompactResult,
   type EmbedOn,
   embedSettings,
+  evidenceSettings,
   type Host,
   isoTime,
   nudgeStore,
@@ -19,6 +20,7 @@ import {
   StoreError,
   type SyncIndexResult,
   sessionRoots,
+  syncEvidence,
   syncVectors,
   vectorFit,
 } from "@agent-whisker/core";
@@ -156,6 +158,7 @@ async function serve(host: Host, home: string, paths: ServicePaths, timing: Timi
     sessions: { line: null, rounds: 0, sinceMs: 0, runSinceMs: 0 },
     vectors: { line: null, rounds: 0, sinceMs: 0, runSinceMs: 0 },
   };
+  const evidenceCursor = {};
   let vectorWorkLeft = false;
   const vectorsResting = (nowMs: number): boolean => {
     const last = state.lastVectors;
@@ -163,6 +166,32 @@ async function serve(host: Host, home: string, paths: ServicePaths, timing: Timi
   };
   const round = async (): Promise<void> => {
     state = runRound(host, home, paths, state, timing, attempts, halves);
+    const settings = evidenceSettings(host.env);
+    const previous = state.lastEvidence;
+    const retry =
+      previous?.state !== "failed" || host.now() < previous.atMs || host.now() - previous.atMs >= timing.vectorRetryMs;
+    if (settings.state === "on" && settings.background && !state.lastError && retry && !signal?.aborted) {
+      try {
+        const result = await syncEvidence(host, (step) => stepInStore(home, timing, step), {
+          limit: 2,
+          signal,
+          cursor: evidenceCursor,
+        });
+        state = { ...state, lastEvidence: { ...result, atMs: host.now() } };
+      } catch {
+        state = {
+          ...state,
+          lastEvidence: {
+            state: "failed",
+            scanned: 0,
+            proposed: 0,
+            reason: "evidence store step failed",
+            atMs: host.now(),
+          },
+        };
+      }
+      publish(paths, state);
+    }
     ({ state, vectorWorkLeft } =
       state.lastError === null && !vectorsResting(host.now())
         ? await vectorHalf(host, home, paths, state, timing, halves.vectors)
@@ -183,7 +212,7 @@ async function serve(host: Host, home: string, paths: ServicePaths, timing: Timi
     const lastRun = state.lastRunMs ?? state.startedMs;
     const nudged = nudge !== null && nudge !== seenNudge;
     const idle = now - lastRun >= idleMs || now < lastRun;
-    if (!nudged && !idle && !vectorWorkLeft) continue;
+    if (!nudged && !idle && !vectorWorkLeft && (state.lastError || state.lastEvidence?.state !== "paused")) continue;
     seenNudge = nudge;
     await round();
   }
@@ -263,6 +292,19 @@ function runRound(
  * such a command replaces them; vectors of other revisions of the code are replaced, since an upgrade is no
  * disagreement. A request that does not answer holds the next round up to its deadline (120 s).
  */
+function stepInStore<T>(
+  home: string,
+  { agents, observers }: Pick<Timing, "agents" | "observers">,
+  step: (store: Store) => T,
+) {
+  const store = openStore({ observers, home, check: false, yieldCheck: false, agents });
+  try {
+    return step(store);
+  } finally {
+    store.close();
+  }
+}
+
 async function vectorHalf(
   host: Host,
   home: string,
@@ -273,15 +315,8 @@ async function vectorHalf(
 ): Promise<{ state: ServiceState; vectorWorkLeft: boolean }> {
   const settings = embedSettings(host.env);
   if (settings.state !== "on") return { state: previous, vectorWorkLeft: false };
-  const { observers, agents, signal } = timing;
-  const withStore = <T>(step: (store: Store) => T): T => {
-    const store = openStore({ observers, home, check: false, yieldCheck: false, agents });
-    try {
-      return step(store);
-    } finally {
-      store.close();
-    }
-  };
+  const { signal } = timing;
+  const withStore = <T>(step: (store: Store) => T) => stepInStore(home, timing, step);
   let pending = { documents: 0, chunks: 0 };
   let report: Omit<RecordedVectors, "atMs">;
   try {

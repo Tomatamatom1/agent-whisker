@@ -10,6 +10,7 @@ import {
   EXTRACT_ENV,
   EXTRACTOR_PROGRAMS,
   embedSettings,
+  evidenceSettings,
   HARNESSES,
   type HarnessStatus,
   type Host,
@@ -203,6 +204,16 @@ export const doctorCommand: Command = {
       ...(stored.read ? { key: { kept: stored.kept !== null, origin: stored.kept?.origin ?? null } } : {}),
     });
     checks.push(await embedCheck(ctx));
+    const evidence = evidenceSettings(ctx.host.env);
+    if (evidence.state !== "off")
+      checks.push({
+        id: "evidence",
+        status: evidence.state === "refused" ? "warn" : "ok",
+        detail:
+          evidence.state === "refused"
+            ? evidence.reason
+            : `configured for ${evidence.maxTier} documents, background ${evidence.background ? "on" : "off"} (configuration only)`,
+      });
     if (ctx.host.env[EXTRACT_ENV.url]?.trim() || ctx.host.env[EXTRACT_ENV.enabled]?.trim()) {
       const extract = await probeExtract(ctx.host);
       checks.push({

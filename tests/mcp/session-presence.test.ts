@@ -302,11 +302,9 @@ test("an index old enough to matter says so, a fresh one says nothing", async (t
 test("a query that matched few of its CJK words is named", async (t) => {
   const lib = sessions(t, [{ said: [["assistant", "我们复制了文件，然后检查了日志。"]] }]);
   const answer = await search(t, lib, { queries: ["复制延迟告警"] });
-  assert.equal(answer.hits.length, 1);
-  assert.equal(
-    answer.note,
-    "queries [0] matched few of their CJK words in these hits; if the sessions are mostly in another language, add keyword queries in that language.",
-  );
+  assert.equal(answer.hits.length, 0);
+  assert.ok("confident" in answer && answer.confident === false);
+  assert.match(answer.note ?? "", /insufficient/i);
 });
 
 test("a search of a subagent session counts its tool entries, and a child's tool entry needs both widenings", async (t) => {

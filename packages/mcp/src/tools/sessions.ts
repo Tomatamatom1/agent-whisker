@@ -23,6 +23,7 @@ import {
   NAMED_DOCUMENTS,
   namedPaths,
 } from "./document-sessions.ts";
+import { evidenceFields } from "./evidence.ts";
 import { GREP_DEADLINE_MS, grepCutNote, stoppedNote } from "./grep.ts";
 import { libraryLine } from "./other-store.ts";
 import { noticeOf, type ShownItem, shapeItem } from "./session-entries.ts";
@@ -136,7 +137,14 @@ export function runSessionTool(
   const line =
     listing || args.session !== undefined || args.parent !== undefined
       ? {}
-      : { library_search: libraryLine(store, args.queries as string[], cwd) };
+      : {
+          library_search: libraryLine(
+            store,
+            args.queries as string[],
+            cwd,
+            args.max_excerpt_bytes as number | undefined,
+          ),
+        };
   const synced = found.syncedMs === null ? null : isoTime(found.syncedMs);
   const searched = found.mode === "sessions" ? null : found;
   const empty = searched !== null && (searched.mode === "hits" ? searched.hits : searched.groups).length === 0;
@@ -171,7 +179,12 @@ export function runSessionTool(
             : empty
               ? missNote(args, outside, off)
               : outsideNote(outside),
-      searched?.weakCjk === undefined
+      searched?.evidence?.status === "partial"
+        ? "Only part of the question has evidence. Check evidence.missing."
+        : searched?.evidence?.status === "insufficient"
+          ? "Evidence is insufficient for this query."
+          : null,
+      searched?.weakCjk === undefined || empty
         ? null
         : `queries [${searched.weakCjk.join(", ")}] matched few of their CJK words in these hits; if the sessions are mostly in another language, add keyword queries in that language.`,
       found.syncedMs === null ? null : staleNote(now - found.syncedMs),
@@ -185,7 +198,10 @@ export function runSessionTool(
       sessions: shortTitles(found.sessions).map(listedOf),
     };
   }
-  const more = found.more === undefined ? {} : { more: found.more };
+  const more = {
+    ...evidenceFields(found, args.max_excerpt_bytes as number | undefined),
+    ...(found.more === undefined ? {} : { more: found.more }),
+  };
   // Sessions found by their title alone come after those of the hits, marked, with no hit of their own.
   const titled = (found.titled ?? []).map(listedOf);
   if (found.mode === "groups") {

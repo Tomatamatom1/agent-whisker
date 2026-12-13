@@ -107,6 +107,40 @@ CREATE INDEX locations_current ON locations(max_tier, device, scope, path) WHERE
 
 CREATE INDEX locations_fold ON locations(max_tier, device, scope, path_fold) WHERE until_seq IS NULL;
 
+CREATE TABLE evidence_records(
+ max_tier TEXT NOT NULL, scope TEXT NOT NULL, id TEXT NOT NULL,
+ seq INTEGER NOT NULL, at_ms INTEGER NOT NULL, tier TEXT NOT NULL, doc_id TEXT NOT NULL,
+ version TEXT NOT NULL, start_byte INTEGER NOT NULL, end_byte INTEGER NOT NULL,
+ quote_hash TEXT NOT NULL, topic_key TEXT NOT NULL,
+ fact TEXT NOT NULL CHECK(json_valid(fact)), origin TEXT NOT NULL,
+ PRIMARY KEY(max_tier,scope,id)
+) WITHOUT ROWID, STRICT;
+
+CREATE INDEX evidence_topics ON evidence_records(max_tier,scope,topic_key);
+
+CREATE TABLE concepts(
+ max_tier TEXT NOT NULL, scope TEXT NOT NULL, topic TEXT NOT NULL,
+ PRIMARY KEY(max_tier,scope,topic)
+) WITHOUT ROWID, STRICT;
+
+CREATE TABLE concept_aliases(
+ max_tier TEXT NOT NULL, scope TEXT NOT NULL, alias TEXT NOT NULL, topic TEXT NOT NULL, record_id TEXT NOT NULL,
+ PRIMARY KEY(max_tier,scope,alias,topic,record_id)
+) WITHOUT ROWID, STRICT;
+
+CREATE TABLE evidence_edges(
+ max_tier TEXT NOT NULL, scope TEXT NOT NULL, newer TEXT NOT NULL, older TEXT NOT NULL,
+ relation TEXT NOT NULL CHECK(relation IN ('supersedes','reaffirms','refines','reconsiders','contradicts')),
+ PRIMARY KEY(max_tier,scope,newer)
+) WITHOUT ROWID, STRICT;
+
+CREATE INDEX evidence_incoming ON evidence_edges(max_tier,scope,older);
+
+CREATE TABLE evidence_scans(
+ max_tier TEXT NOT NULL, scope TEXT NOT NULL, scan TEXT NOT NULL,
+ PRIMARY KEY(max_tier,scope,scan)
+) WITHOUT ROWID, STRICT;
+
 CREATE TABLE index_meta(
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -115,6 +149,7 @@ CREATE TABLE index_meta(
 CREATE TABLE sync(
   id       INTEGER PRIMARY KEY CHECK(id = 1),
   build_id TEXT NOT NULL,      -- names this build: 16 hex characters, new each time the index is wiped
+  generation INTEGER NOT NULL DEFAULT 0,
   high_seq INTEGER NOT NULL,   -- the newest journal seq a sync started from, or -1
   done_seq INTEGER NOT NULL    -- the newest journal seq a sync completed, or -1
 ) STRICT;
@@ -132,8 +167,12 @@ CREATE TABLE docs(
   status       TEXT NOT NULL CHECK(status IN ('indexed','failed')),
   note         TEXT,                  -- the error code when status is 'failed'
   chunks       INTEGER NOT NULL,
+  history_count  INTEGER NOT NULL DEFAULT 0,
+  history_failed INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(scope, doc_id)
 ) WITHOUT ROWID, STRICT;
+
+CREATE INDEX failed_docs ON docs(scope) WHERE status='failed' OR history_failed>0;
 
 CREATE TABLE chunks(
   chunk_id   INTEGER PRIMARY KEY,     -- also the chunk's rowid in chunk_fts
@@ -143,6 +182,7 @@ CREATE TABLE chunks(
   start_byte INTEGER NOT NULL,
   end_byte   INTEGER NOT NULL,
   section    INTEGER NOT NULL,
+  noise      INTEGER NOT NULL DEFAULT 0,
   UNIQUE(scope, doc_id, ordinal)
 ) STRICT;
 
@@ -150,3 +190,27 @@ CREATE VIRTUAL TABLE chunk_fts USING fts5(
   terms, pairs, h_terms, h_pairs,
   content='', contentless_delete=1, tokenize='unicode61'
 );
+
+CREATE TABLE doc_units(
+  unit_id INTEGER PRIMARY KEY,
+  scope TEXT NOT NULL, doc_id TEXT NOT NULL, version TEXT NOT NULL,
+  text_hash TEXT NOT NULL, seq INTEGER NOT NULL,
+  start_byte INTEGER NOT NULL CHECK(start_byte >= 0),
+  end_byte INTEGER NOT NULL CHECK(end_byte > start_byte),
+  topic_key TEXT NOT NULL,
+  fact TEXT NOT NULL CHECK(json_valid(fact)),
+  kind TEXT AS (fact ->> 'kind'),
+  stance TEXT AS (fact ->> 'stance'),
+  claim TEXT AS (fact ->> 'claim'),
+  at_ms INTEGER NOT NULL,
+  UNIQUE(scope,doc_id,version,start_byte,topic_key)
+) STRICT;
+
+CREATE INDEX doc_topics ON doc_units(topic_key);
+
+CREATE TABLE unit_aliases(
+  unit_id INTEGER NOT NULL, alias TEXT NOT NULL,
+  PRIMARY KEY(unit_id,alias)
+) WITHOUT ROWID, STRICT;
+
+CREATE INDEX unit_keys ON unit_aliases(alias);

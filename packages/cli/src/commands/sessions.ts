@@ -39,6 +39,8 @@ import {
 import { type GrepMode, PATTERN_OPTIONS, parsePatternArgs, patternArguments } from "../grep-options.ts";
 import { sessionsWait, WAIT_USAGE } from "../session-wait.ts";
 
+import { evidenceLines } from "./evidence.ts";
+
 const FILTER_OPTIONS = {
   parent: { type: "string" },
   session: { type: "string" },
@@ -206,7 +208,7 @@ function search(ctx: CommandContext, args: readonly string[]): number {
         : result.mode === "groups"
           ? { ...result, groups: result.groups.map(sessionJson), ...titled }
           : { ...result, hits: result.hits.map(sessionJson), ...titled };
-    writeResult(ctx, shaped, searchText(result, ctx.cwd, toTerminal(ctx)));
+    writeResult(ctx, shaped, [...searchText(result, ctx.cwd, toTerminal(ctx)), ...evidenceLines(result)]);
     return EXIT.ok;
   });
 }

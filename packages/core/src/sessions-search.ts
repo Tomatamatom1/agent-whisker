@@ -9,9 +9,28 @@ import { shownCall } from "./call-text.ts";
 import type { CallContext } from "./context.ts";
 import { peekKeptSessionsDb, peekSessionsDb } from "./db.ts";
 import { asArgumentCheck, InternalError, invalidArgument, StoreError } from "./errors.ts";
+import {
+  assessment,
+  LOCAL_MIN,
+  limitReport,
+  literalAbsence,
+  resolve,
+  unsupportedAlternatives,
+} from "./evidence/graph.ts";
+import { libraryAliases, libraryRecords } from "./evidence/library.ts";
+import {
+  conceptMatches,
+  localSupport,
+  parallelTerms,
+  type Route,
+  routeQuery,
+  wantsDecision,
+} from "./evidence/query.ts";
+import { sessionRecords } from "./evidence/session.ts";
+import type { Assessment, EvidenceRecord } from "./evidence/types.ts";
 import { densestStart, densestWord, excerptWithin } from "./excerpt.ts";
 import { clipBytes } from "./extract.ts";
-import { registeredProjectPaths } from "./project.ts";
+import { registeredProjectPaths, storeResolveProject } from "./project.ts";
 import { rrfScore } from "./ranking.ts";
 import { CHUNK_FTS_DDL } from "./schema.ts";
 import {
@@ -60,6 +79,7 @@ import {
   CJK_WEAK_COVERAGE,
   cjkCoverage,
   hanCompoundMatch,
+  keywordCoverage,
   MAX_QUERY_BYTES,
   type QueryWord,
   queryWords,
@@ -117,6 +137,7 @@ const SEARCH_FIELDS: ReadonlySet<string> = new Set([
   "subagents",
   "group",
   "projectCwd",
+  "projectEvidence",
   "after",
   "countOutside",
   "file",
@@ -145,6 +166,7 @@ type CheckedSearch = {
   subagents: boolean;
   group: SessionSearchQuery["group"];
   projectCwd: string | undefined;
+  projectEvidence: boolean;
   projectPaths?: string[];
   after?: { lastMs: number; id: string };
   ignored: string[];
@@ -162,11 +184,37 @@ export function storeSearchSessions(ctx: CallContext, query: SessionSearchQuery)
     ...(q.ignored.length === 0 ? {} : { ignored: q.ignored }),
     ...scopeNotes(q, keepToProject(ctx, q)),
   };
+  const base = routeQuery(q.queries);
+  const project =
+    base && q.projectCwd ? storeResolveProject(ctx, { cwd: q.projectCwd, maxTier: "personal" })?.scope : undefined;
+  const route =
+    base && libraryAliases(ctx, { scopes: project ? ["user", project] : ["user"], maxTier: "personal" }, base, true);
+  let history: EvidenceRecord[] = [];
+  if (
+    project &&
+    route &&
+    wantsDecision(route) &&
+    q.projectEvidence &&
+    q.sinceMs === null &&
+    q.untilMs === null &&
+    !q.file &&
+    !q.session &&
+    !q.parent &&
+    (!q.role || q.role === "dialogue")
+  ) {
+    try {
+      history = libraryRecords(ctx, { scopes: [project], maxTier: "personal" }, route).records;
+    } catch (error) {
+      if (!(error instanceof StoreError)) throw error;
+    }
+  }
   const found = withReader(ctx, (db): SessionSearchResult => {
     const syncedMs = usableSyncedMs(db);
     const ready = syncedMs !== null && db !== null;
     if (listing) return { mode: "sessions", syncedMs, ...(ready ? listSessions(db, q) : { sessions: [] }) };
-    const { hits, ...left } = ready ? findEntries(db, q) : { hits: [] };
+    const { hits, ...left } = ready
+      ? findEntries(db, q, route, project, history)
+      : { hits: [], ...(route ? assessment(resolve([], route), [], false, true) : literalAbsence(q.queries, true)) };
     return q.group === "session"
       ? { mode: "groups", syncedMs, groups: groupHits(hits), ...left }
       : { mode: "hits", syncedMs, hits, ...left };
@@ -370,6 +418,8 @@ function checkSearch(query: unknown): CheckedSearch {
     (typeof maxExcerptBytes !== "number" || !Number.isSafeInteger(maxExcerptBytes) || maxExcerptBytes < 0)
   )
     throw invalidArgument("maxExcerptBytes must be a non-negative integer");
+  const projectEvidence = fields.projectEvidence ?? true;
+  if (typeof projectEvidence !== "boolean") throw invalidArgument("projectEvidence must be a boolean");
   const countOutside = fields.countOutside ?? false;
   if (typeof countOutside !== "boolean") throw invalidArgument("countOutside must be a boolean");
   const file = fields.file === undefined ? null : checkFile(fields.file);
@@ -388,6 +438,7 @@ function checkSearch(query: unknown): CheckedSearch {
     group,
     subagents,
     projectCwd,
+    projectEvidence,
     off: [],
     file,
     ...(fields.parent === undefined ? {} : { parent: String(fields.parent) }),
@@ -760,17 +811,39 @@ type Fused = {
 };
 
 /** Fuse complete matches first, then collapse summaries and cap hits before loading excerpts. */
-function findEntries(db: DatabaseSync, q: CheckedSearch): { hits: SessionHit[]; titled?: SessionSummary[] } & LeftOut {
+function findEntries(
+  db: DatabaseSync,
+  q: CheckedSearch,
+  base?: Route,
+  project?: string,
+  history?: EvidenceRecord[],
+): { hits: SessionHit[]; titled?: SessionSummary[] } & LeftOut & Assessment {
   const filter = scopeFilter(db, q, { since: "e.ts_ms", until: "e.ts_ms" });
   const originSql = shownOriginSql(db, "kept");
   const roleFilter = q.role === undefined ? "" : ` AND ${rolePredicate(q.role, originSql)}`;
+  const resolved =
+    base &&
+    sessionRecords(
+      db,
+      base,
+      `${filter.sql}${roleFilter} AND ${SHOWN_ENTRY} AND (${originSql}) IS NULL`,
+      filter.params,
+      project,
+      history,
+    );
+  const route = resolved?.route;
+  const targeted = route && route.intent !== "lookup";
+  if (targeted) {
+    q.matches = [wantsDecision(route) ? null : conceptMatches(route).join(" OR ") || null];
+    q.allMatches = [null];
+  }
   const one = q.session !== undefined;
   const bySession = q.group === "session" && !one;
   const dialogue = q.role === "dialogue";
   // BM25 is negative, better first: a weight below 1 moves a delivery behind a turn of the same score.
   const weight = dialogue ? `(CASE WHEN (${originSql}) IS NULL THEN 1.0 ELSE ${INJECTED_WEIGHT} END) * ` : "";
   const statement = db.prepare(
-    `SELECT e.entry_id, e.ordinal, s.id, ${weight}bm25(entry_fts, 1.0, 1.0, 0.0, 0.0) AS score,
+    `SELECT e.entry_id, e.ordinal, s.id, ${weight}(CASE WHEN e.entry_id IN entry_noise THEN 0.02 ELSE 1 END) * bm25(entry_fts, 1.0, 1.0, 0.0, 0.0) AS score,
             (${originSql}) IS 'summary' AS summary${dialogue ? `, (${originSql}) IS NOT NULL AS injected` : ""}
        FROM entry_fts
        JOIN kept.entries e ON e.entry_id = entry_fts.rowid
@@ -786,7 +859,7 @@ function findEntries(db: DatabaseSync, q: CheckedSearch): { hits: SessionHit[]; 
   // Entries a list left out for their session's room, with the place each would have taken.
   const aside = new Map<number, Fused>();
   const read = new Map<string, Set<number>>();
-  const compounds = q.words.map((words, i) => hanCompoundMatch(q.queries[i] as string, words));
+  const compounds = targeted ? [] : q.words.map((words, i) => hanCompoundMatch(q.queries[i] as string, words));
   // Prefer intact compounds before the cutoff. Both lists share one budget and one vote per entry.
   const ordered = (match: string, query: number, atCap: string[], reach: number) => {
     const params = [...filter.params, JSON.stringify(atCap), reach];
@@ -881,6 +954,23 @@ function findEntries(db: DatabaseSync, q: CheckedSearch): { hits: SessionHit[]; 
   // rank before it.
   for (const entry of fused.values())
     entry.complete ||= full.some((match) => holds.get(match, BigInt(entry.candidate.entryId)) !== undefined);
+  const priority = new Map<number, number>();
+  for (const row of resolved?.ranked ?? []) {
+    if (!("session" in row.source)) continue;
+    const { session, at: ordinal } = row.source;
+    const entryId = resolved?.entries.get(row.id);
+    if (entryId === undefined || priority.has(entryId)) continue;
+    priority.set(entryId, priority.size + 1);
+    read.set(session, (read.get(session) ?? new Set()).add(entryId));
+    fused.set(entryId, {
+      candidate: { entryId, session, ordinal },
+      complete: true,
+      ranks: [priority.size],
+      queries: new Set([0]),
+      injected: false,
+      summary: false,
+    });
+  }
   const ranked = [...fused.values()]
     .map((entry) => ({
       ...entry,
@@ -889,6 +979,7 @@ function findEntries(db: DatabaseSync, q: CheckedSearch): { hits: SessionHit[]; 
     }))
     .sort(
       (a, b) =>
+        (priority.get(a.candidate.entryId) ?? Infinity) - (priority.get(b.candidate.entryId) ?? Infinity) ||
         Number(b.complete) - Number(a.complete) ||
         b.score - a.score ||
         compareText(a.candidate.session, b.candidate.session) ||
@@ -921,7 +1012,7 @@ function findEntries(db: DatabaseSync, q: CheckedSearch): { hits: SessionHit[]; 
     }
   // Sessions found by their title take the places the hits leave, so they never crowd out an entry that matched.
   const room = one ? 0 : q.limit - (bySession ? answered.size : kept.length);
-  const titled = room > 0 ? titleMatches(db, q) : new Set<string>();
+  const titled = room > 0 && !targeted ? titleMatches(db, q) : new Set<string>();
   const payload = db.prepare(
     `SELECT e.role, ${originSql} AS origin, e.ts_ms, e.text, length(e.text) AS chars, s.harness,
             s.native_id, s.cwd, s.title, s.subagent, s.first_ms, s.last_ms, s.entries, f.gone_ms
@@ -942,7 +1033,14 @@ function findEntries(db: DatabaseSync, q: CheckedSearch): { hits: SessionHit[]; 
     const text = String(row.text);
     texts.push(text);
     const notification = taskNotificationOf(harness, role, text);
-    const excerpt = entryExcerpt(harness, role, row.origin, text, q.queries, q.maxExcerptBytes);
+    const excerpt = entryExcerpt(
+      harness,
+      role,
+      row.origin,
+      text,
+      targeted ? route.terms : q.queries,
+      q.maxExcerptBytes,
+    );
     const held = complete ? null : words.filter((word) => holds.get(word.match, BigInt(entryId)) !== undefined);
     const left = summary ? earlier.get(session) : undefined;
     return {
@@ -984,20 +1082,59 @@ function findEntries(db: DatabaseSync, q: CheckedSearch): { hits: SessionHit[]; 
           )
           .all(JSON.stringify(alone), room)
           .map((row) => ({ ...summaryOf(parent, row), titleMatch: true as const }));
-  const weakCjk = q.queries.flatMap((query, index) => {
-    const coverage = kept.flatMap((entry, at) => {
-      const share = entry.queries.has(index) ? cjkCoverage(query, texts[at] ?? "") : null;
-      return share === null ? [] : [share];
-    });
-    return coverage.length > 0 && Math.max(...coverage) < CJK_WEAK_COVERAGE ? [index] : [];
-  });
+  const weakCjk = targeted
+    ? []
+    : q.queries.flatMap((query, index) => {
+        const coverage = kept.flatMap((entry, at) => {
+          const share = entry.queries.has(index) ? cjkCoverage(query, texts[at] ?? "") : null;
+          return share === null ? [] : [share];
+        });
+        return coverage.length > 0 && Math.max(...coverage) < CJK_WEAK_COVERAGE ? [index] : [];
+      });
   const filled =
     hits.length > 0 &&
     hits.every((hit) => hit.matched === undefined) &&
     (bySession ? answered.size >= q.limit : hits.length >= q.limit);
   const outside = q.countOutside && !filled ? countOutside(db, q, originSql) : null;
+  let info: Assessment = {};
+  if (resolved) {
+    const mentions = hits.map((hit, i) => {
+      const text = texts[i] ?? "";
+      return { text, source: { session: hit.session, at: hit.at, start: 0, end: Buffer.byteLength(text) } };
+    });
+    const supported =
+      priority.size > 0 ||
+      mentions.some((m) => localSupport(resolved.route, m.text) >= LOCAL_MIN) ||
+      (resolved.route.intent === "lookup" &&
+        /^[a-z0-9]+(?:\s+[a-z0-9]+){1,2}$/iu.test(resolved.route.topic) &&
+        mentions.some(({ source }) => {
+          const adjacent = mentions.filter(
+            (m) => m.source.session === source.session && Math.abs(m.source.at - source.at) <= 2,
+          );
+          return (
+            adjacent.length > 1 &&
+            keywordCoverage(
+              resolved.route.topic,
+              adjacent.map((m) => m.text),
+            )?.missing.length === 0
+          );
+        }));
+    const split = !supported && parallelTerms(resolved.route, texts);
+    if (split) resolved.missing.push("all terms in one passage");
+    if (hits.length || !titledSessions.length) info = assessment(resolved, mentions, supported || split);
+    if (info.evidence) info.evidence = limitReport(info.evidence, q.maxExcerptBytes);
+    if (!supported && !split) hits.length = 0;
+  } else if (!titledSessions.length) {
+    if (!hits.length) info = literalAbsence(q.queries);
+    const rejected = unsupportedAlternatives(q.queries, texts);
+    if (rejected) {
+      info = rejected;
+      hits.length = 0;
+    }
+  }
   return {
     hits,
+    ...info,
     ...(titledSessions.length === 0 ? {} : { titled: titledSessions }),
     ...(more === 0 ? {} : { more }),
     ...(capped.size === 0 ? {} : { capped: Object.fromEntries(capped) }),

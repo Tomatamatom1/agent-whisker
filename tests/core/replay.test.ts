@@ -661,10 +661,8 @@ test("state rebuilt from an empty derived directory equals the incremental state
   assert.deepEqual(dumpState(home), incremental);
 });
 
-test("the registry and library reducers are the whole roster, and the state reader has no memory methods", (t) => {
-  // cursor.reducers names the replay rules and one reducer per projected stream. Trace has no reducer, and the
-  // retired memory stream has neither a reducer nor reader methods.
-  assert.equal(reducersVersion(REDUCERS), "replay@4 library@5 registry@4");
+test("the roster covers all three streams without exposing the retired memory reader", (t) => {
+  assert.equal(reducersVersion(REDUCERS), "replay@4 library@5 registry@4 trace@1");
   const store = open(t, freshHome(t));
   assert.deepEqual(Object.keys(store.state).sort(), ["document", "documents", "projects"]);
 });

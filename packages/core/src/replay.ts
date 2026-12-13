@@ -32,6 +32,7 @@ export type ReplayEvent = {
   readonly actor: string;
   readonly entry: string;
   readonly payloadText: string;
+  readonly evidenceText: string | null;
 };
 
 /** A reducer may touch only its own stream's tables, and only the rows for this maxTier and scope. */
@@ -241,7 +242,7 @@ function busyOr(error: unknown, file: "state.db" | "journal.db"): unknown {
   return storageFailed(error, file) ?? error;
 }
 
-const EVENT_COLUMNS = "seq, at_ms, scope, tier, stream, kind, subject, actor, entry, payload";
+const EVENT_COLUMNS = "seq, at_ms, scope, tier, stream, kind, subject, actor, entry, payload, evidence";
 
 const CLEARED_ON_REBUILD = STATE_SCHEMA.tables.filter((table) => table !== "cursor");
 
@@ -355,6 +356,7 @@ function eventOfRow(row: Record<string, unknown>): ReplayEvent {
     actor: String(row.actor),
     entry: String(row.entry),
     payloadText: String(row.payload),
+    evidenceText: row.evidence === null ? null : String(row.evidence),
   };
 }
 

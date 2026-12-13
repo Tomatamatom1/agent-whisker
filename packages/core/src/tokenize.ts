@@ -171,7 +171,7 @@ export function phrasesOnly(queries: readonly string[]): boolean {
   return present.length > 0 && present.every((q) => quotedPhrase(q) !== undefined);
 }
 
-function phraseMatch(text: string): string | null {
+export function phraseMatch(text: string): string | null {
   const terms = normalized(text).replace(CJK_RUN, unigrams);
   return CONTENT.test(terms) ? `{terms h_terms} : "${terms.replaceAll('"', '""')}"` : null;
 }
@@ -215,7 +215,7 @@ export function hanCompoundMatch(query: string, words: readonly QueryWord[]): st
     parts.some(({ word }) => SINGLE.test(word)) ||
     parts.map(({ word }) => word).join("") !== text
   )
-    return null;
+    return !quoted && text.length <= 16 ? phraseMatch(text) : null;
   return `{pairs h_pairs} : "${jiebaWords(text).join(" ")}" AND ${phraseMatch(text)}`;
 }
 

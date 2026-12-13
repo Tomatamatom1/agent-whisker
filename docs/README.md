@@ -34,6 +34,8 @@ pages are written in English, each with a Chinese version beside it (`*.zh-CN.md
 
 `search` and `sessions search` take one query per positional argument: up to 8 queries, each at most 1024 UTF-8 bytes. Quote multiple words to make one query, e.g. `agent-whisker search "audit risk"`.
 
+Read [Finding decisions and checking their sources](epistemic-retrieval.md) to define bilingual terms, follow changes and check whether a question has evidence.
+
 ## Guides and design
 
 - Packages: [CLI](../packages/cli/README.md), [MCP](../packages/mcp/README.md), [core](../packages/core/README.md),

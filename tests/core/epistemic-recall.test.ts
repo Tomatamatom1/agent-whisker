@@ -74,7 +74,7 @@ test("the chain beats 210 questions about chunking in each store, at both depths
   for (const entry of chain) {
     const a = entry.source;
     assert.ok("session" in a);
-    const item = store.readSession({ session: a.session, at: a.at }).items[0];
+    const item = store.readSession({ session: a.session, at: a.at, before: 0, after: 0 }).items[0];
     assert.equal(
       Buffer.from(item?.text ?? "")
         .subarray(a.start, a.end)
@@ -87,7 +87,8 @@ test("the chain beats 210 questions about chunking in each store, at both depths
   assert.equal(now.evidence?.chain.length, 3);
   assert.equal(store.searchSessions({ queries: [why], role: "user" }).evidence?.chain.length, 0);
   assert.equal(store.searchSessions({ queries: [why], exceptSession: nativeId }).evidence?.chain.length, 0);
-  assert.equal(store.searchSessions({ queries: [why], until: "2026-04-01T03:32:00Z" }).evidence?.chain.length, 1);
+  assert.equal(store.searchSessions({ queries: [why], until: "2026-04-01T03:31:59Z" }).evidence?.chain.length, 1);
+  assert.equal(store.searchSessions({ queries: [why], until: "2026-04-01T03:32:00Z" }).evidence?.chain.length, 2);
 });
 
 test("a user-defined bilingual concept reaches earlier entries without re-ingest or access outside the view", (t) => {
@@ -111,7 +112,14 @@ test("a user-defined bilingual concept reaches earlier entries without re-ingest
   assert.ok(found.mode === "hits" && found.hits[0]?.excerpt.includes("last hop"));
   assert.equal(found.evidence?.chain[0]?.stance, "rejected");
   assert.deepEqual(store.search({ ...view, maxTier: "open", queries: ["稀疏格路由"] }).hits, []);
-  store.setDocumentDeleted({ scope: "user", docId: doc.docId, entry: "test", deleted: true });
+  store.setDocumentDeleted({
+    maxTier: "personal",
+    actor: "human",
+    scope: "user",
+    docId: doc.docId,
+    entry: "test",
+    deleted: true,
+  });
   const after = store.searchSessions(query);
   assert.ok(after.mode === "hits" && after.hits.length === 0);
 });

@@ -16,15 +16,12 @@ import {
   libraryReducer,
 } from "./reducers/library.ts";
 import { type ProjectRecord, type ProjectsQuery, projectsQuery, registryReducer } from "./reducers/registry.ts";
+import { traceReducer } from "./reducers/trace.ts";
 import { projectAndQuery, projectInWriteTx, type Reducer } from "./replay.ts";
 import { STATE_SCHEMA } from "./schema.ts";
 import { checkQueryObject } from "./validation.ts";
 
-/**
- * The trace stream has no projection. A change to this list, a reducer version, or replay's rules changes
- * cursor.reducers and rebuilds the projection from the journal on the next state read.
- */
-export const REDUCERS: readonly Reducer[] = [registryReducer, libraryReducer];
+export const REDUCERS: readonly Reducer[] = [registryReducer, libraryReducer, traceReducer];
 
 /**
  * Catches up state.db and runs query in the same state.db transaction. Validate parameters before calling, so a

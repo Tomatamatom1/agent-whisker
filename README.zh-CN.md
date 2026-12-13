@@ -132,7 +132,7 @@ agent-whisker tui --page sessions
 {"name":"session_search","arguments":{"query":"upload retry budget","project":true}}
 ```
 
-可选端点在读取时起作用。设置 `AGENT_WHISKER_RERANK_URL` 与 `AGENT_WHISKER_RERANK_MODEL` 后，搜索会用重排服务（以 `/rerank` 结尾的地址）或 Chat Completions 端点（以 `/chat/completions` 结尾的地址）为 `open` 级文档库候选打分；见[重排](packages/core/README.zh-CN.md#重排)。判定 `confident: false` 时，`hits` 为 `[]`，弱候选仅作为定位信息出现在 `more` 中。设置 `AGENT_WHISKER_EXTRACT_URL` 后，`agent-whisker extract` 与 MCP `library_extract` 可从 1–4 个指定 PDF 页或图片中提取带类型的字段。远程提取端点只接收 `open` 文档，本机回环端点还可以接收 `personal` 文档。设置 `AGENT_WHISKER_EMBED_URL` 与 `AGENT_WHISKER_EMBED_MODEL` 后，嵌入端点会把你的文档嵌入一次（`agent-whisker index embed`），也嵌入每一次查询，检索再把最近的段落作为又一个列表加入，这样措辞和查询不同的段落也能找到（[语义检索](packages/core/README.zh-CN.md#语义检索)）。需要在被嵌入的文本前后加固定文字的模型，从 `AGENT_WHISKER_EMBED_QUERY_TEMPLATE` 和 `AGENT_WHISKER_EMBED_PASSAGE_TEMPLATE` 取得，指南里给出了 EmbeddingGemma-2 的写法。下面的命令用本地重排服务做筛选，用 `Clairic-Flash` 做提取：
+检索也可使用可选端点。设置 `AGENT_WHISKER_RERANK_URL` 与 `AGENT_WHISKER_RERANK_MODEL` 后，搜索会用重排服务（以 `/rerank` 结尾的地址）或 Chat Completions 端点（以 `/chat/completions` 结尾的地址）为 `open` 级文档库候选打分；见[重排](packages/core/README.zh-CN.md#重排)。`confident: false` 表示需要核实。若打分后的片段均未过线，`hits` 为 `[]`，`more` 中可能保留低分位置。设置 `AGENT_WHISKER_EXTRACT_URL` 后，`agent-whisker extract` 与 MCP `library_extract` 可从 1–4 个指定 PDF 页或图片中提取带类型的字段。远程提取端点只接收 `open` 文档，本机回环端点还可以接收 `personal` 文档。设置 `AGENT_WHISKER_EMBED_URL` 与 `AGENT_WHISKER_EMBED_MODEL` 后，嵌入端点会把你的文档嵌入一次（`agent-whisker index embed`），也嵌入常规查询，检索再把最近的段落作为又一个列表加入，这样措辞和查询不同的段落也能找到（[语义检索](packages/core/README.zh-CN.md#语义检索)）。需要在被嵌入的文本前后加固定文字的模型，从 `AGENT_WHISKER_EMBED_QUERY_TEMPLATE` 和 `AGENT_WHISKER_EMBED_PASSAGE_TEMPLATE` 取得，指南里给出了 EmbeddingGemma-2 的写法。下面的命令用本地重排服务做筛选，用 `Clairic-Flash` 做提取：
 
 ```sh
 export AGENT_WHISKER_RERANK_URL='http://127.0.0.1:8788/v1/rerank'
@@ -142,6 +142,8 @@ agent-whisker search "upload retry budget"
 export AGENT_WHISKER_EXTRACT_URL='http://127.0.0.1:18093/v1/systemone'
 agent-whisker extract "$DOC_ID" --pages 1,2 --fields '{"invoice_total":{"type":"number"}}' --source-only
 ```
+
+检索可离线运行。用 `agent-whisker search '公理设计'` 查原词、英文对应概念和现行决策，用 `agent-whisker sessions search '为什么没采用按句切块？后来有没有重新考虑？' --project` 追查原始理由和后续复审。[证据指南](docs/epistemic-retrieval.zh-CN.md)介绍原文定位、置信标记和可选的模型提案。
 
 ## 项目边界
 

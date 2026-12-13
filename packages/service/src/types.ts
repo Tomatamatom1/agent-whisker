@@ -1,5 +1,11 @@
 // Extend ServiceState additively so that older readers stay compatible.
-import type { AgentsSetting, OpenStoreOptions, SyncIndexResult, SyncSessionsResult } from "@agent-whisker/core";
+import type {
+  AgentsSetting,
+  ExtractionResult,
+  OpenStoreOptions,
+  SyncIndexResult,
+  SyncSessionsResult,
+} from "@agent-whisker/core";
 
 /**
  * code is core's StoreError category. sinceMs, from the second round of a run of identical failures on, is when the
@@ -44,6 +50,7 @@ export type ServiceState = {
   lastRoundMs?: number;
   lastSessions?: ServiceSessionsReport;
   lastVectors?: RecordedVectors;
+  lastEvidence?: ExtractionResult & { atMs: number };
 };
 
 /**

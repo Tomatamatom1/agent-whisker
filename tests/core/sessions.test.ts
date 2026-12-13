@@ -1914,7 +1914,7 @@ test("upgrading a version one index keeps the public ids for all provider fixtur
     ["heap", "pi-5ae1018ad76a6581"],
   ]);
   for (const [query, id] of expected) assert.equal(hits(env.store, [query])[0]?.session, id);
-  assert.equal(old.prepare("PRAGMA user_version").get()?.user_version, 2);
+  assert.equal(old.prepare("PRAGMA user_version").get()?.user_version, 3);
 });
 
 // Release two collectors only after both read the first pending file; their actual interleaving must match one collection.

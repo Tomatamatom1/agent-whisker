@@ -18,6 +18,9 @@ import {
   withRepairHint,
 } from "./db.ts";
 import { InternalError, StoreError } from "./errors.ts";
+import { harvest, isNoise } from "./evidence/harvest.ts";
+import type { Extracted } from "./evidence/types.ts";
+import { unitWriter } from "./evidence/units.ts";
 import { decodeStrict, parseOutline, sourceStem } from "./extract.ts";
 import { isConverted } from "./extractors.ts";
 import { INDEX_VIEW_REV, indexView, profileText } from "./index-view.ts";
@@ -55,6 +58,8 @@ export type IndexStatus =
       chunks: number;
       failed: { scope: string; docId: string; note: string }[];
       failedTotal: number;
+      units?: number;
+      historyFailed?: number;
       buildId: string;
       high: IndexSnapshot | null;
       done: IndexSnapshot | null;
@@ -246,9 +251,12 @@ export function storeSyncIndex(ctx: CallContext, options?: SyncIndexOptions): Sy
     const applying = batch;
     batch = [];
     batchBytes = 0;
-    const outcomes = inWriteTx(db, () =>
-      applying.map(({ task, prepared }) => applyDocument(statements, registration, task, prepared)),
-    );
+    const outcomes = inWriteTx(db, () => {
+      const changes = applying.map(({ task, prepared }) => applyDocument(statements, registration, task, prepared));
+      if (changes.some((outcome) => outcome !== "skipped" && outcome !== "kind"))
+        db.exec("UPDATE sync SET generation=generation+1 WHERE id=1");
+      return changes;
+    });
     for (const outcome of outcomes) {
       if (outcome === "added" || outcome === "replaced" || outcome === "removed" || outcome === "failed") {
         counts[outcome]++;
@@ -313,7 +321,7 @@ function checkSyncOptions(options: unknown): { rebuild: boolean; batchDocuments:
 /** Counts UTF-16 code units of the four chunk_fts columns, not bytes. */
 function preparedBytes(prepared: Prepared | null): number {
   if (prepared === null || prepared.status === "failed") return 0;
-  let total = 0;
+  let total = prepared.units.reduce((n, u) => n + u.end - u.start, 0);
   for (const chunk of prepared.chunks) {
     total += chunk.terms.length + chunk.pairs.length + chunk.hTerms.length + chunk.hPairs.length;
   }
@@ -349,6 +357,8 @@ function readStatus(db: DatabaseSync, nodeUnicode: string): IndexStatus {
       const count = (sql: string) => Number(db.prepare(sql).get()?.n ?? 0);
       const docs = count("SELECT count(*) AS n FROM docs");
       const chunks = count("SELECT count(*) AS n FROM chunks");
+      const units = count("SELECT count(*) AS n FROM doc_units");
+      const historyFailed = count("SELECT sum(history_failed) AS n FROM docs WHERE history_failed>0");
       const failedTotal = count("SELECT count(*) AS n FROM docs WHERE status = 'failed'");
       const failed = db
         .prepare("SELECT scope, doc_id, note FROM docs WHERE status = 'failed' ORDER BY scope, doc_id LIMIT ?")
@@ -363,6 +373,8 @@ function readStatus(db: DatabaseSync, nodeUnicode: string): IndexStatus {
         chunks,
         failed,
         failedTotal,
+        ...(units > 0 && { units }),
+        ...(historyFailed > 0 && { historyFailed }),
         buildId: sync?.buildId ?? "",
         high: sync?.high ?? null,
         done: sync?.done ?? null,
@@ -421,7 +433,11 @@ function readHead(state: DatabaseSync): StateHead {
  * chunks. extractor only decides whether chunk bodies go through the index view; it is not compared, because it enters
  * the version id.
  */
+type Version = { version: string; textHash: string; seq: number; atMs: number };
 type DesiredDoc = {
+  history: Version[];
+  seq: number;
+  atMs: number;
   scope: string;
   docId: string;
   tier: string;
@@ -443,10 +459,26 @@ type StateRead = StateHead & { desired: DesiredDoc[] };
 function readDesired(ctx: CallContext): StateRead {
   return readState(ctx, (state) => {
     const head = readHead(state);
+    const history = new Map<string, Version[]>();
+    for (const old of state
+      .prepare(`SELECT v.scope,v.doc_id,v.version,v.text_hash,v.seq,v.at_ms
+      FROM versions v JOIN documents d USING(max_tier,scope,doc_id)
+      WHERE v.max_tier='sensitive' AND d.deleted=0 AND v.version<>d.current_version`)
+      .iterate()) {
+      const key = docKey(String(old.scope), String(old.doc_id));
+      const rows = history.get(key) ?? [];
+      rows.push({
+        version: String(old.version),
+        textHash: String(old.text_hash),
+        seq: Number(old.seq),
+        atMs: Number(old.at_ms),
+      });
+      history.set(key, rows);
+    }
     const desired = state
       .prepare(
         `SELECT d.scope, d.doc_id, d.tier, d.doc_kind, d.title, d.source, d.current_version, v.text_hash, v.outline_hash,
-                v.extractor
+                v.extractor,v.seq,v.at_ms
            FROM documents d
            JOIN versions v ON v.max_tier = d.max_tier AND v.scope = d.scope AND v.doc_id = d.doc_id
                           AND v.version = d.current_version
@@ -456,6 +488,9 @@ function readDesired(ctx: CallContext): StateRead {
       .map((r) => ({
         scope: String(r.scope),
         docId: String(r.doc_id),
+        seq: Number(r.seq),
+        atMs: Number(r.at_ms),
+        history: history.get(docKey(String(r.scope), String(r.doc_id))) ?? [],
         tier: String(r.tier),
         docKind: String(r.doc_kind),
         version: String(r.current_version),
@@ -474,6 +509,7 @@ function readDesired(ctx: CallContext): StateRead {
 // ---------------------------------------------------------------------------
 
 type ExistingDoc = {
+  historyCount: number;
   tier: string;
   docKind: string;
   version: string;
@@ -523,7 +559,7 @@ function register(
  * instead of row by row. The caller holds an index.db write transaction.
  */
 function wipeIndex(db: DatabaseSync, s: Statements, revs: IndexRevs, journalId: string): void {
-  db.exec("DELETE FROM docs; DELETE FROM chunks;");
+  db.exec("DELETE FROM docs; DELETE FROM chunks; DELETE FROM unit_aliases; DELETE FROM doc_units;");
   db.exec("INSERT INTO chunk_fts(chunk_fts) VALUES ('delete-all')");
   s.resetSync.run(randomBytes(8).toString("hex"));
   db.exec("DELETE FROM index_meta");
@@ -569,6 +605,7 @@ function* planDocuments(desired: readonly DesiredDoc[], existing: ReadonlyMap<st
 }
 
 type PreparedChunk = {
+  noise: number;
   ordinal: number;
   start: number;
   end: number;
@@ -579,7 +616,9 @@ type PreparedChunk = {
   hPairs: string;
 };
 
-type Prepared = { status: "indexed"; chunks: PreparedChunk[] } | { status: "failed"; note: string };
+type Prepared =
+  | { status: "indexed"; chunks: PreparedChunk[]; historyFailed: number; units: (Extracted & { version: Version })[] }
+  | { status: "failed"; note: string };
 
 /**
  * The file name is left out when empty or equal to the title (PDF and docx without a given title): the same word once
@@ -607,7 +646,19 @@ function prepareDocument(blobs: string, want: DesiredDoc): Prepared {
     const outline = parseOutline(decodeStrict(getBlob(blobs, want.outlineHash)));
     const headings = new Map<number, { terms: string; pairs: string }>();
     const parts = chunkDocument(text, outline);
-    const profile = isConverted(want.extractor) ? profileText(decodeStrict(text)) : null;
+    const raw = decodeStrict(text);
+    const units = harvest(raw).map((row) => ({ ...row, version: want as Version }));
+    let historyFailed = 0;
+    for (const version of want.history) {
+      try {
+        const previous = decodeStrict(getBlob(blobs, version.textHash));
+        for (const row of harvest(previous)) units.push({ ...row, version });
+      } catch (error) {
+        if (!(error instanceof StoreError) || error.code === "StorageFailed") throw error;
+        historyFailed++;
+      }
+    }
+    const profile = isConverted(want.extractor) ? profileText(raw) : null;
     const chunks = parts.map((chunk): PreparedChunk => {
       let heading = headings.get(chunk.section);
       if (heading === undefined) {
@@ -618,6 +669,7 @@ function prepareDocument(blobs: string, want: DesiredDoc): Prepared {
       const stored = decodeStrict(text.subarray(chunk.start, chunk.end));
       const body = tokenizeForIndex(profile === null ? stored : indexView(stored, profile));
       return {
+        noise: Number(isNoise(stored)),
         ordinal: chunk.ordinal,
         start: chunk.start,
         end: chunk.end,
@@ -628,7 +680,7 @@ function prepareDocument(blobs: string, want: DesiredDoc): Prepared {
         hPairs: heading.pairs,
       };
     });
-    return { status: "indexed", chunks };
+    return { status: "indexed", chunks, units, historyFailed };
   } catch (error) {
     if (error instanceof StoreError && error.code !== "StorageFailed") return { status: "failed", note: error.code };
     throw error;
@@ -661,9 +713,22 @@ function applyDocument(s: Statements, registration: IndexRegistration, task: Tas
   deleteChunks(s, task.scope, task.docId);
   const chunks = prepared.status === "indexed" ? prepared.chunks : [];
   for (const chunk of chunks) {
-    const inserted = s.insertChunk.run(task.scope, task.docId, chunk.ordinal, chunk.start, chunk.end, chunk.section);
+    const inserted = s.insertChunk.run(
+      task.scope,
+      task.docId,
+      chunk.ordinal,
+      chunk.start,
+      chunk.end,
+      chunk.section,
+      chunk.noise,
+    );
     s.insertFts.run(Number(inserted.lastInsertRowid), chunk.terms, chunk.pairs, chunk.hTerms, chunk.hPairs);
   }
+  if (prepared.status === "indexed")
+    for (const unit of prepared.units) {
+      const v = unit.version;
+      s.units.add(unit, v.atMs, task.scope, task.docId, v.version, v.textHash, v.seq);
+    }
   s.upsertDoc.run(
     task.scope,
     task.docId,
@@ -674,6 +739,8 @@ function applyDocument(s: Statements, registration: IndexRegistration, task: Tas
     want.outlineHash,
     want.title,
     want.source,
+    want.history.length,
+    prepared.status === "indexed" ? prepared.historyFailed : 0,
     prepared.status,
     prepared.status === "failed" ? prepared.note : null,
     chunks.length,
@@ -689,6 +756,7 @@ function applyDocument(s: Statements, registration: IndexRegistration, task: Tas
 function deleteChunks(s: Statements, scope: string, docId: string): void {
   for (const row of s.chunkIds.all(scope, docId)) s.deleteFts.run(Number(row.chunk_id));
   s.deleteChunks.run(scope, docId);
+  s.units.remove(scope, docId);
 }
 
 /** A changed build_id means the index was wiped; a changed high means a newer sync started. */
@@ -759,6 +827,7 @@ function compareKeys(a: string, b: string): number {
 
 function existingOf(row: Record<string, unknown>): ExistingDoc {
   return {
+    historyCount: Number(row.history_count),
     tier: String(row.tier),
     docKind: String(row.doc_kind),
     version: String(row.version),
@@ -773,6 +842,7 @@ function existingOf(row: Record<string, unknown>): ExistingDoc {
 function sameContent(want: DesiredDoc, have: ExistingDoc): boolean {
   return (
     want.tier === have.tier &&
+    want.history.length === have.historyCount &&
     want.version === have.version &&
     want.textHash === have.textHash &&
     want.outlineHash === have.outlineHash &&
@@ -817,18 +887,20 @@ type Statements = {
   deleteChunks: StatementSync;
   insertChunk: StatementSync;
   insertFts: StatementSync;
+  units: ReturnType<typeof unitWriter>;
 };
 
 function prepareStatements(db: DatabaseSync): Statements {
   try {
-    const docColumns = "scope, doc_id, tier, doc_kind, version, text_hash, outline_hash, title, source";
+    const docColumns =
+      "scope, doc_id, tier, doc_kind, version, text_hash, outline_hash, title, source,history_count,history_failed";
     const statements: Statements = {
       syncRow: db.prepare("SELECT build_id, high_seq FROM sync WHERE id = 1"),
       setHigh: db.prepare("UPDATE sync SET high_seq = ? WHERE id = 1"),
       setDone: db.prepare("UPDATE sync SET done_seq = ? WHERE id = 1"),
       resetSync: db.prepare(
         `INSERT INTO sync(id, build_id, high_seq, done_seq) VALUES (1, ?, -1, -1)
-         ON CONFLICT(id) DO UPDATE SET build_id = excluded.build_id, high_seq = -1, done_seq = -1`,
+         ON CONFLICT(id) DO UPDATE SET build_id = excluded.build_id, generation=0, high_seq = -1, done_seq = -1`,
       ),
       insertMeta: db.prepare("INSERT INTO index_meta(key, value) VALUES (?, ?)"),
       allDocs: db.prepare(`SELECT ${docColumns} FROM docs`),
@@ -836,18 +908,19 @@ function prepareStatements(db: DatabaseSync): Statements {
       deleteDoc: db.prepare("DELETE FROM docs WHERE scope = ? AND doc_id = ?"),
       setKind: db.prepare("UPDATE docs SET doc_kind = ? WHERE scope = ? AND doc_id = ?"),
       upsertDoc: db.prepare(
-        `INSERT INTO docs(${docColumns}, status, note, chunks) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO docs(${docColumns}, status, note, chunks) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(scope, doc_id) DO UPDATE SET tier = excluded.tier, doc_kind = excluded.doc_kind,
            version = excluded.version, text_hash = excluded.text_hash, outline_hash = excluded.outline_hash,
            title = excluded.title, source = excluded.source, status = excluded.status, note = excluded.note,
-           chunks = excluded.chunks`,
+           history_count=excluded.history_count, history_failed=excluded.history_failed, chunks = excluded.chunks`,
       ),
       chunkIds: db.prepare("SELECT chunk_id FROM chunks WHERE scope = ? AND doc_id = ?"),
       deleteFts: db.prepare("DELETE FROM chunk_fts WHERE rowid = ?"),
       deleteChunks: db.prepare("DELETE FROM chunks WHERE scope = ? AND doc_id = ?"),
       insertChunk: db.prepare(
-        "INSERT INTO chunks(scope, doc_id, ordinal, start_byte, end_byte, section) VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO chunks(scope, doc_id, ordinal, start_byte, end_byte, section,noise) VALUES (?, ?, ?, ?, ?, ?,?)",
       ),
+      units: unitWriter(db, true),
       insertFts: db.prepare("INSERT INTO chunk_fts(rowid, terms, pairs, h_terms, h_pairs) VALUES (?, ?, ?, ?, ?)"),
     };
     // FTS5 writes rows into its shadow table chunk_fts_data with rowids above 2^53, and SQLite's last_insert_rowid is

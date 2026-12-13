@@ -166,6 +166,7 @@ type StateFields = {
   lastError: RecordedFailure | undefined;
   lastSessions: RecordedSessions | undefined;
   lastVectors: RecordedVectors | undefined;
+  lastEvidence?: ServiceState["lastEvidence"];
 };
 
 /**
@@ -174,7 +175,9 @@ type StateFields = {
  */
 export function stateFields(state: ServiceState | null): StateFields {
   const value = (state ?? {}) as Record<string, unknown>;
+  const extraction = evidenceOf(value.lastEvidence);
   return {
+    ...(extraction && { lastEvidence: extraction }),
     version: typeof value.version === "string" ? value.version : undefined,
     lastRoundMs: finite(value.lastRoundMs),
     lastError: failureOf(value.lastError, isPlainObject(value.lastError) ? value.lastError.atMs : undefined),
@@ -213,6 +216,17 @@ function sessionsOf(value: unknown): RecordedSessions | undefined {
   if (files === undefined || parsed === undefined || unchanged === undefined || removed === undefined) return undefined;
   if (!strings(value.missing) || (value.off !== undefined && !strings(value.off))) return undefined;
   return { atMs, files, parsed, unchanged, removed, missing: value.missing, off: value.off ?? [] };
+}
+
+function evidenceOf(value: unknown): ServiceState["lastEvidence"] {
+  if (!isPlainObject(value)) return;
+  const { state, reason } = value;
+  if (state !== "done" && state !== "paused" && state !== "failed") return;
+  const atMs = finite(value.atMs),
+    scanned = finite(value.scanned),
+    proposed = finite(value.proposed);
+  if (atMs === undefined || scanned === undefined || proposed === undefined) return;
+  return { atMs, state, scanned, proposed, ...(typeof reason === "string" && { reason }) };
 }
 
 function vectorsOf(value: unknown): RecordedVectors | undefined {

@@ -6,7 +6,7 @@ core 负责本地存储：存储的身份标识、日志、blob、reducer、作�
 
 其他包通过 `src/index.ts` 中的公开 API 打开和查询存储。只有 core 向日志追加事件。留存的会话历史使用另一个单独的权威数据库。`nudgeStore({ home, nowMs })` 更新 `nudgePath(home)` 返回的文件，既不打开存储，也不获取数据库锁。`storeStamp(home)` 只对 `truth/journal.db`、`truth/journal.db-wal`、`truth/sessions.db`、`truth/sessions.db-wal` 和 `run/nudge` 做 `lstat`，返回一个指纹字符串，不打开存储，也不加锁；界面比较前后两个指纹，判断是否需要重新加载。`Host` 有一个可选的惰性字段 `tty`，只有 `tui` 用到它；MCP 服务的 stdio 不受影响。`store.ingestFile` 按[身份规则](../../docs/architecture.zh-CN.md#存储与检索)确定文件对应的文档，返回 `{ docId, version, status, removed, label }`：`status` 是 `added`、`moved`、`updated` 或 `unchanged`；`removed` 表示该文档已被移除（导入从不恢复它）；`label` 是目录和检索结果里显示为 `source` 的内容。
 
-日志有三个流：`library`、`registry` 和 `trace`；前两个有 reducer，`store.state` 读取项目和文档。追加事件时，其他任何流的事件都会被拒绝。一个数据目录要成为存储，需要有文件 `store.lock` 和目录 `maintenance/`，它们不加锁就会被检查（它们就是锁本身和维护请求的队列）；还要有 `truth/`，它只在持有 `store.lock` 的共享锁时才被检查和打开。`probeStore({ home })` 只用 lstat 检查数据目录和前两者，供不能等待锁的调用方使用。`initCreatesStore(home)` 只读地判断 `initStore` 能否在那里创建存储（路径不存在，或是一个空目录）；CLI、MCP 和服务只在它为真时建议 `agent-whisker init`，其他情况原样转述 `NotAStore` 的消息。`openStore` 重建较旧的派生文件，遇到较新的派生文件则以 `StoreTooNew` 拒绝；规则见[存储兼容性](#存储兼容性)。损坏的数据库是 `Corrupt`。存储中的文件或目录无法打开、读取或写入时（权限、磁盘已满、I/O 错误），无论在打开时、在事务中还是作为 `truth/blobs` 下的 blob，都是 `StorageFailed`，details 为 `{ file, sqlite }`，即 SQLite 的扩展错误码或 errno 码；它的消息保留系统给出的原文，不提任何命令，也不会因此重建、删除或重试任何东西。存储布局见[架构](../../docs/architecture.zh-CN.md)。
+日志有三个流：`library`、`registry` 和 `trace`；三个流各有一个 reducer，`store.state` 读取项目和文档。追加事件时，其他任何流的事件都会被拒绝。一个数据目录要成为存储，需要有文件 `store.lock` 和目录 `maintenance/`，它们不加锁就会被检查（它们就是锁本身和维护请求的队列）；还要有 `truth/`，它只在持有 `store.lock` 的共享锁时才被检查和打开。`probeStore({ home })` 只用 lstat 检查数据目录和前两者，供不能等待锁的调用方使用。`initCreatesStore(home)` 只读地判断 `initStore` 能否在那里创建存储（路径不存在，或是一个空目录）；CLI、MCP 和服务只在它为真时建议 `agent-whisker init`，其他情况原样转述 `NotAStore` 的消息。`openStore` 重建较旧的派生文件，遇到较新的派生文件则以 `StoreTooNew` 拒绝；规则见[存储兼容性](#存储兼容性)。损坏的数据库是 `Corrupt`。存储中的文件或目录无法打开、读取或写入时（权限、磁盘已满、I/O 错误），无论在打开时、在事务中还是作为 `truth/blobs` 下的 blob，都是 `StorageFailed`，details 为 `{ file, sqlite }`，即 SQLite 的扩展错误码或 errno 码；它的消息保留系统给出的原文，不提任何命令，也不会因此重建、删除或重试任何东西。存储布局见[架构](../../docs/architecture.zh-CN.md)。
 
 ## 存储兼容性
 
@@ -19,13 +19,17 @@ core 负责本地存储：存储的身份标识、日志、blob、reducer、作�
 
 转换得到的文档（PDF 等）经一个只增词的视图建立索引，使正确拼写的词能搜到被转换器弄坏的文本：TeX 连字字形、词内的软连字符或零宽空格、`inter-\nnational` 这样的行末断词，以及 `pdftotext` 把小型大写词写成的 `W ILD G UARD T EST`（文档含三处这样的字母对时，也会把它们连起来索引：`WILD`、`WILDGUARD`、`WILDGUARDTEST`）。存储文本、字节偏移和命中显示的内容都不变；Markdown 和纯文本按原样索引。该视图有独立的修订号 `INDEX_VIEW_REV`：其规则变更时 `derived/index.db` 重建一次，会话索引不受影响。
 
-文档检索先取包含全部关键词的段落，再用部分匹配补足。含单字词的查询保留 BM25 排序。整条查询加双引号时，按归一化后的连续词序匹配。 对「缓存失效」这类不含空格的中文复合词，文档与会话检索会在截取候选前优先选取词序连续的命中，再用分散命中补足同一份额度。只要连续命中时请加双引号。
+文档检索先取包含全部关键词的段落，再用部分匹配补足。短中文复合词也可以按连续汉字跨分词边界匹配。整条查询加双引号时，按归一化后的连续词序匹配。 对「缓存失效」这类不含空格的中文复合词，文档与会话检索会在截取候选前优先选取词序连续的命中，再用分散命中补足同一份额度。只要连续命中时请加双引号。
+
+## 证据
+
+`store.recordEvidence` 将主张绑定到精确的文档版本和引文。日志的 `trace` 流保存这些标注和模型检查点。`store.inspectEvidence` 将它们与从文档提取的记录汇总。索引会话时，也在保留的条目旁提取记录和别名。`index repair` 在本地重建三个投影。关系方向、置信度检查和限制见[决策历史与证据](../../docs/epistemic-retrieval.zh-CN.md)。
 
 ## 重排
 
 检索用两种请求格式之一重排，由 `AGENT_WHISKER_RERANK_URL` 决定：忽略结尾斜杠后，地址路径的最后一段是 `rerank` 时用重排服务；路径以 `/chat/completions` 结尾时用 [Chat Completions](#chat-completions) 端点。其他地址什么也不发送：检索保持词法顺序并给出原因，`doctor` 的 `rerank` 一行也一样。这一行还会指出环境里已不再读取的设置：`AGENT_WHISKER_RERANK_CHOICE_URL`、`AGENT_WHISKER_RERANK_CHOICE_MODEL`，或地址上的 `#choice`、`#parallel` 片段。
 
-`limit` 只限制返回条数。`deep: true` 把融合前每个列表的召回上限从 50 提高到 200。`rerankPool` 控制送去打分的 `open` 层级候选条数（1–50，默认 20）。重排服务自己逐段对照问题打分，所以整个候选池都放在一个 `POST` 请求里：`{"model":"<model>","query":"<question>","documents":["<title>\n<section>\n<text>"]}`，限时 10 秒；它的得分没有阈值，除非 `AGENT_WHISKER_RERANK_THRESHOLD` 设了一个。Chat Completions 端点每 20 个候选收到一个请求：回环地址逐个发送，其他地址同时发送，判官太慢时只会丢掉后面的请求。设置密钥时，请求带 `authorization: Bearer <key>`。问题取显式给定的问题；未给时取第一个非空查询，但若它只是不带句子标点的纯 ASCII 关键词，而后面有自然语言的查询（含 CJK 字符或 `?` 等句子标点），就改用后者：`["lantern wick", "灯芯怎么修剪"]` 按 `灯芯怎么修剪` 评判。
+`limit` 只限制返回条数。`deep: true` 把融合前每个列表的召回上限从 50 提高到 200。`rerankPool` 控制送去打分的 `open` 层级候选条数（1–50，默认 20）。重排服务自己逐段对照问题打分，所以整个候选池都放在一个 `POST` 请求里：`{"model":"<model>","query":"<question>","documents":["<title>\n<section>\n<text>"]}`，限时 10 秒；所有分数都在 0 到 1 之间时，默认阈值为 0.50。其他量表须显式设置 `AGENT_WHISKER_RERANK_THRESHOLD`。Chat Completions 端点每 20 个候选收到一个请求：回环地址逐个发送，其他地址同时发送，判官太慢时只会丢掉后面的请求。设置密钥时，请求带 `authorization: Bearer <key>`。问题取显式给定的问题；未给时取第一个非空查询，但若它只是不带句子标点的纯 ASCII 关键词，而后面有自然语言的查询（含 CJK 字符或 `?` 等句子标点），就改用后者：`["lantern wick", "灯芯怎么修剪"]` 按 `灯芯怎么修剪` 评判。
 
 默认只发送 `open` 段落，发往回环地址也一样，所以本机的云端模型代理拿不到更多内容。`AGENT_WHISKER_RERANK_LOCAL` 设为 `1`、`true`、`yes` 或 `on` 时，`personal` 段落也可以发送，但前提是地址是回环地址（`localhost`、`127.0.0.0/8`、`[::1]`）；`sensitive` 段落从不发送。这个开关打开而地址不是回环地址，或者它的值既不是开也不是关时，检索什么也不发送，直接退回，`doctor` 说明原因。
 

@@ -1289,7 +1289,23 @@ test("a text that is not valid UTF-8 marks the document failed", (t) => {
   // Failed documents never match their unique terms or shared tail and do not make search throw. Searching all terms finds only valid documents.
   for (const word of [...[...bad.values()].map(([, w]) => w), "tail"]) {
     const result = store.search({ scopes: [SCOPE], maxTier: "sensitive", queries: [word] });
-    assert.deepEqual(result, { hits: [], stale: false, dropped: 0 }, `search ${word}`);
+    assert.deepEqual(
+      result,
+      {
+        hits: [],
+        stale: false,
+        dropped: 0,
+        confident: false,
+        evidence: {
+          intent: "lookup",
+          status: "incomplete",
+          topic: word,
+          chain: [],
+          facets: { literal: [], concept: [], decisions: [] },
+        },
+      },
+      `search ${word}`,
+    );
   }
   const everything = store.search({
     scopes: [SCOPE],

@@ -387,11 +387,11 @@ test("CLI and doctor report newer stores with a restart hint, not corruption", a
   const { homeDir, home, hosts } = await initialised(t);
   const host = hosts.host({ homeDir });
   const state = new DatabaseSync(join(home, "derived", "state.db"));
-  state.exec("PRAGMA user_version = 5");
+  state.exec("PRAGMA user_version = 6");
   state.close();
   const result = await cli(host, ["project", "list"]);
   assertExit(result, 1, "newer store");
-  assert.match(result.stderr, /StoreTooNew:.*on-disk v5, this process supports v4.*restart/i);
+  assert.match(result.stderr, /StoreTooNew:.*on-disk v6, this process supports v5.*restart/i);
   const doctor = await cli(host, ["doctor"]);
   assertExit(doctor, 1, "doctor newer store");
   assert.match(doctor.stdout + doctor.stderr, /StoreTooNew:.*restart/i);
@@ -940,7 +940,7 @@ test("only doctor and the commands that append to the journal open the store wit
   const keyStore = memoryKeyStore();
   assertExit(await cli(host, ["init"], { keyStore }), 0, "init");
 
-  const withCheck = ["doctor", "document", "exclude", "ingest", "init", "project"];
+  const withCheck = ["doctor", "document", "evidence", "exclude", "ingest", "init", "project"];
   for (const command of commands) {
     assert.equal(typeof command.checksIntegrity, "boolean", `${command.name} declares checksIntegrity`);
     assert.equal(command.checksIntegrity, withCheck.includes(command.name), `checksIntegrity of ${command.name}`);

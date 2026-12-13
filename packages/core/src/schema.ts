@@ -128,6 +128,35 @@ CREATE TABLE locations(
 ) WITHOUT ROWID, STRICT;
 CREATE INDEX locations_current ON locations(max_tier, device, scope, path) WHERE until_seq IS NULL;
 CREATE INDEX locations_fold ON locations(max_tier, device, scope, path_fold) WHERE until_seq IS NULL;
+
+CREATE TABLE evidence_records(
+ max_tier TEXT NOT NULL, scope TEXT NOT NULL, id TEXT NOT NULL,
+ seq INTEGER NOT NULL, at_ms INTEGER NOT NULL, tier TEXT NOT NULL, doc_id TEXT NOT NULL,
+ version TEXT NOT NULL, start_byte INTEGER NOT NULL, end_byte INTEGER NOT NULL,
+ quote_hash TEXT NOT NULL, topic_key TEXT NOT NULL,
+ fact TEXT NOT NULL CHECK(json_valid(fact)), origin TEXT NOT NULL,
+ PRIMARY KEY(max_tier,scope,id)
+) WITHOUT ROWID, STRICT;
+CREATE INDEX evidence_topics ON evidence_records(max_tier,scope,topic_key);
+
+CREATE TABLE concepts(
+ max_tier TEXT NOT NULL, scope TEXT NOT NULL, topic TEXT NOT NULL,
+ PRIMARY KEY(max_tier,scope,topic)
+) WITHOUT ROWID, STRICT;
+CREATE TABLE concept_aliases(
+ max_tier TEXT NOT NULL, scope TEXT NOT NULL, alias TEXT NOT NULL, topic TEXT NOT NULL, record_id TEXT NOT NULL,
+ PRIMARY KEY(max_tier,scope,alias,topic,record_id)
+) WITHOUT ROWID, STRICT;
+CREATE TABLE evidence_edges(
+ max_tier TEXT NOT NULL, scope TEXT NOT NULL, newer TEXT NOT NULL, older TEXT NOT NULL,
+ relation TEXT NOT NULL CHECK(relation IN ('supersedes','reaffirms','refines','reconsiders','contradicts')),
+ PRIMARY KEY(max_tier,scope,newer)
+) WITHOUT ROWID, STRICT;
+CREATE INDEX evidence_incoming ON evidence_edges(max_tier,scope,older);
+CREATE TABLE evidence_scans(
+ max_tier TEXT NOT NULL, scope TEXT NOT NULL, scan TEXT NOT NULL,
+ PRIMARY KEY(max_tier,scope,scan)
+) WITHOUT ROWID, STRICT;
 `;
 
 // A read from lock acquires the shared lock. The empty STRICT table needs one
@@ -151,10 +180,23 @@ export const JOURNAL_SCHEMA: Schema = {
 export const STATE_SCHEMA: Schema = {
   file: "state.db",
   applicationId: 1095586645,
-  userVersion: 4,
+  userVersion: 5,
   journalMode: "wal",
   ddl: STATE_DDL,
-  tables: ["cursor", "skipped", "projects", "project_aliases", "documents", "versions", "locations"],
+  tables: [
+    "cursor",
+    "skipped",
+    "projects",
+    "project_aliases",
+    "documents",
+    "versions",
+    "locations",
+    "evidence_records",
+    "evidence_edges",
+    "concepts",
+    "concept_aliases",
+    "evidence_scans",
+  ],
 };
 
 /**
@@ -165,6 +207,21 @@ export const CHUNK_FTS_DDL = `CREATE VIRTUAL TABLE chunk_fts USING fts5(
   terms, pairs, h_terms, h_pairs,
   content='', contentless_delete=1, tokenize='unicode61'
 );`;
+
+const FACT_COLUMNS = `start_byte INTEGER NOT NULL CHECK(start_byte >= 0),
+  end_byte INTEGER NOT NULL CHECK(end_byte > start_byte),
+  topic_key TEXT NOT NULL,
+  fact TEXT NOT NULL CHECK(json_valid(fact)),
+  kind TEXT AS (fact ->> 'kind'),
+  stance TEXT AS (fact ->> 'stance'),
+  claim TEXT AS (fact ->> 'claim'),
+  at_ms INTEGER NOT NULL`;
+
+const UNIT_ALIASES = `CREATE TABLE unit_aliases(
+  unit_id INTEGER NOT NULL, alias TEXT NOT NULL,
+  PRIMARY KEY(unit_id,alias)
+) WITHOUT ROWID, STRICT;
+CREATE INDEX unit_keys ON unit_aliases(alias);`;
 
 const INDEX_DDL = `
 CREATE TABLE index_meta(
@@ -177,6 +234,7 @@ CREATE TABLE index_meta(
 CREATE TABLE sync(
   id       INTEGER PRIMARY KEY CHECK(id = 1),
   build_id TEXT NOT NULL,      -- names this build: 16 hex characters, new each time the index is wiped
+  generation INTEGER NOT NULL DEFAULT 0,
   high_seq INTEGER NOT NULL,   -- the newest journal seq a sync started from, or -1
   done_seq INTEGER NOT NULL    -- the newest journal seq a sync completed, or -1
 ) STRICT;
@@ -194,9 +252,12 @@ CREATE TABLE docs(
   status       TEXT NOT NULL CHECK(status IN ('indexed','failed')),
   note         TEXT,                  -- the error code when status is 'failed'
   chunks       INTEGER NOT NULL,
+  history_count  INTEGER NOT NULL DEFAULT 0,
+  history_failed INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(scope, doc_id)
 ) WITHOUT ROWID, STRICT;
 
+CREATE INDEX failed_docs ON docs(scope) WHERE status='failed' OR history_failed>0;
 CREATE TABLE chunks(
   chunk_id   INTEGER PRIMARY KEY,     -- also the chunk's rowid in chunk_fts
   scope      TEXT NOT NULL,
@@ -205,20 +266,30 @@ CREATE TABLE chunks(
   start_byte INTEGER NOT NULL,
   end_byte   INTEGER NOT NULL,
   section    INTEGER NOT NULL,
+  noise      INTEGER NOT NULL DEFAULT 0,
   UNIQUE(scope, doc_id, ordinal)
 ) STRICT;
 
 ${CHUNK_FTS_DDL}
+CREATE TABLE doc_units(
+  unit_id INTEGER PRIMARY KEY,
+  scope TEXT NOT NULL, doc_id TEXT NOT NULL, version TEXT NOT NULL,
+  text_hash TEXT NOT NULL, seq INTEGER NOT NULL,
+  ${FACT_COLUMNS},
+  UNIQUE(scope,doc_id,version,start_byte,topic_key)
+) STRICT;
+CREATE INDEX doc_topics ON doc_units(topic_key);
+${UNIT_ALIASES}
 `;
 
 /** Clear the FTS5 shadow tables through chunk_fts with delete-all. */
 export const INDEX_SCHEMA: Schema = {
   file: "index.db",
   applicationId: 1095586647,
-  userVersion: 3,
+  userVersion: 4,
   journalMode: "wal",
   ddl: INDEX_DDL,
-  tables: ["index_meta", "sync", "docs", "chunks", "chunk_fts"],
+  tables: ["index_meta", "sync", "docs", "chunks", "chunk_fts", "doc_units", "unit_aliases"],
 };
 
 const VECTORS_DDL = `
@@ -364,8 +435,7 @@ export function upgradeKeptSessions(db: DatabaseSync): void {
   db.exec("ALTER TABLE entries ADD COLUMN origin TEXT; PRAGMA user_version = 2;");
 }
 
-// The derived database holds tokens and indexed row ranges only. Read text,
-// metadata, and source state from the authoritative database.
+// Entry IDs bind the index to immutable retained text.
 const SESSIONS_DDL = `
 CREATE TABLE session_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID, STRICT;
 CREATE TABLE indexed_sessions(
@@ -375,16 +445,25 @@ CREATE TABLE indexed_sessions(
 ) STRICT;
 
 ${CHUNK_FTS_DDL.replace("chunk_fts", "entry_fts")}
+CREATE TABLE entry_units(
+  unit_id INTEGER PRIMARY KEY,
+  entry_id INTEGER NOT NULL,
+  ${FACT_COLUMNS},
+  UNIQUE(entry_id,start_byte,topic_key)
+) STRICT;
+CREATE INDEX entry_topics ON entry_units(topic_key);
+${UNIT_ALIASES}
+CREATE TABLE entry_noise(entry_id INTEGER PRIMARY KEY) STRICT;
 `;
 
-/** Writers create it and rebuild version 1; search only checks whether it exists. */
+/** Rebuild only the index. */
 export const SESSIONS_SCHEMA: Schema = {
   file: "sessions.db",
   applicationId: 1095586648,
-  userVersion: 2,
+  userVersion: 3,
   journalMode: "wal",
   ddl: SESSIONS_DDL,
-  tables: ["session_meta", "indexed_sessions", "entry_fts"],
+  tables: ["session_meta", "indexed_sessions", "entry_fts", "entry_units", "entry_noise", "unit_aliases"],
 };
 
 export const LOCK_SCHEMA: Schema = {

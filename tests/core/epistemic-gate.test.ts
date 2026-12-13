@@ -76,7 +76,7 @@ test("held-out lookalikes, opposite polarity and proposals: abstain offline, in 
             ? result.confident === false && result.hits.length === 0
             : result.confident !== false && result.hits.length > 0;
         if (ok) correct[set] = (correct[set] ?? 0) + 1;
-        else misses.push(mode + " " + query);
+        else misses.push(`${mode} ${query}`);
       }
     scores[mode] = correct;
     if (mode === "rerank") {

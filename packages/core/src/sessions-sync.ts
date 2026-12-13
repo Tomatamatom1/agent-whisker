@@ -7,6 +7,8 @@ import type { DatabaseSync, StatementSync } from "node:sqlite";
 import type { CallContext } from "./context.ts";
 import { openKeptSessionsDb, peekSessionsDb, statementCache } from "./db.ts";
 import { asArgumentCheck, invalidArgument } from "./errors.ts";
+import { harvest, isNoise } from "./evidence/harvest.ts";
+import { unitWriter } from "./evidence/units.ts";
 import type { Host } from "./host.ts";
 import { KEPT_SESSION_PREFIXES_DDL, KEPT_SESSIONS_RECENT_INDEX } from "./schema.ts";
 import {
@@ -41,6 +43,7 @@ import {
   inReadTx,
   inWriteTx,
   offSources,
+  originColumn,
   revisionOf,
   type SyncSessionsResult,
   sameTokenizerRev,
@@ -705,7 +708,9 @@ function syncSessionIndex(index: DatabaseSync, kept: DatabaseSync, now: number, 
     inReadTx(kept, () => {
       const meta = setMeta(index);
       if (!sameTokenizerRev(index.prepare("SELECT value FROM session_meta WHERE key = 'rev'").get()?.value)) {
-        index.exec("DELETE FROM entry_fts; DELETE FROM indexed_sessions;");
+        index.exec(
+          "DELETE FROM entry_fts; DELETE FROM indexed_sessions; DELETE FROM entry_units; DELETE FROM unit_aliases; DELETE FROM entry_noise;",
+        );
         meta.run("rev", currentRev());
       }
       const keys = new Set(
@@ -749,11 +754,18 @@ function sessionIndexWriter(index: DatabaseSync, kept: DatabaseSync) {
   const untrack = index.prepare("DELETE FROM indexed_sessions WHERE session_key = ?");
   const track = index.prepare("INSERT INTO indexed_sessions VALUES (?, ?, ?)");
   const add = index.prepare("INSERT INTO entry_fts(rowid, terms, pairs, h_terms, h_pairs) VALUES (?, ?, ?, '', '')");
-  for (const statement of [remove, untrack, track, add]) statement.setReadBigInts(true);
-  const entries = kept.prepare("SELECT entry_id, text FROM entries WHERE session_key = ? ORDER BY entry_id");
+  const units = unitWriter(index, false);
+  const addNoise = index.prepare("INSERT INTO entry_noise VALUES(?)");
+  const removeNoise = index.prepare("DELETE FROM entry_noise WHERE entry_id BETWEEN ? AND ?");
+  for (const statement of [remove, untrack, track, add, addNoise, removeNoise]) statement.setReadBigInts(true);
+  const entries = kept.prepare(
+    `SELECT e.entry_id, e.text,e.ts_ms,e.role,${originColumn(kept, "main")} AS origin FROM entries e WHERE e.session_key = ? ORDER BY entry_id`,
+  );
   return {
     remove(key: number, first: number, last: number) {
       remove.run(first, last);
+      units.remove(first, last);
+      removeNoise.run(first, last);
       untrack.run(key);
     },
     add(key: number) {
@@ -762,8 +774,13 @@ function sessionIndexWriter(index: DatabaseSync, kept: DatabaseSync) {
       const last = rows.at(-1);
       if (first === undefined || last === undefined) return;
       for (const row of rows) {
-        const words = tokenizeForIndex(String(row.text));
-        add.run(Number(row.entry_id), words.terms, words.pairs);
+        const id = Number(row.entry_id);
+        const text = String(row.text);
+        const words = tokenizeForIndex(text);
+        add.run(id, words.terms, words.pairs);
+        if (isNoise(text)) addNoise.run(id);
+        else if (row.role !== "tool" && row.origin === null)
+          for (const unit of harvest(text)) units.add(unit, Number(row.ts_ms), id);
       }
       track.run(key, Number(first.entry_id), Number(last.entry_id));
     },

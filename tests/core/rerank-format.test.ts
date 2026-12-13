@@ -132,7 +132,7 @@ test("one request carries the question once and the first 20 open candidates as 
   assert.equal(open.length, 24);
   assert.ok(open.every((hit) => hit.headings.length > 0));
 
-  const keyed = rankHost(dir, {}, { env: { AGENT_WHISKER_RERANK_KEY: "fake-key-123" } });
+  const keyed = rankHost(dir, {}, { fallback: 0.85, env: { AGENT_WHISKER_RERANK_KEY: "fake-key-123" } });
   const asked = await passages(store, keyed, { question: "Which lamp has the longest wick?" });
   assert.equal(asked.rerank.applied, true, JSON.stringify(asked.rerank));
   assert.deepEqual(rankRequests(keyed), [
@@ -207,7 +207,7 @@ test("rerankPool alone determines how many eligible passages go to the server", 
   const before = baseline(store).map((hit) => markerIn(hit.text));
   const scores: Record<string, number> = {};
   before.forEach((name, i) => {
-    scores[name] = i / 100;
+    scores[name] = 0.5 + i / 100;
   });
 
   const host = rankHost(dir, scores);
@@ -297,7 +297,7 @@ test("deep changes lexical recall independently of display and scoring budgets",
   assert.equal(judged.rerank.applied && judged.rerank.unsent, 29);
 });
 
-// A set threshold drops candidates below it; unset or blank, the rerank format has none.
+// A signed scale needs an explicit threshold.
 test("AGENT_WHISKER_RERANK_THRESHOLD drops candidates below it", async (t) => {
   const { dir, store } = setupSearch(t);
   ingestLamps(store, dir, 6);

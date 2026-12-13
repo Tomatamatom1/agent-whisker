@@ -3,6 +3,7 @@ import type { Command } from "../command.ts";
 import { catalogCommand } from "./catalog.ts";
 import { doctorCommand } from "./doctor.ts";
 import { documentCommand } from "./document.ts";
+import { evidenceCommand } from "./evidence.ts";
 import { excludeCommand } from "./exclude.ts";
 import { extractCommand } from "./extract.ts";
 import { grepCommand } from "./grep.ts";
@@ -26,6 +27,7 @@ export const commands: readonly Command[] = Object.freeze([
   catalogCommand,
   doctorCommand,
   documentCommand,
+  evidenceCommand,
   excludeCommand,
   extractCommand,
   grepCommand,

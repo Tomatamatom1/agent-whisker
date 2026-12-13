@@ -180,7 +180,7 @@ test("initStore builds the layout, permissions, identities and first rows", (t) 
     }
   }
 
-  // Check all three application_id/user_version pairs (store.lock 1, journal.db 3, state.db 4); store.lock uses
+  // Check all three application_id/user_version pairs (store.lock 1, journal.db 3, state.db 5); store.lock uses
   // DELETE journaling, the others WAL.
   for (const [file, schema, mode] of [
     ["store.lock", LOCK_SCHEMA, "delete"],
@@ -191,7 +191,7 @@ test("initStore builds the layout, permissions, identities and first rows", (t) 
       assert.equal(pragma(db, "application_id"), schema.applicationId, file);
       assert.equal(
         pragma(db, "user_version"),
-        { "store.lock": 1, "truth/journal.db": 3, "derived/state.db": 4 }[file],
+        { "store.lock": 1, "truth/journal.db": 3, "derived/state.db": 5 }[file],
         file,
       );
       assert.equal(pragma(db, "journal_mode"), mode, file);
@@ -225,10 +225,7 @@ test("initStore builds the layout, permissions, identities and first rows", (t) 
     ),
   );
   assert.deepEqual(stored.sort(), [...expected].sort());
-  // journal.db has three tables and one index; state.db has two management, two registry and three library tables and
-  // three indexes; index.db has four tables and chunk_fts. The events and locations tables count twice: a comment in
-  // each holds a semicolon, where statements() splits.
-  assert.equal(expected.length, 21);
+  assert.equal(expected.length, 33);
 
   // Check initial rows.
   inspect(join(home, "truth/journal.db"), (db) => {
@@ -645,7 +642,7 @@ test("openStore clears derived.removing- directories and recreates derived/ and 
   inspect(join(home, "derived", "state.db"), (db) => {
     assert.equal(pragma(db, "application_id"), STATE_SCHEMA.applicationId);
     assert.equal(pragma(db, "journal_mode"), "wal");
-    assert.equal(db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type = 'table'").get()?.n, 7);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type = 'table'").get()?.n, 12);
   });
 
   // Empty state.db file.
@@ -694,7 +691,7 @@ test("two openers creating state.db for the first time at once both succeed", (t
       assert.equal(pragma(db, "application_id"), STATE_SCHEMA.applicationId, start);
       assert.equal(pragma(db, "user_version"), STATE_SCHEMA.userVersion, start);
       assert.equal(pragma(db, "journal_mode"), "wal", start);
-      assert.equal(db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type = 'table'").get()?.n, 7, start);
+      assert.equal(db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type = 'table'").get()?.n, 12, start);
     });
     // Both handles must read state, which catches up projection in a state.db write transaction.
     for (const handle of handles) assert.deepEqual(handle.state.projects({ maxTier: "sensitive" }), [], start);
@@ -753,7 +750,7 @@ test("the two first reads of state.db come from one snapshot while another opene
     assert.equal(pragma(db, "application_id"), STATE_SCHEMA.applicationId);
     assert.equal(pragma(db, "user_version"), STATE_SCHEMA.userVersion);
     assert.equal(pragma(db, "journal_mode"), "wal");
-    assert.equal(db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type = 'table'").get()?.n, 7);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type = 'table'").get()?.n, 12);
   });
   for (const handle of handles) assert.deepEqual(handle.state.projects({ maxTier: "sensitive" }), []);
   for (const handle of handles) handle.close();

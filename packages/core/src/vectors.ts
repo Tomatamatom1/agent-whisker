@@ -584,7 +584,9 @@ type VectorQuery = {
 
 type ScannedChunk = { scope: string; docId: string; ordinal: number; score: number };
 
-type VectorScan = { applied: true; chunks: ScannedChunk[] } | { applied: false; reason: string };
+type VectorScan =
+  | { applied: true; chunks: ScannedChunk[]; inverseQueryNorm: number }
+  | { applied: false; reason: string };
 
 /** The ids are ASCII, so this is SQLite's order. */
 function compareScanned(a: ScannedChunk, b: ScannedChunk): number {
@@ -641,7 +643,7 @@ function scan(db: DatabaseSync, query: VectorQuery): VectorScan {
       reason: `the query vector has ${query.vector.length} numbers and the stored vectors ${dims}`,
     };
   }
-  if (query.eligible.size === 0) return { applied: true, chunks: [] };
+  if (query.eligible.size === 0) return { applied: true, chunks: [], inverseQueryNorm: 0 };
   const width = paddedDims(dims);
   const quantized = quantize(query.vector, width);
   if (quantized === null) return { applied: false, reason: "the query vector is all zeros" };
@@ -666,7 +668,7 @@ function scan(db: DatabaseSync, query: VectorQuery): VectorScan {
     for (let ordinal = 0; ordinal < key.chunks; ordinal++)
       kept.offer({ scope, docId, ordinal, score: scores[ordinal] ?? 0 });
   }
-  return { applied: true, chunks: kept.result() };
+  return { applied: true, chunks: kept.result(), inverseQueryNorm: quantized.inv };
 }
 
 /** Cut back to limit whenever it holds four times that, rather than kept as a heap. */

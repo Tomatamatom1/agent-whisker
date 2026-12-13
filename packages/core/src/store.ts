@@ -46,6 +46,10 @@ import {
   storePaths,
 } from "./db.ts";
 import { InternalError, StoreError } from "./errors.ts";
+import { applyExtraction, type ExtractionOptions, type ExtractionWork, planExtraction } from "./evidence/extraction.ts";
+import { storeInspectEvidence } from "./evidence/library.ts";
+import { storeRecordEvidence } from "./evidence/record.ts";
+import type { EvidenceInput, EvidenceQuery, EvidenceReceipt, EvidenceRecord, Fact } from "./evidence/types.ts";
 import { type GrepQuery, type GrepResult, storeGrep } from "./grep.ts";
 import { checkDeviceId } from "./ids.ts";
 import { type IndexStatus, type SyncIndexResult, storeIndexStatus, storeSyncIndex } from "./index-db.ts";
@@ -234,6 +238,10 @@ export type Store = {
    * document. Writes the projection and the index, never the journal.
    */
   syncIndex(options?: { rebuild?: boolean }): SyncIndexResult;
+  recordEvidence(input: EvidenceInput): EvidenceReceipt;
+  planEvidence(options: ExtractionOptions): ExtractionWork | null;
+  applyEvidence(work: ExtractionWork, facts: readonly Fact[]): number;
+  inspectEvidence(query: EvidenceQuery): EvidenceRecord[];
   /**
    * Rechecks visible versions and blob hashes against state before reading text, so a stale index cannot expose
    * removed or replaced content. Catch-up may write state and index, not the journal.
@@ -355,7 +363,7 @@ export function openStore(options: OpenStoreOptions): Store {
   }
 }
 
-/** Only migrate identified t1 indexes. Absent, damaged, or future files remain the responsibility of their reader. */
+/** Migrate identified legacy indexes only. Missing, damaged and future files belong to their reader. */
 function upgradeTokenizerIndexes(ctx: CallContext): void {
   const legacy = (peek: () => DatabaseSync | null, sql: string): boolean => {
     let db: DatabaseSync | null = null;
@@ -373,11 +381,19 @@ function upgradeTokenizerIndexes(ctx: CallContext): void {
     legacy(() => peekIndexDb(ctx.paths.index), "SELECT 1 FROM index_meta WHERE key = 'tokenizer_rev' AND value = 't1'")
   )
     storeSyncIndex(ctx);
+  let previous = false;
   if (
     legacy(
-      () => peekSessionsDb(ctx.paths.sessions),
+      () =>
+        peekSessionsDb(ctx.paths.sessions, {
+          check: false,
+          onOlder: (version) => {
+            previous = version === 2;
+          },
+        }),
       "SELECT 1 FROM session_meta WHERE key = 'rev' AND value GLOB 't1/*'",
-    )
+    ) ||
+    previous
   ) {
     const kept = peekKeptSessionsDb(ctx.paths.keptSessions, { check: ctx.check });
     if (!kept) return;
@@ -574,6 +590,19 @@ class StoreHandle implements Store {
 
   syncIndex(options?: { rebuild?: boolean }): SyncIndexResult {
     return this.run((ctx) => storeSyncIndex(ctx, options));
+  }
+
+  planEvidence(options: ExtractionOptions) {
+    return this.run((ctx) => planExtraction(ctx, options));
+  }
+  applyEvidence(work: ExtractionWork, facts: readonly Fact[]): number {
+    return this.run((ctx) => applyExtraction(ctx, work, facts));
+  }
+  recordEvidence(input: EvidenceInput): EvidenceReceipt {
+    return this.run((ctx) => storeRecordEvidence(ctx, input));
+  }
+  inspectEvidence(query: EvidenceQuery): EvidenceRecord[] {
+    return this.run((ctx) => storeInspectEvidence(ctx, query));
   }
 
   search(query: SearchQuery): SearchResult {

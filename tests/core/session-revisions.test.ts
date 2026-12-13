@@ -181,6 +181,23 @@ function insertLaterSession(env: Env): void {
   });
 }
 
+test("a v2 session index is recovered from retained entries even when the program's files have gone", (t) => {
+  const env = setup(t);
+  env.store.syncSessions(env.roots);
+  const before = env.store.searchSessions({ queries: ["degreaser"] });
+  assert.ok(before.mode === "hits" && before.hits.length);
+  env.store.close();
+  const truth = truthRows(env.truth);
+  rmSync(join(env.root, "agents"), { recursive: true });
+  {
+    using db = new DatabaseSync(join(env.home, "derived", "sessions.db"));
+    db.exec("DROP TABLE entry_units; DROP TABLE entry_noise; PRAGMA user_version=2;");
+  }
+  const store = reopen(env);
+  assert.deepEqual(store.searchSessions({ queries: ["degreaser"] }), before);
+  assert.deepEqual(truthRows(env.truth), truth);
+});
+
 // The gate: the first write-open of a version-1 file adds entries.origin and sets version 2 in one write transaction,
 // and nothing else changes: the same file, every row and every other table's schema text as they were. The derived
 // index of an older layout is rebuilt meanwhile; truth/sessions.db never is.

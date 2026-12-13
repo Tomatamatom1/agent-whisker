@@ -41,6 +41,7 @@ import {
 import { callingSession, MCP_MAX_TIER, type ToolContext } from "./context.ts";
 import type { ToolName } from "./definitions.ts";
 import { namedIn } from "./document-sessions.ts";
+import { evidenceFields } from "./evidence.ts";
 import { GREP_DEADLINE_MS, grepCutNote, stoppedNote } from "./grep.ts";
 import { sessionLine } from "./other-store.ts";
 import { runSessionGrep, runSessionTool } from "./sessions.ts";
@@ -216,15 +217,43 @@ export function runTool(
       .filter((registered) => !searchScopes.includes(registered.scope)).length;
     // The call's last access to the store: a maintenance request the lookup meets yields the handle, and nothing of
     // this search reads it afterwards.
-    const sessions = sessionLine(store, queries, callingSession(context.host.env));
+    const focus = pending.found.evidence?.intent;
+    const cross = focus === "decision" || focus === "evolution" || focus === "presence" ? [pending.query] : queries;
+    const sessions = sessionLine(
+      store,
+      cross,
+      callingSession(context.host.env),
+      pending.maxExcerptBytes,
+      args.scope === "project" && project ? cwd : undefined,
+      args.folder === undefined && args.kind === undefined,
+    );
     const shape = (found: LibrarySearchResult): unknown => {
       const passages = "documents" in found ? [] : [...found.hits, ...(found.more ?? [])];
+      const proof = found.evidence;
       const usage =
-        "documents" in found || found.confident === false
+        "documents" in found || (found.rerank.applied && found.confident === false)
           ? []
-          : searchUsage(queries, found.hits, pending, args.queries !== undefined);
+          : proof && proof.intent !== "lookup"
+            ? proof.status === "absent"
+              ? [`No grounded match for ${JSON.stringify(proof.topic)} in this view.`]
+              : []
+            : searchUsage(queries, found.hits, pending, args.queries !== undefined);
+      if (
+        !("documents" in found) &&
+        proof?.intent === "lookup" &&
+        proof.status !== "partial" &&
+        proof.missing?.length
+      ) {
+        const { coverage } = proof;
+        if (coverage && coverage.total > 1 && coverage.best === 0)
+          usage.splice(0, usage.length, `The best candidate covers 0 of ${coverage.total} complete keywords.`);
+        else if (!usage.length)
+          usage.push(`Missing terms include ${proof.missing.map((s) => JSON.stringify(s)).join(", ")}.`);
+      }
       const single = queries.length === 1;
-      const empty = found.confident !== false && ("documents" in found ? found.documents : found.hits).length === 0;
+      const empty =
+        (found.confident !== false || proof?.status === "absent" || proof?.status === "incomplete") &&
+        ("documents" in found ? found.documents : found.hits).length === 0;
       const coverageNote = emptyNote(found, empty, pending.limit, {
         project: project !== null && searchScopes.includes(project.scope),
         user: searchScopes.includes("user"),
@@ -260,6 +289,7 @@ export function runTool(
         ...(found.stale ? { stale: true } : {}),
         rerank: found.rerank,
         ...(found.semantic === undefined ? {} : { semantic: found.semantic }),
+        ...evidenceFields(found, pending.maxExcerptBytes),
         ...(found.confident === false ? { confident: false } : {}),
         ...noteField(note),
         ...(found.titles
@@ -548,6 +578,12 @@ type Coverage = {
  */
 function emptyNote(found: LibrarySearchResult, empty: boolean, limit: number, coverage: Coverage): string | null {
   const passages = !("documents" in found);
+  if (found.evidence?.status === "partial" && found.evidence.intent === "lookup")
+    return "Only vector similarity matched. Verify the original passages before drawing a conclusion.";
+  if (found.evidence?.status === "supported" && found.evidence.chain.length && empty)
+    return "Earlier versions hold the evidence. Read the versions and byte ranges in evidence.chain.";
+  if (found.evidence?.status === "partial")
+    return "Only part of the question has evidence. Check evidence.missing before drawing a conclusion.";
   if (!empty && found.confident !== false) return null;
   const where =
     coverage.project && coverage.user

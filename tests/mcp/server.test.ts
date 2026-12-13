@@ -35,7 +35,7 @@ import {
 /** Frozen read-only tool definitions, checked for names, descriptions, and parameters. */
 const FROZEN = JSON.parse(readFileSync(join(import.meta.dirname, "tool-definitions.json"), "utf8")) as unknown[];
 
-const TOOLS_LIST_BYTES = 9467;
+const TOOLS_LIST_BYTES = 9642;
 const TOOLS_LIST_BUDGET = Math.ceil(TOOLS_LIST_BYTES / 256) * 256;
 
 /** Codex compacts an input schema over 5000 bytes, starting by dropping its field descriptions. */
@@ -315,7 +315,7 @@ test("a single query comes first in both search tools and surveys keep reranking
   const { properties } = search.inputSchema;
   assert.doesNotMatch(search.description, /rerank: false/);
   assert.match(properties.rerank.description, /confident: false/);
-  assert.match(properties.group.description, /never cut/);
+  assert.match(properties.group.description, /matching documents/);
 });
 
 // Match the frozen tools/list result both structurally and with JSON.stringify to preserve key order;
@@ -1076,11 +1076,11 @@ test("MCP reports a newer store with a restart hint", async (t: TestContext) => 
   const client = startServer(t, fakeHost({ homeDir, cwd: homeDir }));
   await client.initialize();
   const state = new DatabaseSync(join(home, "derived", "state.db"));
-  state.exec("PRAGMA user_version = 5");
+  state.exec("PRAGMA user_version = 6");
   state.close();
   const result = await client.call("library_catalog", {});
   assert.equal(result.isError, true);
-  assert.match(result.text, /^StoreTooNew:.*on-disk v5, this process supports v4.*restart/i);
+  assert.match(result.text, /^StoreTooNew:.*on-disk v6, this process supports v5.*restart/i);
   await client.end();
 });
 

@@ -325,6 +325,8 @@ function statusText(status: IndexStatus): string[] {
   const lines = [
     `indexed documents (as of last sync): ${status.docs}`,
     `chunks: ${status.chunks}`,
+    ...(status.historyFailed ? [`unreadable historical versions: ${status.historyFailed}`] : []),
+    ...(status.units ? [`${status.units} harvested evidence records across document versions`] : []),
     `build: ${status.buildId === "" ? "(none)" : displayField(status.buildId)}`,
     `done: ${snapshotText(status.done)}`,
     `high: ${snapshotText(status.high)}`,

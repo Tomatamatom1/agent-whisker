@@ -376,7 +376,7 @@ export function closeQuietly(db: DatabaseSync | undefined): void {
   }
 }
 
-type OpenDbOptions = { readonly check: boolean };
+type OpenDbOptions = { readonly check: boolean; onOlder?: (version: number) => void };
 
 const PRE_V1_JOURNAL_VERSION = 1;
 
@@ -532,9 +532,8 @@ export function openSessionsDb(path: string): DatabaseSync {
   return openDerivedDb(path, SESSIONS_SCHEMA, { check: false }, {});
 }
 
-/** The ignored second parameter goes once sessions.ts stops passing it. */
-export function peekSessionsDb(path: string, _ignored?: OpenDbOptions): DatabaseSync | null {
-  return peekDerivedDb(path, SESSIONS_SCHEMA, { check: false });
+export function peekSessionsDb(path: string, options?: OpenDbOptions): DatabaseSync | null {
+  return peekDerivedDb(path, SESSIONS_SCHEMA, { ...options, check: false });
 }
 
 /** A rebuilt file holds no vectors; the next embedding run makes them again. */
@@ -573,11 +572,6 @@ export function peekKeptSessionsDb(path: string, options: OpenDbOptions): Databa
   return peekDerivedDb(path, KEPT_SESSIONS_SCHEMA, options);
 }
 
-/** Only an old session index may be discarded in place; do not overwrite identity mismatches in other databases. */
-function oldSessionsIndex(identity: Identity, schema: Schema): boolean {
-  return schema === SESSIONS_SCHEMA && identity.applicationId === schema.applicationId && identity.userVersion === 1;
-}
-
 /** Version 0 with this application id was never written by agent-whisker and stays Corrupt. */
 function olderKept(identity: Identity, schema: Schema): boolean {
   return (
@@ -588,7 +582,7 @@ function olderKept(identity: Identity, schema: Schema): boolean {
 /** Version 0 with this application id was never written by agent-whisker and stays Corrupt. */
 function olderDerived(identity: Identity, schema: Schema): boolean {
   return (
-    (schema === STATE_SCHEMA || schema === INDEX_SCHEMA || schema === VECTORS_SCHEMA) &&
+    (schema === STATE_SCHEMA || schema === INDEX_SCHEMA || schema === SESSIONS_SCHEMA || schema === VECTORS_SCHEMA) &&
     identity.applicationId === schema.applicationId &&
     identity.userVersion >= 1 &&
     identity.userVersion < schema.userVersion
@@ -623,7 +617,8 @@ function peekDerivedDb(path: string, schema: Schema, options: OpenDbOptions): Da
     configureConnection(db, schema);
     const snapshot = readStateSnapshot(db, path, {});
     // An older derived file is as good as absent: the first read-write open rebuilds it.
-    if (snapshot.blank || oldSessionsIndex(snapshot.identity, schema) || olderDerived(snapshot.identity, schema)) {
+    if (snapshot.blank || olderDerived(snapshot.identity, schema)) {
+      if (!snapshot.blank) options.onOlder?.(snapshot.identity.userVersion);
       db.close();
       return null;
     }
@@ -664,22 +659,13 @@ function openDerivedDb(
     const snapshot = readStateSnapshot(db, path, hooks);
     let identity = snapshot.identity;
     hooks.afterIdentityRead?.(path);
-    if (
-      snapshot.blank ||
-      oldSessionsIndex(snapshot.identity, schema) ||
-      olderDerived(snapshot.identity, schema) ||
-      olderKept(snapshot.identity, schema)
-    ) {
+    if (snapshot.blank || olderDerived(snapshot.identity, schema) || olderKept(snapshot.identity, schema)) {
       // journal_mode cannot change inside a transaction.
       enableWal(db, schema.file);
       db.exec("BEGIN IMMEDIATE");
       try {
         const before = readIdentity(db);
-        if (oldSessionsIndex(before, schema)) {
-          db.exec(`DROP TABLE entry_fts; DROP TABLE entries; DROP TABLE sessions;
-                   DROP TABLE files; DROP TABLE harnesses; DROP TABLE session_meta;`);
-          applySchema(db, schema);
-        } else if (olderDerived(before, schema)) {
+        if (olderDerived(before, schema)) {
           // Rebuilt in the creation transaction: another opener sees either the older file or the new empty schema.
           dropAllObjects(db);
           applySchema(db, schema);

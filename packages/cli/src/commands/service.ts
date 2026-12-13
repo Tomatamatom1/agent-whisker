@@ -170,6 +170,11 @@ function describeState(state: ServiceState | null, running: boolean): string {
   parts.push(error === undefined ? "last error: none" : `last error: ${describeFailure(error)}`);
   if (fields.lastSessions !== undefined) parts.push(`sessions: ${describeSessions(fields.lastSessions)}`);
   if (fields.lastVectors !== undefined) parts.push(`vectors: ${describeVectors(fields.lastVectors)}`);
+  const evidence = fields.lastEvidence;
+  if (evidence)
+    parts.push(
+      `evidence ${evidence.state}, ${counted(evidence.scanned, "passage")} scanned, ${counted(evidence.proposed, "new proposal")} at ${iso(evidence.atMs)}${evidence.reason ? `, ${displayField(oneLine(evidence.reason))}` : ""}`,
+    );
   return parts.join("; ");
 }
 

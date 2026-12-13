@@ -32,6 +32,7 @@ import { type FakeHost, type FakeHostOptions, fakeHost } from "../helpers/fake-h
 import { startServer, type ToolOutcome, withStore } from "./mcp-helpers.ts";
 
 type Passages = {
+  confident?: false;
   rerank: { applied: boolean };
   semantic?: { applied: boolean; candidates?: number; reason?: string };
   usage?: string[];
@@ -224,14 +225,15 @@ test("a document-mode answer gives a hit only the vectors found an excerpt from 
   assert.ok((NOTES.bicycle ?? "").startsWith(text), `${text} opens the note`);
 });
 
-test("the usage and whisker lines treat a hit only the vectors found as an answer, not a miss", async (t) => {
+test("the usage line and note identify vector-only leads for verification", async (t) => {
   const lib = await semanticLibrary(t);
   const server = startServer(t, lib.host(), { whisker: true });
   await server.initialize();
   const found = answer<Passages>(await server.call("library_search", { queries: ["单车", "自行车"] }));
   assert.equal(found.semantic?.applied, true);
   assert.equal(found.whisker, "Nice instinct, looking here first — the library turned up tracks.");
-  assert.equal("note" in found, false, "an answer with hits has no note about a miss");
+  assert.equal(found.confident, false);
+  assert.match(found.note ?? "", /Only vector similarity matched/);
   assert.equal(found.usage?.length, 1);
   assert.match(found.usage?.[0] ?? "", /^queries \[0, 1\] matched few of their CJK words in these results; /);
 });

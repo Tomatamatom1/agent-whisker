@@ -64,7 +64,7 @@
 
 `agent-whisker index embed` 生成[语义检索](../core/README.zh-CN.md#语义检索)的文档向量：先让索引追上最新状态，再把索引里有而 `derived/vectors.db` 里没有的内容分批嵌入，每批几百个片段，直到没有待处理的内容，并且在服务工作期间不持有任何锁。它需要 `AGENT_WHISKER_EMBED_URL` 和 `AGENT_WHISKER_EMBED_MODEL`（没有设置或设置有误时是用法错误，退出码 2，并说明原因），可以从上次停下的地方继续。它打印嵌入了什么；使用 `--json` 时输出结果 `{ state, model, embedded, shortened, failed, pending, ms }`；终端是交互式时，在 stderr 上显示一行进度。没有待处理内容时退出码为 0；服务连续失败三次时退出码为 1 且 `state: "failed"`，已嵌入的部分保留，并打印还有什么待处理。服务不肯整个接受的片段用它的前一部分嵌入，该文档算作已截短；在任何长度都以 HTTP 400、413 或 422 被拒的文档记为失败，在它改变之前不再尝试；输出写明两者各有多少，以及重做它们的命令。`agent-whisker index embed --retry` 把失败的和截短的文档重新变成待嵌入，再嵌入一次；`--retry` 只能和 `index embed` 一起用。一旦有了向量，`index status` 会加一行 `vectors:`（模型、向量长度、文档数和片段数、有截短时的截短数、失败数，段落模板不是默认值时还有它），其 `--json` 里加上 `vectors`，其中总有 `vectors.passage` 和 `vectors.shortened`；`vectors.db` 读不出来时，索引那几行照旧，一行 `vectors:` 给出错误，`--json` 里没有 `vectors`。`status` 用单独一行显示同样的向量，还有的话再写出该阶段还要嵌入的文档数和截短数。`SIGINT` 或 `SIGTERM` 会让它在两篇文档之间停下，已嵌入的部分保留，退出码为 130 或 143。
 
-只要两个变量都设置了，`search` 就会启用这一阶段：它在存储打开之前嵌入查询和 `--question`，所以请求期间不持有锁，并把最近的片段作为又一个列表加入。`--no-semantic` 在这一次调用里不用它。只由向量找到的命中显示 `queries: none (found by meaning)`；`--json` 带有 `semantic`（`{ applied, candidates }` 或 `{ applied: false, reason }`），由它排过名的命中带 `semantic: true`；要求了这一阶段却没有生效时（服务不可用或太慢、还没有向量、模型不同），文本输出的末尾有 `note: semantic search not applied: <reason>`。没有设置变量时，什么都不变，也不发送任何请求。
+两个变量都设置时，`search` 为普通查询生成向量。识别出的概念、决策和存在性查询使用本地证据。它在存储打开之前嵌入普通查询和 `--question`，所以请求期间不持有锁，并把最近的片段作为又一个列表加入。`--no-semantic` 在这一次调用里不用它。只由向量找到的命中显示 `queries: none (found by meaning)`；`--json` 带有 `semantic`（`{ applied, candidates }` 或 `{ applied: false, reason }`），由它排过名的命中带 `semantic: true`；要求了这一阶段却没有生效时（服务不可用或太慢、还没有向量、模型不同），文本输出的末尾有 `note: semantic search not applied: <reason>`。没有设置变量时，什么都不变，也不发送任何请求。
 
 运行 `agent-whisker index gc` 会在独占维护锁下回收未使用的 blob 文件。它可以删除旧版留下的 PDF 和 Word 原件副本，不会删除源文件或任何版本的提取文本和大纲。使用 `--json` 时，`checked` 是检查的 blob 文件数，`removed` 是删除数，`reclaimedBytes` 是被删文件的字节数之和。临时文件和空分片目录也会清理，但不计入这些统计。
 
@@ -212,6 +212,10 @@ PNG、JPEG、WebP、TIFF 文件单独导入时会在本机识别文字。加上 
 `catalog --removed` 只读地列出当前视角里已隐藏的文档（由 `document remove` 或 `exclude add --hide-ingested` 隐藏），输出格式和分页与 `catalog` 相同，分级上限也同为 `personal`，一篇都没有时打印 `no hidden documents`；带 `--json` 时，每篇文档还多一个 `excluded: true|false`，表示它的文件是否位于带 `.agent-whisker-exclude` 标记的目录之下。`search --json` 的结果里附带 `avoided: { removed, excluded }`：在这次检索的视角和筛选条件（当前项目与用户作用域、分级上限 `personal`、`--kind`、`--folder`）之内有多少篇已隐藏的文档。已隐藏的文档根本不在索引里，所以这是这次检索看不到的文档数，并不说明其中有没有本来会匹配的。源文件位于带标记目录之下的计入 `excluded`，其余的计入 `removed`。`search` 的文本输出和 MCP 工具的回答都不变。
 
 不给 `--kind` 时，文档的种类根据它的来源和提取出的文本推断，不用任何模型；给了 `--kind` 就总以它为准。front matter 里的一行 `kind: note|paper|web|skill` 直接给出种类；名为 `SKILL.md` 的文件是 `skill`；front matter 里的 `url:` 或 `source:` 是 HTTP(S) 网址时，是 `web`。前 128,000 个字符里有一个位于行首的 `Abstract` 或 `摘要` 标题，并且还有一个标志时，是 `paper`：最后 64,000 个字符里有 `References`、`Bibliography` 或 `参考文献` 标题，或者前 128,000 个字符里有 arXiv 编号或 DOI（PDF 里字母分开的 `A b s t r a c t` 只有在同时有 arXiv 编号或 DOI 时才算）。其余的都是 `note`。文档保留导入时得到的种类：`agent-whisker index reclassify-kinds` 在维护屏障下、以追加普通事件的方式重新判定每个 `note`，之后运行 `agent-whisker index` 让索引跟上。
+
+## 决策记录
+
+`evidence extract` 刷新本地文档和会话索引。`evidence inspect <topic>` 显示文档记录和回读命令。`evidence record` 需要版本和原文引文。`evidence extract --model` 可添加模型提案。用 `index status` 查看从文档提取的记录数，用 `doctor` 检查模型配置。示例和隐私控制见[决策历史与证据](../../docs/epistemic-retrieval.zh-CN.md)。
 
 ## 项目
 
