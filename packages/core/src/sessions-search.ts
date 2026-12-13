@@ -810,7 +810,6 @@ type Fused = {
   summary: boolean;
 };
 
-/** Fuse complete matches first, then collapse summaries and cap hits before loading excerpts. */
 function findEntries(
   db: DatabaseSync,
   q: CheckedSearch,
@@ -1111,9 +1110,11 @@ function findEntries(
       mentions.some((m) => localSupport(resolved.route, m.text) >= LOCAL_MIN) ||
       (resolved.route.intent === "lookup" &&
         /^[a-z0-9]+(?:\s+[a-z0-9]+){1,2}$/iu.test(resolved.route.topic) &&
-        mentions.some(({ source }) => {
+        mentions.some(({ source }, i) => {
           const adjacent = mentions.filter(
-            (m) => m.source.session === source.session && Math.abs(m.source.at - source.at) <= 2,
+            (m, j) =>
+              m.source.session === source.session &&
+              (i === j || (hits[i]?.role !== hits[j]?.role && Math.abs(m.source.at - source.at) <= 2)),
           );
           return (
             adjacent.length > 1 &&

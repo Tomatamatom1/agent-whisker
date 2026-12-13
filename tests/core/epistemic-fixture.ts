@@ -7,6 +7,8 @@ import { ingestScoped, setupSearch } from "./search-helpers.ts";
 
 export const view = { scopes: ["user"], maxTier: "personal" } as const;
 export const nativeId = "fecdd01d-0000-4000-8000-000000000001";
+export const designTerms = "Concept: Axiomatic Design | 公理设计 | FR-DP independence";
+export const chunkTerms = "概念：按句切块 | sentence-aware chunking";
 export const why = "我们为什么没采用按句切块？后来有没有重新考虑？";
 export const rejection =
   "We deferred sentence-aware chunking C1 because it split code fences. Reconsider when hybrid search lands.";
@@ -39,12 +41,15 @@ export function hardFixture(t: TestContext) {
   );
   add("generic", general.map((s, i) => `## 方案 ${i}\n\n${s}`).join("\n\n"));
   const english = add("english", "# Axiomatic Design\n\nMapping functional requirements to design parameters.");
-  const literal = add("literal", "公理设计相关的读书笔记。");
+  const literal = add("literal", `公理设计相关的读书笔记。\n${designTerms}`);
   const choice = add(
     "choice",
     "> [!decision]\n> We rejected Axiomatic Design because two requirements remained coupled.",
   );
-  const memo = add("memo", `# Minutes\n\n${"background ".repeat(120)}\n${rejection}\n${"appendix ".repeat(70)}`);
+  const memo = add(
+    "memo",
+    `${chunkTerms}\n# Minutes\n\n${"background ".repeat(120)}\n${rejection}\n${"appendix ".repeat(70)}`,
+  );
   const template = add("template", "### 决策记录\n| 日期 | 决策 | 理由 |\n| --- | --- | --- |\n| - | - | - |");
   const log = add("log", `${noise}\n`.repeat(40));
   const signal = add(

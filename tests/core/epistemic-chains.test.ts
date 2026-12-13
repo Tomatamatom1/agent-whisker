@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { type EvidenceInput, finishLibrarySearch, startLibrarySearch } from "../../packages/core/src/index.ts";
 import { rankFetch, TEST_RANK_ENV } from "../helpers/fake-gateway.ts";
 import { fakeHost } from "../helpers/fake-host.ts";
-import { dialogue, view } from "./epistemic-fixture.ts";
+import { chunkTerms, designTerms, dialogue, view } from "./epistemic-fixture.ts";
 import { blobFile, craftVersion, putDoc } from "./index-helpers.ts";
 import { ingestScoped, setupSearch } from "./search-helpers.ts";
 
@@ -126,6 +126,7 @@ test("a paragraph can contain a complete chain, a separate question and a tentat
 
 test("a shared short code is not a synonym between two concepts", (t) => {
   const { dir, store } = setupSearch(t);
+  ingestScoped(store, dir, "chunk", `${chunkTerms} | C1`);
   ingestScoped(store, dir, "other", "Concept: rack cooling | C1\nWe adopted rack cooling because it was quieter.");
   const query = "为什么采用按句切块？";
   const found = store.search({ ...view, queries: [query] });
@@ -177,6 +178,7 @@ test("an exported task conclusion uses its own date and preserves self-review st
 test("unresolved opposing decisions do not certify a current stance", (t) => {
   const { dir, store } = setupSearch(t);
   const notes = [
+    designTerms,
     "We rejected Axiomatic Design because the constraints were coupled.",
     "我们采用公理设计，因为模块已经拆开。",
   ];

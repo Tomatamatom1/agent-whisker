@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { type EvidenceReport, sessionRoots } from "../../packages/core/src/index.ts";
 import { fileAt } from "../cli/cli-helpers.ts";
-import { nativeId, outcome, rejection, review, why } from "../core/epistemic-fixture.ts";
+import { chunkTerms, designTerms, nativeId, outcome, rejection, review, why } from "../core/epistemic-fixture.ts";
 import { rankFetch, TEST_RANK_ENV } from "../helpers/fake-gateway.ts";
 import { writeClaude } from "../helpers/session-writers.ts";
 import { library, startServer, withStore } from "./mcp-helpers.ts";
@@ -22,7 +22,7 @@ test("a faceted MCP reply links both stores, respects text caps and never sends 
   withStore(lib.home, (s) => {
     for (const [label, text] of [
       ["choice", choice],
-      ["literal", "公理设计读书会"],
+      ["literal", `公理设计读书会\n${designTerms}\n${chunkTerms}`],
       ["concept", "Axiomatic Design research"],
     ] as const) {
       const path = fileAt(join(lib.root, `${label}.md`), text);
@@ -88,7 +88,7 @@ test("a scoped review follows C1 to a dated decision in that project alone, acro
       [lib.beta, "open", "other project"],
       [lib.alpha, "sensitive", "restricted reason"],
     ] as const) {
-      const text = `| Date | Decision | Reason |\n| --- | --- | --- |\n| 2026-01-01 | Deferred sentence-aware chunking C1 | ${rationale} |`;
+      const text = `${chunkTerms}\n\n| Date | Decision | Reason |\n| --- | --- | --- |\n| 2026-01-01 | Deferred sentence-aware chunking C1 | ${rationale} |`;
       const path = fileAt(join(project.dir, `decision-${tier}.md`), text);
       s.ingestFile({ path, scope: project.scope, tier }, { homeDir: lib.homeDir });
     }

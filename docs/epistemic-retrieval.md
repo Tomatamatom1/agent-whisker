@@ -14,13 +14,14 @@ agent-whisker sessions search '我们为什么没采用按句切块？后来有�
 agent-whisker evidence inspect '按句切块' --json
 ```
 
-The first search can find a literal mention, an English note on `Axiomatic Design` or `FR-DP independence`, and a decision. The quotes in the second search require adjacent normalized tokens. Use `library_grep` or `session_grep` for exact text. Inspection lists document records, including historical versions and proposals. Search sessions to see retained turns.
+With the definitions below, the first search can find a literal mention, an English note on `Axiomatic Design` or `FR-DP independence`, and a decision. The quotes in the second search require adjacent normalized tokens. Use `library_grep` or `session_grep` for exact text. Inspection lists document records, including historical versions and proposals. Search sessions to see retained turns.
 
 ## Write a useful record
 
 This Markdown example defines an alias, states the reason for a deferral, then records a later test and its outcome. A code like `C1` needs a prior mention in context.
 
 ```md
+Concept: 公理设计 | Axiomatic Design | FR-DP independence
 Concept: sentence-aware chunking | 按句切块 | C1
 
 > [!decision]
@@ -30,7 +31,7 @@ We reconsidered C1 after hybrid search landed. The retrial still split fenced bl
 We reaffirmed the deferral of C1 because the retest damaged 9 code blocks.
 ```
 
-Explicit `Concept:` or `概念：` lines add local synonyms. The built-in vocabulary covers axiomatic design and sentence-aware chunking. For other concepts add a definition in the appropriate scope. Expansion follows up to three rounds per index and keeps at most 32 terms. A shared short code cannot link two unrelated topics. An ADR can use a heading like `# ADR-14: event sourcing`, a status, a decision section and a rationale or context section. Decision tables can supply dates, status, reasons and reconsideration conditions. Code fences, empty rows, proposals and repeated path logs do not establish decisions. A saved one-line `taskstate show --json` export in a text document yields findings from current conclusions with a basis. A passing conclusion needs usable evidence. The collector preserves the conclusion date and flags self-review. It never opens the task ledger.
+Explicit `Concept:` or `概念：` lines add local synonyms. A heading or standalone line such as `盐釉（Salt glazing）` or `Clay slip (陶土泥浆)` also defines a pair. Search learns these pairs from visible documents. After indexing a revision, the old version no longer supplies aliases. Expansion follows up to three rounds per index and keeps at most 32 terms. A shared short code cannot link two unrelated topics. An ADR can use a heading like `# ADR-14: event sourcing`, a status, a decision section and a rationale or context section. Decision tables can supply dates, status, reasons and reconsideration conditions. Code fences, empty rows, proposals and repeated path logs do not establish decisions. A saved one-line `taskstate show --json` export in a text document yields findings from current conclusions with a basis. A passing conclusion needs usable evidence. The collector preserves the conclusion date and flags self-review. It never opens the task ledger.
 
 To annotate an existing document, copy its full ID, version and a unique verbatim quote from a read. Set `DOC` and `VERSION` accordingly. For a repeated quote also pass `--start` with its UTF-8 byte offset. Choose `--scope project` for a project document.
 

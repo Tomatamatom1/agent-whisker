@@ -1,7 +1,7 @@
 // The view only inserts, never inside a stored token, so every query that matched the stored chunk still matches its
 // view. Every scan is linear, because a converted document can hold megabytes of adversarial text.
 
-export const INDEX_VIEW_REV = "v5";
+export const INDEX_VIEW_REV = "v6";
 
 type ViewOperator = "spaced-han" | "line-hyphens" | "tex-ligatures" | "invisible-breaks" | "small-caps";
 

@@ -14,13 +14,14 @@ agent-whisker sessions search '我们为什么没采用按句切块？后来有�
 agent-whisker evidence inspect '按句切块' --json
 ```
 
-第一次检索可以同时找到原词、写着 `Axiomatic Design` 或 `FR-DP independence` 的英文笔记以及相关决策。第二次的双引号要求归一化后的词序连续。精确搜索原文请用 `library_grep` 或 `session_grep`。查看记录的命令列出文档中的证据，包括历史版本和提案。查留存的对话请用会话检索。
+录入下方的定义后，第一次检索可以同时找到原词、写着 `Axiomatic Design` 或 `FR-DP independence` 的英文笔记以及相关决策。第二次的双引号要求归一化后的词序连续。精确搜索原文请用 `library_grep` 或 `session_grep`。查看记录的命令列出文档中的证据，包括历史版本和提案。查留存的对话请用会话检索。
 
 ## 写一条有用的记录
 
 下面的 Markdown 示例先定义别名，再写明暂缓的原因，最后记录复测及结论。`C1` 这样的代号需要在相关上下文中有前文可查。
 
 ```md
+Concept: 公理设计 | Axiomatic Design | FR-DP independence
 Concept: sentence-aware chunking | 按句切块 | C1
 
 > [!decision]
@@ -30,7 +31,7 @@ We reconsidered C1 after hybrid search landed. The retrial still split fenced bl
 We reaffirmed the deferral of C1 because the retest damaged 9 code blocks.
 ```
 
-以 `Concept:` 或 `概念：` 开头的一行可以定义本地同义词。内置词表覆盖公理设计和按句切块。其他概念请在对应范围内定义。每个索引最多展开三轮，总共保留至多 32 个词。共用短代号不会把两个无关主题串起来。架构决策记录可使用 `# ADR-14: event sourcing` 这样的标题，附上状态、决策、理由或背景。决策表可提供日期、状态、理由和重审条件。代码围栏、空行、提案和重复路径日志不能证明团队已经作出决定。把 `taskstate show --json` 导出的单行文本存为文档后，有依据、未过期的结论会成为发现记录。通过结论须有可用的证据。提取器保留结论日期，标明自评，不会打开任务账本。
+以 `Concept:` 或 `概念：` 开头的一行可以定义本地同义词。也可在文档标题或单独一行写 `盐釉（Salt glazing）` 或 `Clay slip (陶土泥浆)`。检索从当前可见的文档学习这些词对，更新索引后旧版本不再提供别名。每个索引最多展开三轮，总共保留至多 32 个词。共用短代号不会把两个无关主题串起来。架构决策记录可使用 `# ADR-14: event sourcing` 这样的标题，附上状态、决策、理由或背景。决策表可提供日期、状态、理由和重审条件。代码围栏、空行、提案和重复路径日志不能证明团队已经作出决定。把 `taskstate show --json` 导出的单行文本存为文档后，有依据、未过期的结论会成为发现记录。通过结论须有可用的证据。提取器保留结论日期，标明自评，不会打开任务账本。
 
 要给已有文档补充标注，请从读取结果复制完整的文档 ID、版本和一段只出现一次的原话，并设置 `DOC` 和 `VERSION`。如果原话重复出现，还须用 `--start` 指定 UTF-8 起始字节。项目文档使用 `--scope project`。
 

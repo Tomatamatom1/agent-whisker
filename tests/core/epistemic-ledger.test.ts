@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import { test } from "node:test";
 import { rebuildDerived } from "../../packages/core/src/index.ts";
-import { dialogue, hardFixture, nativeId, noise, rejection, view } from "./epistemic-fixture.ts";
+import { chunkTerms, dialogue, hardFixture, nativeId, noise, rejection, view } from "./epistemic-fixture.ts";
 import { readJournal } from "./evidence-helpers.ts";
 import { ingestScoped, setupSearch } from "./search-helpers.ts";
 import { open } from "./state-helpers.ts";
@@ -162,7 +162,7 @@ test("ADR, callout, table and task exports produce facts without promoting claim
 
 test("re-indexing retained entries needs no source and forget leaves no session facts in the journal", (t) => {
   const { dir, store, home } = setupSearch(t);
-  const { file, roots } = dialogue(dir, store, [rejection]);
+  const { file, roots } = dialogue(dir, store, [chunkTerms, rejection]);
   const query = { queries: ["按句切块"] };
   const before = store.searchSessions(query);
   assert.equal(before.evidence?.chain[0]?.stance, "deferred");

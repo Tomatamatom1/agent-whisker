@@ -90,7 +90,10 @@ function accepts(row: EvidenceRecord, route: Route): boolean {
 
 export type Resolution = { route: Route; chain: EvidenceRecord[]; ranked: EvidenceRecord[]; missing: string[] };
 export function resolve(records: EvidenceRecord[], route: Route): Resolution {
-  const chain = resolveChain(records, route);
+  const chain = resolveChain(
+    records.filter((r) => !(r.origin === "harvested" && r.kind === "finding" && r.aliases?.length)),
+    route,
+  );
   const decisions = chain.filter((row) => accepts(row, route));
   const missing: string[] = [];
   if (!wantsDecision(route)) {

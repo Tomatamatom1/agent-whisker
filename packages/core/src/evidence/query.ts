@@ -2,21 +2,6 @@ import { cjkCoverage, identifierForms, keywordCoverage, phraseMatch, queryWords,
 import { isNoise } from "./harvest.ts";
 import { type EvidenceReport, topicKey } from "./types.ts";
 
-const dictionary = [
-  ["Axiomatic Design", "公理设计", "公理化设计", "FR-DP independence"],
-  [
-    "sentence-aware chunking",
-    "sentence chunking",
-    "sentence-based chunking",
-    "按句切块",
-    "按句子切块",
-    "按句分块",
-    "按句切分",
-    "句子感知切块",
-    "C1",
-  ],
-];
-
 export type Route = {
   intent: EvidenceReport["intent"];
   topic: string;
@@ -102,19 +87,11 @@ export function routeQuery(queries: readonly string[]): Route | undefined {
     current: asksCurrent,
     learned: false,
   };
-  const compact = topic.replace(/(?<=\p{Script=Han})\s+(?=\p{Script=Han})/gu, "");
-  if (compact !== topic && dictionary.some((group) => group.includes(compact))) route.terms.push(compact);
-  const expanded = expand(route, dictionary, false);
-  if (
-    queries.length > 1 &&
-    (expanded.intent !== "concept" || !queries.every((q) => expanded.terms.some((t) => topicKey(t) === topicKey(q))))
-  )
-    return;
-  return expanded;
+  return queries.length === 1 ? route : undefined;
 }
 
 // Only an exact term can open a concept. Short codes such as C1 need a contextual link.
-function expand(route: Route, sets: readonly (readonly string[])[], learned = true): Route {
+function expand(route: Route, sets: readonly (readonly string[])[]): Route {
   const terms = new Map(route.terms.map((term) => [topicKey(term), term]));
   for (const group of sets) {
     if (
@@ -130,7 +107,7 @@ function expand(route: Route, sets: readonly (readonly string[])[], learned = tr
     ...route,
     terms: [...terms.values()],
     intent: route.intent === "lookup" ? "concept" : route.intent,
-    learned: learned || route.learned,
+    learned: true,
   };
 }
 
@@ -140,7 +117,7 @@ export function expandAliases(base: Route, lookup: (keys: string) => string[][])
   for (let depth = 0; depth < 3 && pending.length && route.terms.length < 32; depth++) {
     const keys = pending.filter((term) => !isShortCode(term) || topicKey(term) === topicKey(base.topic)).map(topicKey);
     if (!keys.length) break;
-    const next = expand(route, [...lookup(JSON.stringify(keys)), ...dictionary]);
+    const next = expand(route, lookup(JSON.stringify(keys)));
     pending = next.terms.slice(route.terms.length);
     route = next;
   }
