@@ -4,41 +4,30 @@
 // loopback) and the question leave the process, never sessions. Never include a key in results, errors, or logs.
 
 import { createHash } from "node:crypto";
+import type { CatalogQuery, CatalogResult } from "./catalog.ts";
 import { displayUrl, type Failure, isLoopback, OFF_WORDS, ON_WORDS, postJson, withDeadline } from "./endpoint.ts";
-import { invalidArgument } from "./errors.ts";
-import { densestWord } from "./excerpt.ts";
-import { clipBytes } from "./extract.ts";
+import { invalidArgument, StoreError } from "./errors.ts";
+import { excerptWithin } from "./excerpt.ts";
 import type { Host, HostFetch } from "./host.ts";
 import type { PageSpan } from "./pages.ts";
 import {
-  checkSearchLimit,
+  checkSearchFields,
   type HitContext,
   limitSearchResult,
-  SEARCH_CANDIDATES,
   type SearchHit,
   type SearchQuery,
   type SearchResult,
   type SemanticReport,
   widenHits,
 } from "./search.ts";
+import { resultLimit, SEARCH_CANDIDATES, scoringLimit } from "./search-budget.ts";
+import { checkQuery, phrasesOnly } from "./tokenize.ts";
 import { isPlainObject } from "./validation.ts";
 
 /** Default threshold of a chat endpoint, whose scores are read from 0 to 1. */
 const RERANK_THRESHOLD = 0.5;
 
-/**
- * The least eligible candidates every format scores; later ones keep their lexical slots after the reranked ones, and a
- * chat endpoint reads a larger pool in batches of this size. From a local trial: one listwise pass over 20 passages took
- * about a second, over 50 about four. On the owner's library the passage that answers lay past the first 20 lexical
- * candidates in 11 of 93 questions, and a cap per document hid more answers than it showed, because the document that
- * fills a pool is usually the one that holds the answer.
- */
-const RERANK_POOL = 20;
-
-function poolSize(limit: number): number {
-  return Math.max(RERANK_POOL, limit);
-}
-
+const CHAT_BATCH_SIZE = 20;
 const RERANK_POOL_TIMEOUT_MS = 10_000;
 
 /**
@@ -74,7 +63,7 @@ const RERANK_UNSURE_HITS = 3;
 
 /**
  * Bytes of one answer's body read at most; a longer body is read no further and the call fails. The largest valid
- * answer is a rerank server's for the largest pool, SEARCH_MAX_LIMIT documents, that echoes each one (some servers do
+ * answer is a rerank server's for the largest pool, SEARCH_CANDIDATES documents, that echoes each one (some servers do
  * unless asked not to): a document is a 2,000-byte chunk, six 200-byte headings and a title, about 3.5 KB, and JSON
  * escaping at most triples text, so about 525 KB for fifty. 1 MiB leaves room twice over.
  */
@@ -222,8 +211,9 @@ export type LibrarySearchQuery = SearchQuery & {
    * retrieval can lower relevance. Absent or blank, the judge reads fallbackQuestion(queries).
    */
   question?: string;
-  /** false disables reranking for this call; otherwise AGENT_WHISKER_RERANK decides. */
+  /** Quoted phrases skip reranking by default. */
   rerank?: boolean;
+  rerankPool?: number;
   /**
    * Widen the first RERANK_FULL_HITS passages with text to their page or neighbouring chunks (widenHits). Ignored in
    * document mode. A widened text longer than maxExcerptBytes is not used: cutting it could cut away the match itself.
@@ -231,9 +221,22 @@ export type LibrarySearchQuery = SearchQuery & {
   widen?: boolean;
 };
 
-/** found.hits names every document the finished result can hold. */
+export function canEmbedLibraryQuery(
+  input: Pick<LibrarySearchQuery, "queries" | "question" | "group" | "folder" | "evalReservePerQuery">,
+): boolean {
+  try {
+    checkSearchFields(input);
+    checkQuestion(input.question);
+    for (const query of input.queries) checkQuery(query);
+    return true;
+  } catch (error) {
+    if (error instanceof StoreError && error.code === "InvalidArgument") return false;
+    throw error;
+  }
+}
+
 export type PendingLibrarySearch = {
-  /** Up to SEARCH_CANDIDATES when reranking, else already capped at limit. */
+  readonly titles?: CatalogResult["documents"];
   readonly found: SearchResult;
   /** Unreadable passages still occupy slots. */
   readonly fallback: SearchResult;
@@ -241,6 +244,7 @@ export type PendingLibrarySearch = {
   readonly query: string;
   readonly queries: readonly string[];
   readonly wanted: boolean;
+  readonly rerankPool: number;
   readonly maxExcerptBytes?: number;
   readonly group?: "document";
   readonly widen: boolean;
@@ -271,6 +275,7 @@ export type HitLocation = {
   end: number;
   score: number;
   matchedQueries: number[];
+  semantic?: true;
   pages?: PageSpan;
   relevance: number | null;
   /** Index in hits of the hit whose widened text holds this location's whole matched range. */
@@ -279,7 +284,7 @@ export type HitLocation = {
 
 /**
  * underThreshold (passage mode only; 0 without a threshold) and overLimit count scored candidates the result leaves
- * out; unscored ones are not counted. unsent: eligible candidates past the pool, which a larger limit would send.
+ * out; unscored ones are not counted. unsent: eligible candidates past the pool, which a larger rerankPool would send.
  * cachedTokens and unsent appear only above 0.
  */
 type RerankReport =
@@ -300,7 +305,7 @@ type RerankReport =
  * false. Document mode has no threshold filter, and is confident: false when no document's score, a pinned
  * exact-title one's included, meets the threshold.
  */
-export type LibrarySearchResult =
+export type LibrarySearchResult = { titles?: CatalogResult["documents"] } & (
   | {
       hits: LibraryHit[];
       more?: HitLocation[];
@@ -317,7 +322,8 @@ export type LibrarySearchResult =
       stale: boolean;
       dropped: number;
       semantic?: SemanticReport;
-    };
+    }
+);
 
 /** Document mode is never widened, so it has no context. */
 type LibraryDocument = Omit<HitLocation, "context"> & {
@@ -351,32 +357,47 @@ type RerankProbe =
  * objects through: copies come back unwidened.
  */
 export function startLibrarySearch(
-  store: { search(query: SearchQuery): SearchResult },
+  store: { search(query: SearchQuery): SearchResult; catalog?(query: CatalogQuery): CatalogResult },
   query: LibrarySearchQuery,
   env: Env,
 ): PendingLibrarySearch {
   if (typeof query !== "object" || query === null || Array.isArray(query))
     throw invalidArgument("search needs a query object");
-  const { question, rerank, maxExcerptBytes, widen, ...rest } = query;
+  const { question, rerank, rerankPool, maxExcerptBytes, widen, ...rest } = query;
   const asked = checkQuestion(question);
   if (rerank !== undefined && typeof rerank !== "boolean") throw invalidArgument("rerank must be a boolean");
   if (widen !== undefined && typeof widen !== "boolean") throw invalidArgument("widen must be a boolean");
   if (maxExcerptBytes !== undefined && (!Number.isSafeInteger(maxExcerptBytes) || maxExcerptBytes < 0)) {
     throw invalidArgument("maxExcerptBytes must be a non-negative integer");
   }
-  const limit = checkSearchLimit(rest.limit === undefined && rest.group === "document" ? 20 : rest.limit);
-  const wanted = rerank !== false && switchedOn(env);
-  // A caller that asks for more than the default pool gets the candidates read deeper as well as the judge.
-  const searched = limit > RERANK_POOL ? { ...rest, deep: true } : rest;
-  const found = store.search(wanted ? { ...searched, limit: SEARCH_CANDIDATES } : searched);
-  // store.search has already checked that queries contains at least one string.
+  const limit = resultLimit(rest.limit, rest.group);
+  const pool = scoringLimit(rerankPool);
+  const exact = Array.isArray(rest.queries) && phrasesOnly(rest.queries);
+  const wanted = (rerank ?? !exact) && switchedOn(env);
+  const found = store.search(wanted ? { ...rest, limit: SEARCH_CANDIDATES } : rest);
+  const title = rest.queries.length === 1 ? rest.queries[0]?.trim() : undefined;
+  const titles =
+    !exact && found.hits.length === 0 && !found.dropped && title && /[\p{L}\p{N}]/u.test(title) && !title.includes("\0")
+      ? store
+          .catalog?.({
+            scopes: rest.scopes,
+            maxTier: rest.maxTier,
+            ...(rest.docKinds ? { docKinds: rest.docKinds } : {}),
+            ...(rest.folder !== undefined ? { folder: rest.folder } : {}),
+            title,
+            limit: Math.min(3, limit),
+          })
+          .documents.filter((doc) => doc.version !== null)
+      : undefined;
   return {
     found,
+    ...(titles?.length ? { titles } : {}),
     fallback: limitSearchResult(found, limit),
     limit,
     query: asked ?? fallbackQuestion(rest.queries),
     queries: rest.queries,
     wanted,
+    rerankPool: pool,
     ...(maxExcerptBytes === undefined ? {} : { maxExcerptBytes }),
     ...(rest.group === undefined ? {} : { group: rest.group }),
     widen: widen === true && rest.group === undefined,
@@ -396,6 +417,7 @@ export async function finishLibrarySearch(
 ): Promise<LibrarySearchResult> {
   const { found, fallback, limit, maxExcerptBytes } = pending;
   const unranked = (reason: string): LibrarySearchResult => ({
+    ...(pending.titles ? { titles: pending.titles } : {}),
     ...(pending.group === "document"
       ? { documents: fallback.hits.map((hit) => documentOf(hit, null, pending.queries, maxExcerptBytes)) }
       : widened(
@@ -428,8 +450,8 @@ export async function finishLibrarySearch(
 
   // A chat endpoint reads the pool in batches, each within deadlines of its own, so a judge too slow for the later
   // ones loses those and nothing else.
-  const pool = eligible.slice(0, poolSize(limit));
-  const size = endpoint.format === "rerank" ? pool.length : RERANK_POOL;
+  const pool = eligible.slice(0, pending.rerankPool);
+  const size = endpoint.format === "rerank" ? pool.length : CHAT_BATCH_SIZE;
   const batches: number[][] = [];
   for (let at = 0; at < pool.length; at += size) batches.push(pool.slice(at, at + size));
   const judge = (batch: readonly number[]): Promise<ScoringResult | { reason: string }> => {
@@ -555,14 +577,6 @@ function semanticOf(found: SearchResult): { semantic?: SemanticReport } {
 
 const DOCUMENT_EXCERPT_BYTES = 200;
 
-/**
- * Most bytes shown before the query word an excerpt opens at: bytes, not characters, so multibyte text before the
- * word cannot take the room the word needs.
- */
-const EXCERPT_LEAD_BYTES = 40;
-
-const ELLIPSIS_BYTES = 3;
-
 function documentOf(
   hit: SearchHit,
   score: number | null,
@@ -589,40 +603,7 @@ function wordsOf(hit: SearchHit, queries: readonly string[]): readonly string[] 
 }
 
 function documentExcerpt(text: string, queries: readonly string[], maxBytes: number): string {
-  return excerptWithin(text.replace(/\s+/gu, " ").trim(), queries, maxBytes)?.trimEnd() ?? "";
-}
-
-/**
- * At most maxBytes of text, opening shortly before the query word that starts the densest stretch (densestWord) and
- * earlier while what follows still fits, so a text's end is shown whole. null when the budget cannot hold that word:
- * showing other text instead would pass it off as the match.
- */
-function excerptWithin(text: string, queries: readonly string[], maxBytes: number): string | null {
-  const total = Buffer.byteLength(text);
-  if (total <= maxBytes) return text;
-  const points = Array.from(text);
-  const sizes = points.map((point) => Buffer.byteLength(point));
-  const lead = Math.min(EXCERPT_LEAD_BYTES, Math.floor(maxBytes / 5));
-  const word = densestWord(text, queries, Math.floor(((maxBytes - lead) * points.length) / total));
-  if (word === null) return clipBytes(text, maxBytes);
-  let wordBytes = 0;
-  for (let i = word.at; i < word.at + word.length; i++) wordBytes += sizes[i] ?? 0;
-  const room = maxBytes - wordBytes - (word.at === 0 ? 0 : ELLIPSIS_BYTES);
-  if (room < 0) return null;
-  let start = word.at;
-  let before = 0;
-  while (start > 0 && before + (sizes[start - 1] ?? 0) <= Math.min(lead, room)) {
-    start--;
-    before += sizes[start] ?? 0;
-  }
-  let tail = 0;
-  for (let i = start; i < points.length; i++) tail += sizes[i] ?? 0;
-  while (start > 0 && tail + (sizes[start - 1] ?? 0) <= maxBytes - ELLIPSIS_BYTES) {
-    start--;
-    tail += sizes[start] ?? 0;
-  }
-  if (start === 0) return clipBytes(text, maxBytes);
-  return `…${clipBytes(points.slice(start).join(""), maxBytes - ELLIPSIS_BYTES)}`;
+  return excerptWithin(text.replace(/\s+/gu, " ").trim(), queries, maxBytes, true)?.trimEnd() ?? "";
 }
 
 /**
@@ -673,7 +654,12 @@ function widened(
   return { hits: widenedHits, ...(widenedMore === undefined ? {} : { more: widenedMore }) };
 }
 
-/** Cuts only displayed text, so the original byte range can still be read. */
+/** A short, reopenable excerpt of the matched chunk, independent of any surrounding context. */
+export function passagePreview(hit: LibraryHit, queries: readonly string[]): LibraryHit {
+  const { context: _, ...chunk } = hit;
+  return clipHit(chunk, DOCUMENT_EXCERPT_BYTES, queries);
+}
+
 function clipHit(hit: LibraryHit, bytes: number | undefined, queries: readonly string[]): LibraryHit {
   if (bytes === undefined) return hit;
   const text = excerptWithin(hit.text, wordsOf(hit, queries), bytes) ?? "";
@@ -1223,6 +1209,7 @@ function locationOf(hit: SearchHit, relevance: number | null): HitLocation {
     end: hit.end,
     score: hit.score,
     matchedQueries: hit.matchedQueries,
+    ...(hit.semantic ? { semantic: true as const } : {}),
     ...(hit.pages === undefined ? {} : { pages: hit.pages }),
     relevance,
   };

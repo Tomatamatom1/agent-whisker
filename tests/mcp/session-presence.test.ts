@@ -58,6 +58,109 @@ function sessions(
   return lib;
 }
 
+test("session_read at opens just the hit and expands only the side asked for", async (t) => {
+  const lib = sessions(t, [
+    {
+      said: [
+        ["user", "one"],
+        ["assistant", "two"],
+        ["user", "three"],
+        ["assistant", "four"],
+      ],
+    },
+  ]);
+  const client = startServer(t, lib.host("/work"));
+  await client.initialize({ roots: false });
+  const read = async (args: Record<string, unknown>) => {
+    const answer = await client.call("session_read", { session: native(0), ...args });
+    assert.equal(answer.isError, false, answer.text);
+    return (answer.value as { items: { at: number }[] }).items.map((i) => i.at);
+  };
+  assert.deepEqual(await read({ at: 0 }), [0]);
+  assert.deepEqual(await read({ at: 1 }), [1]);
+  assert.deepEqual(await read({ at: 1, after: 1 }), [1, 2]);
+  assert.deepEqual(await read({ at: 1, before: 1 }), [0, 1]);
+  assert.deepEqual(await read({ at: 1, from: 2 }), [2, 3]);
+  assert.deepEqual(await read({ at: 1, whole: true }), [0, 1, 2, 3]);
+  assert.deepEqual(await read({ tail: 2 }), [2, 3]);
+  assert.deepEqual(await read({}), [0, 1, 2, 3]);
+});
+
+test("session_search uses the same UTF-8 excerpt option in flat and grouped results", async (t) => {
+  const lib = sessions(t, [{ said: [["user", `${"🍋味 ".repeat(160)}juniper ${"after ".repeat(90)}`]] }]);
+  const client = startServer(t, lib.host("/work"));
+  await client.initialize({ roots: false });
+  type Hit = { at: number; text: string; chars?: number };
+  const ask = async (args: Record<string, unknown>) => {
+    const answer = await client.call("session_search", args);
+    assert.equal(answer.isError, false, answer.text);
+    return answer.value as { hits: Hit[]; groups: { hits: Hit[] }[]; note?: string };
+  };
+  for (const max_excerpt_bytes of [0, 5, 16, 201, 900, 3000]) {
+    const params = { query: "juniper", max_excerpt_bytes };
+    const hit = (await ask(params)).hits[0];
+    const nested = (await ask({ ...params, group: "session" })).groups[0]?.hits[0];
+    assert.ok(hit && nested);
+    assert.equal(hit.text, nested.text);
+    assert.equal(hit.at, 0);
+    assert.ok(Buffer.byteLength(hit.text) <= max_excerpt_bytes);
+    assert.doesNotMatch(hit.text, /�/u);
+    if (max_excerpt_bytes >= 16) assert.match(hit.text, /juniper/);
+    if (max_excerpt_bytes === 900) assert.ok(Buffer.byteLength(hit.text) > 800);
+    if (max_excerpt_bytes < 2000) assert.ok(hit.chars);
+    else assert.equal(hit.chars, undefined);
+  }
+  assert.match((await ask({ max_excerpt_bytes: 10 })).note ?? "", /max_excerpt_bytes/);
+  assert.equal((await client.call("session_search", { query: "juniper", max_excerpt_bytes: -1 })).isError, true);
+});
+
+test("the calling session is out before ranking and in when explicitly named", async (t) => {
+  const lib = sessions(t, [
+    {
+      said: [
+        ["user", "Juniper Juniper Juniper"],
+        ["assistant", "Juniper notes"],
+      ],
+    },
+    { said: [["user", "Where does the juniper grow?"]] },
+  ]);
+  const client = startServer(t, lib.host("/work", { env: { CLAUDE_CODE_SESSION_ID: native(0) } }));
+  await client.initialize({ roots: false });
+  const ask = async (args: Record<string, unknown>) => {
+    const answer = await client.call("session_search", args);
+    assert.equal(answer.isError, false, answer.text);
+    return answer.value as { hits: { session: string }[]; sessions: { session: string }[] };
+  };
+  const query = "juniper";
+  const self = (await ask({ query, session: native(0) })).hits[0]?.session;
+  const other = (await ask({ query, session: native(1) })).hits[0]?.session;
+  assert.ok(self && other && self !== other);
+  assert.equal((await ask({ query, session: self })).hits.length, 2);
+  assert.deepEqual(
+    (await ask({ query, limit: 1 })).hits.map((h) => h.session),
+    [other],
+  );
+  assert.deepEqual((await ask({ query, except_session: other })).hits, []);
+  assert.deepEqual(
+    (await ask({})).sessions.map((s) => s.session),
+    [other],
+  );
+  const response = await client.call("library_search", { query, rerank: false });
+  const pointer = response.value as { session_search: { first: { session: string }[] } };
+  assert.deepEqual(
+    pointer.session_search.first.map((s) => s.session),
+    [other],
+  );
+  const nested = startServer(t, lib.host("/work", { env: { PI_SESSION_ID: native(0) } }));
+  await nested.initialize({ roots: false });
+  const result = await nested.call("session_search", { query });
+  assert.equal(
+    (result.value as { hits: unknown[] }).hits.length,
+    3,
+    "the same native ID in another program is unrelated",
+  );
+});
+
 /** session_search over MCP from /work with a host clock offset by aheadMs from now. */
 async function search(t: TestContext, lib: Library, args: Record<string, unknown>, aheadMs = 0) {
   const client = startServer(t, lib.host("/work", aheadMs === 0 ? {} : { now: () => Date.now() + aheadMs }));
@@ -126,6 +229,37 @@ test("a partial answer says which words a hit holds, how long an excerpted entry
   );
 });
 
+test("session_search finds an intact Chinese compound before the candidate cutoff and session_read opens it", async (t) => {
+  const exact = "缓存失效后需要重新生成索引，恢复前应检查磁盘空间和本地目录权限。";
+  const text = `${FILLER.repeat(30)}${exact}`;
+  const lib = sessions(t, [
+    { said: [["assistant", text]] },
+    ...Array.from({ length: 20 }, (_, i) => ({
+      said: [
+        ...Array.from({ length: 6 }, (_, n): Said => ["user", `检查 ${i} 的第 ${n} 项。`]),
+        ...["令牌", "口令", "证书"].map((word): Said => ["assistant", `清理缓存 ${i}，${word}失效。`]),
+        ...["令牌", "口令", "证书"].map((word): Said => ["assistant", `清理第 ${i} 个缓存。失效的${word}需更新。`]),
+      ],
+    })),
+  ]);
+  const client = startServer(t, lib.host("/work"));
+  await client.initialize();
+  const found = await client.call("session_search", { queries: ["缓存失效"] });
+  assert.equal(found.isError, false, found.text);
+  const { hits } = found.value as { hits: { text: string; session: string; at: number }[] };
+  const first = hits[0];
+  assert.ok(first);
+  assert.ok(first.text.includes(exact), first.text);
+  assert.equal(hits.length, 8);
+  const quoted = await client.call("session_search", { queries: ["“缓存失效”"] });
+  assert.equal(quoted.isError, false, quoted.text);
+  assert.equal((quoted.value as { hits: typeof hits }).hits[0]?.session, first.session);
+  const read = await client.call("session_read", { session: first.session, at: first.at });
+  assert.equal(read.isError, false, read.text);
+  const { items } = read.value as { items: { text: string; at: number }[] };
+  assert.equal(items.find((item) => item.at === first.at)?.text, text);
+});
+
 test("a miss says what was searched, what never is and what widens it, also when the caller widened it", async (t) => {
   const lib = sessions(t, [
     {
@@ -140,17 +274,17 @@ test("a miss says what was searched, what never is and what widens it, also when
   assert.deepEqual(plain.hits, []);
   assert.equal(
     plain.note,
-    'No user or assistant entry of a main Claude Code, Codex, pi, Antigravity or DeepSeek Harness session holds any of these words; of tool output at most failures and web lookups are kept, and a miss does not prove absence: widen with other word forms (whole words match, without stemming), role: "all" (1 tool entry holds every word of a query) or subagents: true (1 subagent-session entry holds every word of a query).',
+    'No matching dialogue in main sessions. Outside this search, 1 tool entry (role: "all") and 1 subagent-session entry (subagents: true) hold every word of a query. Index only. Tool output is limited to failures and web lookups.',
   );
   const wide = await search(t, lib, { queries: ["zeppelin"], role: "all", subagents: true });
   assert.equal(
     wide.note,
-    "No entry of any Claude Code, Codex, pi, Antigravity or DeepSeek Harness session, main or subagent, holds any of these words; of tool output at most failures and web lookups are kept, and a miss does not prove absence: widen with other word forms (whole words match, without stemming).",
+    "No matching entries in main and child sessions. Try other terms. Index only. Tool output is limited to failures and web lookups.",
   );
   const one = await search(t, lib, { queries: ["zeppelin"], harness: "codex", role: "user" });
   assert.equal(
     one.note,
-    'No user entry of a main Codex session holds any of these words; of tool output at most failures and web lookups are kept, and a miss does not prove absence: widen with other word forms (whole words match, without stemming), role: "all" (assistant entries, tool entries and notices) or subagents: true (subagent sessions).',
+    'No matching user entries in main Codex sessions. Try other terms or role: "all". Index only. Tool output is limited to failures and web lookups.',
   );
 });
 
@@ -188,18 +322,15 @@ test("a search of a subagent session counts its tool entries, and a child's tool
   const child = await search(t, lib, { queries: ["flamegraph"], session: "f1a2b3" });
   assert.equal(
     child.note,
-    'No user or assistant entry of that session holds any of these words; of tool output at most failures and web lookups are kept, and a miss does not prove absence: widen with other word forms (whole words match, without stemming) or role: "all" (1 tool entry holds every word of a query).',
+    'No matching dialogue in that session. Outside this search, 1 tool entry (role: "all") holds every word of a query. Index only. Tool output is limited to failures and web lookups.',
   );
   const both = await search(t, lib, { queries: ["flamegraph"] });
   assert.equal(
     both.note,
-    'No user or assistant entry of a main Claude Code, Codex, pi, Antigravity or DeepSeek Harness session holds any of these words; of tool output at most failures and web lookups are kept, and a miss does not prove absence: widen with other word forms (whole words match, without stemming), role: "all" (tool entries), subagents: true (subagent sessions) or role: "all" with subagents: true (1 tool entry of a subagent session holds every word of a query).',
+    'No matching dialogue in main sessions. Outside this search, 1 tool entry of a subagent session (role: "all" with subagents: true) holds every word of a query. Index only. Tool output is limited to failures and web lookups.',
   );
   const named = await search(t, lib, { queries: ["zeppelin"], session: "f1a2b3", parent: native(0) });
-  assert.match(
-    String(named.note),
-    /^No user or assistant entry of that session among the subagent sessions of that parent holds/,
-  );
+  assert.match(String(named.note), /^No matching dialogue in that child of the requested parent/);
 });
 
 test("a session whose title holds a query's words is listed with titleMatch, also without a hit", async (t) => {

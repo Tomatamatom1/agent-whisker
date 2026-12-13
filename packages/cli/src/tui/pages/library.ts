@@ -1,8 +1,27 @@
+import { IMAGE_EXTENSIONS, type IngestStatus } from "@agent-whisker/core";
 import type { DocJson, Model } from "../model.ts";
 import type { Row, Span } from "../term/screen.ts";
 import { displayWidth, fit } from "../term/width.ts";
 import { fitRow, type Item, line, listRows, wrapped } from "../ui/widgets.ts";
 import { noteRow, tierGlyph, titleRow } from "./common.ts";
+
+export function ingestStatus(model: Model, value: unknown): NonNullable<Model["status"]> {
+  const { files, skippedByExtension } = value as {
+    files: { status: IngestStatus | "failed" | "skipped"; error?: { message: string } }[];
+    skippedByExtension: Record<string, number>;
+  };
+  const t = model.t;
+  const saved = files.filter(({ status }) => status === "added" || status === "moved" || status === "updated").length;
+  const failures = files.filter(({ status }) => status === "failed");
+  if (failures.length)
+    return { kind: "fail", text: t("ingestErrors", failures.length, saved, failures[0]?.error?.message ?? "") };
+  const unchanged = files.filter(({ status }) => status === "unchanged").length;
+  if (!saved && !unchanged) {
+    const images = IMAGE_EXTENSIONS.some((ext) => skippedByExtension[ext]);
+    return { kind: "info", text: t(images ? "ingestOcrHint" : "ingestEmpty") };
+  }
+  return { kind: "ok", text: t("ingestSaved", saved, unchanged) };
+}
 
 export function facetDocs(model: Model): DocJson[] {
   const page = model.library;
@@ -15,35 +34,15 @@ export function facetDocs(model: Model): DocJson[] {
 
 function flowRows(model: Model, width: number): Row[] {
   const t = model.t;
-  const g = model.glyphs;
   const docs = model.library.docs ?? [];
   const hidden = model.library.hidden?.length ?? 0;
   const local = docs.filter((doc) => doc.tier === "personal").length;
   const cloud = docs.filter((doc) => doc.tier === "open").length;
-  const a = model.paint.ambiguous;
-  const source: Span[] = [{ text: ` ${t("flowSources")} `, style: { bold: true } }];
-  const gate: Span[] = [
-    { text: `[${t("flowGate")}: ` },
-    { text: t("flowVisible", docs.length) },
-    { text: " | ", style: { dim: true } },
-    { text: `${g.hidden}${g.void} ${t("flowHidden", hidden)}`, style: { dim: true } },
-    { text: "]" },
-  ];
-  const boundary: Span[] = [
-    { text: `[${t("flowBoundary")}: ` },
-    { text: `${g.personal} ${t("flowLocal", local)}` },
-    { text: " | ", style: { dim: true } },
-    { text: `${g.open} ${t("flowCloud", cloud)}` },
-    { text: "]" },
-  ];
-  const arrow: Span = { text: ` ${g.arrow} `, style: { dim: true } };
-  const one: Row = [...source, arrow, ...gate, arrow, ...boundary];
-  const rows: Row[] =
-    displayWidth(one.map((span) => span.text).join(""), a) <= width
-      ? [one]
-      : [source, [{ text: " " }, arrow, ...gate], [{ text: " " }, arrow, ...boundary]];
-  rows.push(...wrapped(t("flowNote"), width, a, { dim: true }, 1).slice(0, 2));
-  return rows.map((row) => fitRow(row, width, a));
+  const summary = t("flow", docs.length, hidden);
+  const tiers = t("tiers", local, cloud);
+  const parts =
+    displayWidth(summary + tiers, model.paint.ambiguous) + 4 > width ? [summary, tiers] : [`${summary}   ${tiers}`];
+  return parts.map((text) => line(` ${text}`, { dim: true }));
 }
 
 function facetRow(model: Model, width: number): Row {
@@ -107,7 +106,8 @@ export function libraryListRows(model: Model, width: number, height: number): Ro
   if (page.docs === null) return [noteRow(model.t("loading"))];
   const head = [...flowRows(model, width), facetRow(model, width)];
   const items = libraryItems(model, width);
-  if (items.length === 0) return [...head, noteRow(model.t("libNone"))];
+  if (items.length === 0)
+    return [...head, noteRow(model.t(page.facet === 0 && !page.hidden?.length ? "libFirst" : "libNone"))];
   return [
     ...head,
     ...listRows(items, page.sel, height - head.length, width, page.view, model.glyphs, model.paint, (k, n) =>

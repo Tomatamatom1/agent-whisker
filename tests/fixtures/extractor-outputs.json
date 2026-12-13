@@ -510,35 +510,35 @@
   "refused": {
     "unknown extension, file absent": {
       "code": "UnsupportedFormat",
-      "message": "only .md, .markdown, .txt, .pdf and .docx files can be ingested",
+      "message": "only .md, .markdown, .txt, .pdf, .docx, .xlsx, .xlsm, .csv, .tsv, .png, .jpg, .jpeg, .webp, .tif and .tiff files can be ingested",
       "details": {
         "extension": ".doc"
       }
     },
     "no extension": {
       "code": "UnsupportedFormat",
-      "message": "only .md, .markdown, .txt, .pdf and .docx files can be ingested",
+      "message": "only .md, .markdown, .txt, .pdf, .docx, .xlsx, .xlsm, .csv, .tsv, .png, .jpg, .jpeg, .webp, .tif and .tiff files can be ingested",
       "details": {
         "extension": ""
       }
     },
     "expectation file": {
       "code": "UnsupportedFormat",
-      "message": "only .md, .markdown, .txt, .pdf and .docx files can be ingested",
+      "message": "only .md, .markdown, .txt, .pdf, .docx, .xlsx, .xlsm, .csv, .tsv, .png, .jpg, .jpeg, .webp, .tif and .tiff files can be ingested",
       "details": {
         "extension": ".outline"
       }
     },
     "dotfile": {
       "code": "UnsupportedFormat",
-      "message": "only .md, .markdown, .txt, .pdf and .docx files can be ingested",
+      "message": "only .md, .markdown, .txt, .pdf, .docx, .xlsx, .xlsm, .csv, .tsv, .png, .jpg, .jpeg, .webp, .tif and .tiff files can be ingested",
       "details": {
         "extension": ""
       }
     },
     "Kelvin sign in the extension": {
       "code": "UnsupportedFormat",
-      "message": "only .md, .markdown, .txt, .pdf and .docx files can be ingested",
+      "message": "only .md, .markdown, .txt, .pdf, .docx, .xlsx, .xlsm, .csv, .tsv, .png, .jpg, .jpeg, .webp, .tif and .tiff files can be ingested",
       "details": {
         "extension": ".marKdown"
       }
@@ -588,7 +588,7 @@
     },
     "PDF without a text layer": {
       "code": "NoTextLayer",
-      "message": "the PDF has no text layer (it is probably a scan); it needs OCR before it can be ingested"
+      "message": "the PDF has no text layer. Retry ingest with --ocr for local OCR"
     },
     "PDF, no host": {
       "code": "NotAvailable",

@@ -1,12 +1,10 @@
-// The index view of a stored chunk: the chunk plus inserted words that repair extraction defects of converted text
-// layers, so a search for the correctly spelled word finds it.
 // The view only inserts, never inside a stored token, so every query that matched the stored chunk still matches its
 // view. Every scan is linear, because a converted document can hold megabytes of adversarial text.
 
 /** Stored as index_meta's view_rev. Bump it whenever an operator, a guard, a threshold or the driver changes. */
-export const INDEX_VIEW_REV = "v3";
+export const INDEX_VIEW_REV = "v4";
 
-type ViewOperator = "tex-ligatures" | "invisible-breaks" | "small-caps";
+type ViewOperator = "spaced-han" | "line-hyphens" | "tex-ligatures" | "invisible-breaks" | "small-caps";
 
 export type ViewProfile = {
   texSignatureHits: number;
@@ -17,10 +15,6 @@ export type ViewProfile = {
 
 /** word is written surrounded by single spaces; position is a UTF-16 index into the chunk. */
 type ViewInsertion = { position: number; word: string; operator: ViewOperator };
-
-// ---------------------------------------------------------------------------
-// Profile
-// ---------------------------------------------------------------------------
 
 // Signature hits needed before tex-ligatures may fire. Damaged documents measure 9 or more and clean ones 0, so one
 // stray match in a clean document repairs nothing.
@@ -63,7 +57,13 @@ export function profileText(text: string): ViewProfile {
 
 /** Operators read the stored chunk only and never see each other's output, so their order does not matter. */
 export function viewInsertions(chunk: string, profile: ViewProfile): ViewInsertion[] {
-  return [...texLigatures(chunk, profile), ...invisibleBreaks(chunk), ...smallCaps(chunk, profile)]
+  return [
+    ...texLigatures(chunk, profile),
+    ...invisibleBreaks(chunk),
+    ...lineHyphens(chunk),
+    ...spacedHan(chunk),
+    ...smallCaps(chunk, profile),
+  ]
     .filter((insertion) => !insideToken(chunk, insertion.position))
     .sort((a, b) => a.position - b.position);
 }
@@ -181,6 +181,21 @@ function invisibleBreaks(chunk: string): ViewInsertion[] {
     });
   }
   return insertions;
+}
+
+/** Keep the printed fragments and add a joined form only across a single wrapped line. */
+function lineHyphens(chunk: string): ViewInsertion[] {
+  const words = new Set<string>();
+  for (const match of chunk.matchAll(/(?<![\p{L}\p{N}])[A-Za-z]{2,}[-‐][ \t]*\n[ \t]*[a-z]{2,}(?![\p{L}\p{N}])/gu))
+    words.add(match[0].replace(/[-‐]\s+/u, ""));
+  return [...words].map((word) => ({ position: chunk.length, word, operator: "line-hyphens" }));
+}
+
+function spacedHan(chunk: string): ViewInsertion[] {
+  const words = new Set<string>();
+  for (const [run] of chunk.matchAll(/\p{Script=Han}(?:[ \u3000]\p{Script=Han}){2,}/gu))
+    words.add(run.replace(/[ \u3000]/gu, ""));
+  return [...words].map((word) => ({ position: chunk.length, word, operator: "spaced-han" }));
 }
 
 // ---------------------------------------------------------------------------

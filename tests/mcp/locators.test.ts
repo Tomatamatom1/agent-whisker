@@ -62,15 +62,15 @@ function ingestFixtures(lib: Library): { guide: string; pdf: string } {
   });
 }
 
-// Identity appears once per document in docs and never in hits; each hit names its chunk, section and range, and
-// read follows it by chunk (the matched range) and by its context range (the returned text). Scores keep four
-// decimal places; matched_queries appears only when there were several queries.
 test("MCP passage search states each document once and every hit can be followed with read", async (t) => {
   const lib = library(t);
   const { guide, pdf } = ingestFixtures(lib);
   const server = startServer(t, lib.host(lib.elsewhere));
   await server.initialize();
-  const outcome = await server.call("library_search", { queries: ["alphatwo", "smallpage", "betaone", "othernote"] });
+  const outcome = await server.call("library_search", {
+    queries: ["alphatwo", "smallpage", "betaone", "othernote"],
+    max_excerpt_bytes: 30000,
+  });
   assert.equal(outcome.isError, false, outcome.text);
   const result = outcome.value as Passages;
   assert.deepEqual(Object.keys(result), ["project", "hint", "rerank", "docs", "hits", "session_search"]);
@@ -355,7 +355,8 @@ test("MCP entries inside an earlier hit's widened text point to it and carry no 
   ];
   const plain = startServer(t, lib.host(lib.elsewhere));
   await plain.initialize();
-  const off = (await plain.call("library_search", { queries, question: "Synthetic question?" })).value as Passages & {
+  const ask = { queries, question: "Synthetic question?" };
+  const off = (await plain.call("library_search", { ...ask, max_excerpt_bytes: 30000 })).value as Passages & {
     usage?: string[];
   };
   assert.deepEqual(
@@ -379,12 +380,32 @@ test("MCP entries inside an earlier hit's widened text point to it and carry no 
   const host = lib.host(lib.elsewhere, { env: TEST_RERANK_ENV, fetch: judgeFetch(() => 0.9) });
   const ranked = startServer(t, host);
   await ranked.initialize();
-  const on = (await ranked.call("library_search", { queries, question: "Synthetic question?" })).value as Passages;
+  const on = (await ranked.call("library_search", { ...ask, max_excerpt_bytes: 30000 })).value as Passages;
   assert.equal(on.hits.length, 3);
   assert.deepEqual(
     on.more?.map((item) => [item.chunk, item.context]),
     [[2, { in: 0 }]],
   );
+  for (const client of [plain, ranked]) {
+    const reply = await client.call("library_search", ask);
+    const { hits, more } = reply.value as Passages;
+    assert.ok(Buffer.byteLength(reply.text) < 10_000);
+    const entries = [...hits, ...(more ?? [])];
+    assert.deepEqual(
+      entries.map((entry) => entry.chunk),
+      [1, 5, 7, 2],
+    );
+    for (const [i, entry] of entries.entries()) {
+      const holder = entry.context?.in;
+      if (holder === undefined) {
+        if (i < hits.length) assert.ok(entry.text);
+      } else {
+        assert.ok(holder < i);
+        assert.ok(hits[holder]?.text?.includes(para(entry.chunk === 2 ? "chainthree" : "chaineight", 1350)));
+        assert.equal(entry.text, undefined);
+      }
+    }
+  }
 });
 
 // A chunk read whose neighbour lies beyond a long blank stretch says, within max_bytes, which chunk it left out. The
@@ -407,4 +428,89 @@ test("MCP chunk reads report chunks left out by max_bytes", async (t) => {
   const search = (await server.call("library_search", { queries: ["gaptarget"] })).value as Passages;
   const context = search.hits[0]?.context;
   assert.ok(context?.start !== undefined && context.end !== undefined && context.end - context.start <= 6000);
+});
+
+test("a single title query can open a document without a matching passage, within the requested scope", async (t) => {
+  const lib = library(t);
+  const add = (name: string, tier: "personal" | "sensitive") =>
+    withStore(lib.home, (store) => {
+      const path = fileAt(join(lib.homeDir, "notes", `${name}.txt`), "Instructions for changing an oil filter.\n");
+      const { docId } = store.ingestFile(
+        { path, scope: "user", tier, title: `MÉCANIQUE ${name}` },
+        { homeDir: lib.homeDir },
+      );
+      store.syncIndex();
+      return docId;
+    });
+  const doc = add("index", "personal");
+  add("hidden", "sensitive");
+  const client = startServer(t, lib.host(lib.alpha.dir));
+  await client.initialize();
+  const query = "me\u0301can";
+  const outcome = await client.call("library_search", { query });
+  assert.equal(outcome.isError, false, outcome.text);
+  const found = outcome.value as { titles: { doc: string; title: string }[]; hits: unknown[]; note: string };
+  assert.deepEqual(found.hits, []);
+  assert.deepEqual(
+    found.titles.map((t) => t.doc),
+    [doc],
+  );
+  assert.match(found.note, /library_read/);
+  const opened = await client.call("library_read", { doc: found.titles[0]?.doc });
+  assert.match(opened.text, /oil filter/);
+  for (const other of [{ scope: "project" }, { folder: "~/elsewhere" }, { kind: "paper" }]) {
+    const excluded = await client.call("library_search", { query, ...other });
+    assert.equal(excluded.isError, false, excluded.text);
+    assert.doesNotMatch(excluded.text, /MÉCANIQUE/);
+  }
+});
+
+test("large default replies keep every locator, unbroken context pointers and readable matches", async (t) => {
+  const lib = library(t);
+  withStore(lib.home, (store) => {
+    const paragraphs = Array.from(
+      { length: 13 },
+      (_, i) => `${i + 1} ${para("valley", 1200)} 密钥管理 shadowindex ${i}${"水".repeat(80)}`,
+    );
+    const path = fileAt(join(lib.homeDir, "field.md"), paragraphs.join("\n\n"));
+    store.ingestFile({ path, scope: "user", tier: "open" }, { homeDir: lib.homeDir });
+    store.syncIndex();
+  });
+  const client = startServer(t, lib.host(lib.elsewhere));
+  await client.initialize();
+  const query = "shadowindex";
+  const full = await client.call("library_search", { query, max_excerpt_bytes: 30000 });
+  const small = await client.call("library_search", { query });
+  assert.ok(!full.isError && !small.isError, small.text.slice(0, 120));
+  assert.ok(Buffer.byteLength(full.text) > 10_000);
+  assert.ok(Buffer.byteLength(small.text) < 10_000);
+  const result = small.value as Passages;
+  const hits = result.hits;
+  assert.equal(hits.length, 8);
+  assert.deepEqual(
+    hits.map((h) => [h.doc, h.chunk, h.start, h.end]),
+    (full.value as Passages).hits.map((h) => [h.doc, h.chunk, h.start, h.end]),
+  );
+  for (const [index, hit] of hits.entries()) {
+    const carrier = hit.context?.in;
+    if (carrier !== undefined) {
+      const source = hits[carrier];
+      assert.ok(source?.text && source.context && source.doc === hit.doc && carrier < index);
+      assert.ok(source.context.start !== undefined && source.context.end !== undefined);
+      assert.ok(source.context.start <= hit.start && source.context.end >= hit.end);
+      continue;
+    }
+    assert.match(hit.text ?? "", /shadowindex/u);
+    if (!("text_truncated" in hit)) continue;
+    const opened = await client.call("library_read", {
+      doc: hit.doc,
+      version: result.docs[hit.doc]?.version,
+      chunk: hit.chunk,
+    });
+    assert.equal(opened.isError, false);
+    const text = (opened.value as Hit).text ?? "";
+    assert.ok(text.length > (hit.text ?? "").length);
+    assert.match(text, /shadowindex/u);
+  }
+  assert.ok(hits.some((hit) => "text_truncated" in hit));
 });

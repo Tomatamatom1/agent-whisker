@@ -446,10 +446,11 @@ async function runChecks(ctx: CommandContext): Promise<CheckReport[]> {
   const pending = Promise.all(
     CLIENTS.map((row) => clientReport(host, row, lookup, magpie.get, wrapper, wrapperNode, ctx.agents)),
   );
-  const units: Units = { on: new Set(), claude: null };
+  const units: Units = { on: new Set(), uncertain: new Set(), claude: null };
   const unit = (id: string, check: () => UnitRow): CheckReport =>
     guarded(id, () => {
       const made = check();
+      if (made.uncertain) units.uncertain.add(id);
       if (made.gives !== undefined) units.on.add(made.gives);
       if (made.claude !== undefined) units.claude = made.claude;
       return { status: made.status, detail: made.detail };
@@ -598,13 +599,14 @@ function convertCheck(host: Host): { status: CheckStatus; detail: string } {
   let warn = false;
   const parts = EXTRACTOR_PROGRAMS.map(({ program, versionFlag: flag, missing, oldest }) => {
     const argv = [program, flag];
-    // Not ask: it merges "absent" and "no answer", which are reported separately here. 127 is Host's convention
-    // for "the command could not start" (ask reads it the same way).
+    // Keep a missing program distinct from a timeout.
     const result = host.run(program, [flag], { timeoutMs: CHECK_TIMEOUT_MS });
     if (result.code === 127) {
       warn = true;
       const install =
-        program === "pdftotext" ? "Poppler (poppler on Homebrew, poppler-utils on Debian/Ubuntu)" : program;
+        program === "pdftotext" || program === "pdftoppm"
+          ? "Poppler (poppler on Homebrew, poppler-utils on Debian/Ubuntu)"
+          : program;
       return `${program} not found, so ${missing}; install ${install}`;
     }
     if (result.code === null) {
@@ -630,7 +632,9 @@ function convertCheck(host: Host): { status: CheckStatus; detail: string } {
       return unrecognised(argv);
     }
     const text = first.trim();
-    const prefix = [`${program} version `, `${program} `].find((candidate) => text.startsWith(candidate));
+    const prefix = [`${program} version `, `${program} `, ...(program.startsWith("python") ? ["Python "] : [])].find(
+      (candidate) => text.startsWith(candidate),
+    );
     const version = prefix === undefined ? text : text.slice(prefix.length);
     if (oldest !== undefined && olderThan(version, oldest)) {
       warn = true;
@@ -1143,18 +1147,27 @@ function dshCheck(
 }
 
 /** Claude Code's plugin look is carried so the rules row runs claude no second time. */
-type Units = { on: Set<ClientId>; claude: PluginLook | { kind: "unknown"; why: string } | null };
+type Units = {
+  on: Set<ClientId>;
+  uncertain: Set<string>;
+  claude: PluginLook | { kind: "unknown"; why: string } | null;
+};
 
 type UnitRow = {
   status: CheckStatus;
   detail: string;
   gives?: ClientId;
+  uncertain?: boolean;
   claude?: PluginLook | { kind: "unknown"; why: string };
 };
 
 /** "cannot tell": a warning, never a failure and never a guess. */
 function cannotTell(name: string, what: string, why: string): UnitRow {
-  return { status: "warn", detail: `cannot tell whether ${name} has the ${SERVER_NAME} ${what}: ${why}` };
+  return {
+    status: "warn",
+    uncertain: true,
+    detail: `cannot tell whether ${name} has the ${SERVER_NAME} ${what}: ${why}`,
+  };
 }
 
 function unitGate(row: ClientRow, found: Lookup, agents: AgentsSetting, still: () => string | null): UnitRow | null {
@@ -1268,6 +1281,7 @@ function codexPluginRow(host: Host, found: Lookup, agents: AgentsSetting): UnitR
   if (look.kind === "elsewhere") {
     return {
       status: "warn",
+      uncertain: true,
       detail: `${codexElsewhere(look.installs)}; for this checkout's, run ${codexRemoves(look.installs)}, then ${apply}`,
     };
   }
@@ -1276,6 +1290,7 @@ function codexPluginRow(host: Host, found: Lookup, agents: AgentsSetting): UnitR
   if (look.version !== wanted) {
     return {
       status: "warn",
+      uncertain: true,
       detail: `${codexHas(look.version)}, and this checkout's is ${wanted}; update it with: ${apply}; ${CODEX_TRUST_UNREAD}`,
     };
   }
@@ -1312,10 +1327,15 @@ function piPackageRow(host: Host, found: Lookup, agents: AgentsSetting): UnitRow
   if (look.kind === "older") {
     return {
       status: "warn",
+      uncertain: true,
       detail: `pi has an older copy of the extension from ${look.source}; update it with: ${shellLine([PI_PROGRAM, "update", look.source])}`,
     };
   }
-  return { status: "warn", detail: `${piTwiceText(look.sources)}; keep one, for example: ${look.remove.join("; ")}` };
+  return {
+    status: "warn",
+    uncertain: true,
+    detail: `${piTwiceText(look.sources)}; keep one, for example: ${look.remove.join("; ")}`,
+  };
 }
 
 function agyPluginRow(host: Host, found: Lookup, agents: AgentsSetting): UnitRow {
@@ -1336,8 +1356,9 @@ function agyPluginRow(host: Host, found: Lookup, agents: AgentsSetting): UnitRow
     const detail = agyOurs(look.version, look.enabled, host.platform === "win32");
     return look.enabled ? { status: "ok", detail, gives: "antigravity" } : { status: "warn", detail };
   }
-  if (look.kind === "older") return { status: "warn", detail: `${agyOlder(look.version)}; update it with: ${apply}` };
-  return { status: "warn", detail: `${look.why}; ${AGY_OTHER_FIX}` };
+  if (look.kind === "older")
+    return { status: "warn", uncertain: look.enabled, detail: `${agyOlder(look.version)}; update it with: ${apply}` };
+  return { status: "warn", uncertain: true, detail: `${look.why}; ${AGY_OTHER_FIX}` };
 }
 
 /**
@@ -1539,7 +1560,9 @@ function rulesCheck(
     if (spot === null) return `${row.name}: ${claudePart(units.claude ?? lookPlugin(host))}`;
     const step = ruleStepId(row);
     let block: { warn: boolean; text: string };
-    if (units.on.has(row.id)) {
+    if (units.uncertain.has(row.unit.step)) {
+      block = { warn: true, text: unitTexts.uncertain(row.name, row.unit) };
+    } else if (units.on.has(row.id)) {
       const found = planRemoval(host, spot);
       if (found.kind === "none") block = { warn: false, text: unitTexts.doctorGives(row.name, row.unit) };
       else if (found.kind === "remove") {

@@ -1,16 +1,9 @@
-// Tests what one session search tells its caller about presence: an entry
-// that holds every word of a query ranks before one that holds some, also when it lies beyond the 50 candidates the
-// any-word match keeps; a partial hit names the words it holds; the answer counts the hits a larger limit adds and the
-// hits the per-session cap left out; an excerpt of a longer entry gives the entry's length and shows where the query's
-// words are densest; a hit carries its session's span and size; a search asked to can count the entries holding every
-// word that its role and subagent filters left out, also inside subagent sessions it searches; a title cut at its
-// retained length is marked; a CJK-only query that matched scattered characters is named; one session holding more
-// entries with every word than a query takes as candidates leaves room for the others; a hit labelled complete ranks
-// with the complete ones; and a session whose title holds a query's words is found and marked. Made-up session files only.
+// What a search reveals about matching entries and sessions.
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { densestWord } from "../../packages/core/src/excerpt.ts";
 import type { SessionHit, SessionRoots } from "../../packages/core/src/index.ts";
 import { openStore, type Store } from "../../packages/core/src/store.ts";
 import { newStore, tempDir } from "./store-helpers.ts";
@@ -123,6 +116,45 @@ test("an entry that holds every word is found beyond the 50 candidates of the an
   assert.ok(first?.excerpt.includes("the export ran in one batch"), String(first?.excerpt));
 });
 
+test("a Chinese compound prefers adjacent words without changing the matches or the partial fallback", (t) => {
+  const together = "缓存数据库重启后需要重新校验索引和磁盘上的元数据。";
+  const apart = "清理缓存，备份数据库。";
+  const split = "缓 存 数 据 库";
+  const store = storeOf(t, [
+    { native: native(1), said: [["assistant", apart]] },
+    { native: native(2), said: [["assistant", together]] },
+    { native: native(3), said: [["assistant", "清理缓存"]] },
+    { native: native(4), said: [["assistant", split]] },
+  ]);
+  const search = (q: string) => hitsOf(store, { queries: [q] });
+  assert.deepEqual(
+    search("缓存数据库").map((hit) => [hit.excerpt, hit.matched]),
+    [
+      [together, undefined],
+      [apart, undefined],
+      ["清理缓存", ["缓存"]],
+    ],
+  );
+  assert.equal(store.countSessions({ queries: ["缓存数据库"] }).sessions, 2);
+  assert.equal(search("缓存 数据库")[0]?.excerpt, apart);
+  assert.deepEqual(new Set(search("“缓存数据库”").map((hit) => hit.excerpt)), new Set([together, split]));
+});
+
+test("a session full of intact compounds still makes room for other sessions and respects the query budget", (t) => {
+  const queries = ["断线重连"];
+  const store = storeOf(t, [
+    { native: native(1), said: Array.from({ length: 210 }, (_, i): Said => ["assistant", `断线重连 ${i}`]) },
+    { native: native(2), said: [["assistant", "网络断线，请尝试重连。"]] },
+  ]);
+  const hits = hitsOf(store, { queries });
+  assert.deepEqual(
+    hits.map((hit) => hit.nativeId),
+    [native(1), native(1), native(1), native(2)],
+  );
+  const one = hitsOf(store, { queries, session: native(1), limit: 100 });
+  assert.equal(new Set(one.map((hit) => hit.at)).size, 50);
+});
+
 test("an answer counts the hits a larger limit adds and those the cap of three per session left out", (t) => {
   const store = storeOf(t, [
     { native: native(20), said: Array.from({ length: 5 }, (_, i): Said => ["assistant", `pear pear ${i}`]) },
@@ -215,6 +247,32 @@ test("an entry that two queries retrieve is fused with both ranks even where its
   const hits = hitsOf(store, { queries: ["alpha", "beta"] });
   assert.equal(hits[0]?.excerpt, "alpha beta", JSON.stringify(hits.map((hit) => hit.excerpt)));
   assert.equal(hits.filter((hit) => hit.session === hits[0]?.session).length, 3);
+});
+
+test("a long excerpt opens at the matched identifier or phrase, away from scattered distractors", (t) => {
+  const text = `Partial risk under audit. ${FILLER.repeat(10)}See parse_http_response for the audit risk report.`;
+  const store = storeOf(t, [{ native: native(33), said: [["assistant", text]] }]);
+  for (const query of ["parseHTTPResponse", '"audit risk"', "“audit risk”"]) {
+    const [hit] = hitsOf(store, { queries: [query] });
+    assert.ok(hit?.excerpt.includes("parse_http_response for the audit risk report"), hit?.excerpt ?? "missing hit");
+  }
+  assert.deepEqual(densestWord("parse check then parseHTTPResponse", ["parse_http_response"], 5), {
+    at: 17,
+    length: 17,
+  });
+});
+
+test("excerpts keep source offsets for fullwidth forms, ligatures, combining marks and astral symbols", (t) => {
+  assert.deepEqual(densestWord("ﬂ中𝑎", ["中"], 20), { at: 1, length: 1 });
+  assert.deepEqual(densestWord("🚲 ﬂower", ["flower"], 20), { at: 2, length: 5 });
+  assert.deepEqual(densestWord("🚲 e\u0301 🚲", ["é"], 20), { at: 2, length: 2 });
+  assert.deepEqual(densestWord("İ 🚲 ﬂow", ["flow"], 20), { at: 4, length: 3 });
+  assert.deepEqual(densestWord("ab ab abc", ["ab abc"], 1), { at: 0, length: 2 });
+  const text = `${"🚲 前缀 ".repeat(120)}ＦＵＬＬＷＩＤＴＨ ＮＯＴＥ`;
+  const store = storeOf(t, [{ native: native(32), said: [["assistant", text]] }]);
+  const [hit] = hitsOf(store, { queries: ['"fullwidth note"'] });
+  assert.ok(hit?.excerpt.endsWith("ＦＵＬＬＷＩＤＴＨ ＮＯＴＥ"));
+  assert.equal(hit?.excerpt.isWellFormed(), true);
 });
 
 test("an excerpt of a longer entry gives the entry's length and shows where the query's words are densest", (t) => {

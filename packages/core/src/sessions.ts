@@ -64,7 +64,7 @@ export type SyncSessionsResult = {
  * reports, when resolved. harness may be a source only a newer agent-whisker has. nativeId is the program's own id (a
  * Claude Code subagent shares its parent's). matched, only on an entry holding no subquery's every word, lists the
  * words it does hold, possibly none for part of a CJK word. chars is the entry's length when excerpt shows part of it.
- * A search shows one summary per session, its latest match; earlierSummaries counts the matching ones left out.
+ * Prefer the latest complete summary. earlierSummaries counts older matches with the same completeness.
  */
 export type SessionHit = {
   session: string;
@@ -176,6 +176,8 @@ export type SessionSearchQuery = {
   countOutside?: boolean;
   file?: string;
   exceptSession?: string;
+  caller?: { harness: Harness; nativeId: string };
+  maxExcerptBytes?: number;
 };
 
 /** queries and files do not go together; each field means what it does on searchSessions. */

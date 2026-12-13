@@ -133,17 +133,15 @@ export function resolveHome(env: Readonly<Record<string, string | undefined>>, h
   return join(homeDir, DEFAULT_HOME_NAME);
 }
 
-/**
- * env, cwd and the rest are a snapshot taken now; env has a null prototype, so `env.constructor` is undefined.
- * On macOS pipe writes are asynchronous, so an exiting caller sets process.exitCode instead of calling
- * process.exit(), or unwritten output is lost.
- */
+export const SYSTEM_PLATFORM = platformOf(process.platform);
+
+/** Snapshot the working directory and environment. */
 export function systemHost(): Host {
   const env: Record<string, string | undefined> = Object.assign(Object.create(null), process.env);
   Object.freeze(env);
   const childEnv: Record<string, string | undefined> = { ...env };
   for (const name of WITHHELD_ENV) delete childEnv[name];
-  const platform = platformOf(process.platform);
+  const platform = SYSTEM_PLATFORM;
   const host: Host = {
     platform,
     ...(process.getuid ? { uid: process.getuid() } : {}),
@@ -415,7 +413,7 @@ function runCommand(
   let file = command;
   let argv = [...args];
   let verbatim = false;
-  if (process.platform === "win32") {
+  if (SYSTEM_PLATFORM === "win32") {
     const plan = windowsInvocation(command, args, { platform: "win32", env });
     if (plan === null) return { code: RUN_NOT_STARTED_CODE, stdout: "", stderr: "" };
     if ("refused" in plan) return { code: RUN_NOT_STARTED_CODE, stdout: "", stderr: plan.refused };

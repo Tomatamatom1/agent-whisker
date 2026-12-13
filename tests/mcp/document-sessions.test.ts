@@ -348,8 +348,8 @@ test("a session_read answer the budget cuts names only the documents of the entr
     { doc: w.docs.spec, source: SPEC, at: [6] },
   ]);
   for (const [read, kept] of [
-    [{ at: 3, max_bytes: 4096 }, []],
-    [{ at: 0, max_bytes: 4096 }, [w.docs.readme]],
+    [{ at: 3, before: 2, after: 8, max_bytes: 4096 }, []],
+    [{ at: 0, after: 8, max_bytes: 4096 }, [w.docs.readme]],
     [{ tail: 4, max_bytes: 4096 }, [w.docs.spec]],
   ] as const) {
     const cut = await answer(server, "session_read", { session, ...read });

@@ -68,7 +68,7 @@ const CORE_PLATFORM_READS = {
   "packages/core/src/atomic-file.ts": 2,
   "packages/core/src/blobs.ts": 1,
   "packages/core/src/db.ts": 2,
-  "packages/core/src/host.ts": 2,
+  "packages/core/src/host.ts": 1,
   "packages/core/src/ingest-file.ts": 1,
   "packages/core/src/library-filters.ts": 1,
   "packages/core/src/session-files.ts": 2,

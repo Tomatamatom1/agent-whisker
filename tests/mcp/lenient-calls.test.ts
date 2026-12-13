@@ -106,9 +106,6 @@ const SESSION_LOCATOR = "a read uses the first given of whole, from, at and tail
 const WHOLE_CUT =
   "The whole session did not fit in max_bytes: pass next as from to read on, or leave out max_bytes to get all of it in one answer.";
 
-// query is read as queries: [query] (an array as those queries), added after the queries given and without a repeat,
-// so nothing the caller named in queries moves; it is in no schema, and other unknown names stay refused with the
-// accepted names.
 test("library_search and session_search read query as queries: [query]", async (t) => {
   const lib = library(t);
   ingestDocuments(lib);
@@ -144,7 +141,8 @@ test("library_search and session_search read query as queries: [query]", async (
   const searched = answerOf(await client.call("session_search", { query: "compost" })) as { hits: unknown[] };
   assert.ok(searched.hits.length > 0, "the session search found the entries");
 
-  for (const tool of TOOL_DEFINITIONS) assert.equal("query" in tool.inputSchema.properties, false, tool.name);
+  for (const tool of TOOL_DEFINITIONS)
+    assert.equal("query" in tool.inputSchema.properties, tool.name.endsWith("_search"), tool.name);
   const refused: [string, object, RegExp][] = [
     ["library_search", { queries: ["lantern"], doc: "x" }, /^InvalidArgument: unknown argument "doc" \(accepted: /],
     ["library_read", { doc: lib.user.global, uri: "/x" }, /^InvalidArgument: unknown argument "uri" \(/],
@@ -168,21 +166,15 @@ test("library_search accepts either question or queries in place of the other", 
   const client = startServer(t, lib.host(lib.elsewhere));
   await client.initialize();
   const strict = { question: "lantern", queries: ["lantern"] };
-  await sameAnswer(
-    client,
-    "library_search",
-    { question: "lantern" },
-    strict,
-    "queries was not given, so question was searched as the one query.",
-  );
+  await sameAnswer(client, "library_search", { question: "lantern" }, strict, undefined);
   for (const args of [{ queries: ["lantern"] }, { query: "lantern" }, { queries: "lantern" }]) {
     await sameAnswer(client, "library_search", args, strict, undefined);
   }
   const refused: [object, string][] = [
-    [{}, "missing argument 'question'"],
-    [{ queries: null }, "missing argument 'question'"],
-    [{ question: "   " }, "missing argument 'queries'"],
-    [{ question: 5 }, "missing argument 'queries'"],
+    [{}, "missing argument 'query'"],
+    [{ queries: null }, "missing argument 'query'"],
+    [{ question: "   " }, "missing argument 'query'"],
+    [{ question: 5 }, "argument 'question' must be a string"],
     [{ question: 5, queries: ["lantern"] }, "argument 'question' must be a string"],
   ];
   for (const [args, reason] of refused) {
@@ -941,7 +933,7 @@ test("a limit outside its bounds is moved to the bound and named", async (t) => 
     type: "integer",
     minimum: 1,
     maximum: 50,
-    description: "Max hits; default 8 passages or 20 documents. Above 20, the judge reads that many.",
+    description: "Max hits; default 8 passages or 20 documents.",
   });
   assert.equal((bounds("library_catalog") as { minimum: number }).minimum, 1);
   assert.equal((bounds("session_search") as { minimum: number }).minimum, 1);
@@ -1113,7 +1105,7 @@ test("an argument given as null answers as the call without it", async (t) => {
   const refused: [string, object, string][] = [
     ["library_read", { doc: null }, "InvalidArgument: missing argument 'doc'"],
     ["session_read", { session: null }, "InvalidArgument: missing argument 'session'"],
-    ["library_search", { queries: null }, "InvalidArgument: missing argument 'question'"],
+    ["library_search", { queries: null }, "InvalidArgument: missing argument 'query'"],
   ];
   for (const [name, args, expected] of refused) {
     const outcome = await client.call(name, args);

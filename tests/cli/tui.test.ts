@@ -515,6 +515,50 @@ test("tasks pages name a changed target by its file name and drill-down paths by
   }
 });
 
+test("adding paths labels both tiers, offers OCR only where useful, and shows every change before writing", () => {
+  const app = bareApp("/home/test", "library", { LANG: "zh_CN.UTF-8" }, 40);
+  const screen = () =>
+    app
+      .view()
+      .map((row) => row.map((s) => s.text).join(""))
+      .join("\n");
+  const open = (name: string) => {
+    app.key({ name: "A" });
+    assert.match(screen(), /文件或目录/);
+    app.key({ name: "paste", paste: name });
+    app.key({ name: "enter" });
+    const confirm = app.model.confirm;
+    assert.ok(confirm);
+    return confirm;
+  };
+  const pdf = open("'~/收据 1.PDF'");
+  assert.match(screen(), /p 仅本机.*o 允许云端/u);
+  assert.match(screen(), /OCR.*空格/u);
+  assert.doesNotMatch(screen(), /↵ 确认/);
+  app.key({ name: "enter" });
+  assert.equal(app.model.confirm, pdf);
+  app.key({ name: "p" });
+  app.key({ name: "space" });
+  app.key({ name: "enter" });
+  assert.equal(app.model.confirm, pdf, "a new frame must show the new flags");
+  assert.deepEqual(confirmArgv(pdf), ["ingest", "/home/test/收据 1.PDF", "--ocr", "--tier", "personal"]);
+  assert.match(screen(), /↵ 确认/);
+  app.key({ name: "escape" });
+  const file = open("-新表.xlsx");
+  assert.equal(file.toggle, undefined);
+  assert.deepEqual(confirmArgv(file), ["ingest", "./-新表.xlsx"]);
+  app.key({ name: "escape" });
+  open("report.PNG");
+  assert.match(screen(), /OCR/);
+  assert.equal(app.model.confirm?.toggle, undefined);
+  app.key({ name: "escape" });
+  app.key({ name: "A" });
+  app.key({ name: "paste", paste: "cancel" });
+  app.key({ name: "escape" });
+  assert.equal(app.model.prompt, null);
+  app.dispose();
+});
+
 test("Windows paths as they are pasted and spelled: Explorer's quotes are dropped, ~ ignores the case of home", () => {
   const app = bareApp("C:\\Users\\demo", "library");
   // Explorer's "Copy as path" and a path dropped on Windows Terminal arrive in double quotes.
@@ -789,9 +833,9 @@ tuiTest("tui library: the boundary flow, x shows the exact command, n runs nothi
   const { host, done } = startTui(t, f, vt, {}, ["--page", "library"]);
   await vt.settle();
   const screen = vt.screen();
-  assert.match(screen, /personal & project docs/u);
-  assert.match(screen, /──▶ \[MCP gate: visible 3 \| ●⊘ hidden 0\]/u);
-  assert.match(screen, /──▶ \[machine boundary: ◎ local only 2 \| ◯ cloud OK 1\]/u);
+  assert.match(screen, /3 visible · 0 hidden/u);
+  assert.match(screen, /local 2 · cloud OK 1/u);
+  assert.doesNotMatch(screen, /MCP gate|machine boundary/u);
   assert.doesNotMatch(screen, /notes\/research\s*$/mu, "no folder tree");
   await press(vt, "x");
   const bar = vt.screen().split("\n");
@@ -809,9 +853,9 @@ tuiTest("tui library: the boundary flow, x shows the exact command, n runs nothi
     "n ran nothing",
   );
   await press(vt, "x", "y");
-  assert.match(vt.screen(), /hidden 1/u);
+  assert.match(vt.screen(), /1 hidden/u);
   await press(vt, "u");
-  assert.match(vt.screen(), /hidden 0/u);
+  assert.match(vt.screen(), /0 hidden/u);
   assertClean(vt, 0.01);
   await press(vt, "q");
   assert.equal(await done, 0);
@@ -820,6 +864,24 @@ tuiTest("tui library: the boundary flow, x shows the exact command, n runs nothi
   assert.equal(`$ ${ran}`, command, "what the bar showed is what ran");
   assert.match(audit, /ok {5}\$ agent-whisker document restore /u);
   assertRestored(vt);
+});
+
+tuiTest("a partial folder import shows successful files and records the failure", async (t) => {
+  const f = await fixture(t, { tasks: false });
+  const dir = dirAt(f.work, "mix");
+  writeFileSync(join(dir, "good.md"), "# Inventory\n\nA test.\n");
+  writeFileSync(join(dir, "scan.png"), "needs OCR");
+  const vt = new VirtualTerminal(76, 22);
+  const { host, done } = startTui(t, f, vt, { AGENT_WHISKER_TUI_AMBIGUOUS: "narrow" }, ["--page", "library"]);
+  await vt.settle();
+  await press(vt, "A", "mix", "\r", "p", " ");
+  assert.match(vt.screen(), /ingest mix --ocr --tier personal/u);
+  await press(vt, "\r");
+  assert.match(vt.screen(), /1 failed · 1 saved/u);
+  assert.match(vt.screen(), /4 visible/u);
+  await press(vt, "q");
+  assert.equal(await done, 0);
+  assert.match(host.stderr.join(""), /failed \$ agent-whisker ingest mix --ocr --tier personal/u);
 });
 
 tuiTest("tui resize round trip 120×36 ↔ 57×24 keeps every frame clean and the selection visible", async (t) => {
@@ -866,7 +928,7 @@ tuiTest("tui holds no store lock while idle: index repair succeeds with the inte
   const repair = await cli(f.host(), ["index", "repair"], { keyStore });
   assertExit(repair, 0, "index repair beside an idle interface");
   await press(vt, "r");
-  assert.match(vt.screen(), /visible 3/u, "it reads again after the repair");
+  assert.match(vt.screen(), /3 visible/u, "it reads again after the repair");
   await press(vt, "q");
   assert.equal(await done, 0);
 });
@@ -912,7 +974,46 @@ tuiTest(
   },
 );
 
-tuiTest("tui search overlay: as the agent sees, with the avoided count", async (t) => {
+tuiTest("tui accepts a search at launch, switches sources with Tab and clears with Ctrl+U", async (t) => {
+  const f = await fixture(t, { tasks: false });
+  const vt = new VirtualTerminal(57, 18);
+  const { done } = startTui(t, f, vt, {}, ["login", "timeout"]);
+  await vt.waitFor(/Login draft v3/u);
+  assert.match(vt.screen(), /login timeout/u);
+  await press(vt, "\t");
+  await vt.waitFor(/Library · local/u);
+  assert.match(vt.screen(), /login timeout/u);
+  await press(vt, "\x15");
+  assert.match(vt.screen(), /Type keywords/u);
+  assert.doesNotMatch(vt.screen(), /Login draft v3/u);
+  await press(vt, "\x1b", "q");
+  assert.equal(await done, 0);
+});
+tuiTest("one input finds documents and sessions, opens the matching entry and keeps the search", async (t) => {
+  const f = await fixture(t, { tasks: false });
+  const vt = new VirtualTerminal(72, 18);
+  const { done } = startTui(t, f, vt);
+  await vt.settle();
+  assert.match(vt.screen(), /\/ search/u);
+  assert.doesNotMatch(vt.screen(), /H hand off|C close/u);
+  await press(vt, "/");
+  vt.type("401");
+  await vt.waitFor(/Login draft v3/u);
+  await vt.waitFor(/claude/u);
+  await press(vt, "\x1b[B", "\r");
+  await vt.waitFor(/\[0\] user/u);
+  assert.match(vt.screen(), /the timeout branch goes to retry/u);
+  assertClean(vt);
+  await press(vt, "\x1b", "\x1b", "3", "/");
+  assert.match(vt.screen(), /Sessions ·/u);
+  assert.doesNotMatch(vt.screen(), /Library \+ Sessions/u);
+  vt.type("retry\r");
+  await vt.waitFor(/\[1\] assistant/u);
+  await press(vt, "\x1b", "\x1b", "q");
+  assert.equal(await done, 0);
+});
+
+tuiTest("tui search reads the selected chunk and returns to its results with Esc", async (t) => {
   const f = await fixture(t, { tasks: false });
   const h = f.host();
   assertExit(
@@ -926,13 +1027,16 @@ tuiTest("tui search overlay: as the agent sees, with the avoided count", async (
   await press(vt, "\x0b");
   vt.type("login");
   await vt.waitFor(/Login draft v3/u);
-  assert.match(vt.screen(), /search as an agent sees/u);
+  assert.match(vt.screen(), /Library \+ Sessions/u);
   assert.match(vt.screen(), /Login draft v3/u);
-  assert.match(vt.screen(), /leaves out 0 hidden and 1 excluded documents/u);
+  assert.match(vt.screen(), /0 hidden · 1 excluded/u);
   await press(vt, "\r");
-  await vt.waitFor(/Enter: the agent's real view/u);
-  assert.match(vt.screen(), /Enter: the agent's real view/u);
-  await press(vt, "\x1b", "\x1b", "q");
+  await vt.waitFor(/chunk 0/u);
+  assert.match(vt.screen(), /After 30s the server returns 401/u);
+  await press(vt, "\x1b");
+  assert.match(vt.screen(), /login/u);
+  assert.doesNotMatch(vt.screen(), /chunk 0/u);
+  await press(vt, "\x1b", "q");
   assert.equal(await done, 0);
   assertClean(vt);
 });
@@ -1038,23 +1142,120 @@ test("the TUI's search overlay itself puts -- before a dash-prefixed query and s
   // Ctrl+K opens the search overlay; the title is nowhere on screen before the query is typed.
   vt.type("\x0b");
   await vt.settle();
-  assert.match(vt.screen(), /search as an agent sees/u);
+  assert.match(vt.screen(), /Library \+ Sessions/u);
   assert.doesNotMatch(vt.screen(), /Flagged lexicon/u);
   vt.type("-dashquery");
   await vt.waitFor(/Flagged lexicon/u);
 
   const searched = calls.filter((argv) => argv.includes("-dashquery"));
-  assert.ok(searched.length > 0, JSON.stringify(calls));
-  for (const argv of searched) {
-    assert.deepEqual(argv, ["search", "--limit", "10", "--no-rerank", "--", "-dashquery"], "the interface added --");
-  }
+  assert.deepEqual(searched, [
+    ["search", "--limit", "10", "--group", "document", "--no-rerank", "--no-semantic", "--", "-dashquery"],
+    ["sessions", "search", "--limit", "10", "--no-subagents", "--", "-dashquery"],
+  ]);
   assert.match(vt.screen(), /Flagged lexicon/u);
-
-  // Esc clears the query, Esc again closes the overlay, then q quits.
-  for (const key of ["\x1b", "\x1b"]) {
-    vt.type(key);
-    await vt.settle(ESC_WAIT_MS + 150);
-  }
+  await press(vt, "\x1b");
   vt.type("q");
   assert.equal(await done, 0);
+});
+
+test("live typing stays local, ignores late hits, and only explicit Ctrl+R runs configured search", {
+  timeout: 10000,
+}, async (t) => {
+  const slow = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  const calls: string[][] = [];
+  const runner: Runner = {
+    async cli(argv) {
+      calls.push([...argv]);
+      const term = argv.at(-1);
+      if (term === "slow" && argv[0] === "search") {
+        started.resolve();
+        await slow.promise;
+      }
+      const documents = Array.from({ length: 10 }, (_, i) => ({
+        title: `${term} result ${i}`,
+        source: "guide",
+        excerpt: `${i} text`,
+        ordinal: i,
+        docId: "demo",
+        version: "v1",
+        tier: "open",
+      }));
+      return {
+        ok: true,
+        json: argv[0] === "sessions" ? { hits: [] } : argv[0] === "read" ? { text: "A safe body" } : { documents },
+        text: "",
+      };
+    },
+    async taskstate() {
+      throw Error("no writes");
+    },
+  };
+  const app = new App({
+    runner,
+    env: { LANG: "zh_CN.UTF-8", AGENT_WHISKER_RERANK_URL: "https://example.invalid/chat/completions" },
+    homeDir: tempRoot(t),
+    cols: 40,
+    rows: 12,
+    ambiguous: 2,
+    page: "tasks",
+    timers: { setTimeout: (fn) => setTimeout(fn, 0), clearTimeout: (timer) => clearTimeout(timer as NodeJS.Timeout) },
+    now: () => 0,
+  });
+  t.after(() => {
+    slow.resolve();
+    app.dispose();
+  });
+  const screen = () =>
+    app
+      .view()
+      .map((row) => row.map((span) => span.text).join(""))
+      .join("\n");
+  const key = (name: string, ctrl = false) => app.key({ name, ctrl });
+  const pasted = (paste: string) => app.key({ name: "paste", paste });
+  const settle = async () => {
+    for (let i = 0; i < 200 && !app.idle; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.ok(app.idle);
+    await Promise.resolve();
+  };
+  key("/");
+  pasted("slow");
+  await started.promise;
+  key("u", true);
+  pasted("fresh");
+  for (let i = 0; i < 200 && !app.model.search?.hits; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.match(screen(), /fresh result 0/);
+  slow.resolve();
+  await settle();
+  assert.doesNotMatch(screen(), /slow result/);
+  assert.equal(calls.filter((argv) => argv.at(-1) === "slow").length, 1, "obsolete searches skip the second source");
+  const searches = () => calls.filter((argv) => argv[0] === "search");
+  assert.ok(searches().every((argv) => argv.includes("--no-rerank") && argv.includes("--no-semantic")));
+  for (let n = 0; n < 9; n++) key("down");
+  assert.match(screen(), /fresh result 9/);
+  key("enter");
+  await settle();
+  assert.match(screen(), /A safe body/);
+  assert.deepEqual(calls.at(-1), ["read", "demo", "--version", "v1", "--chunk", "9", "--after", "1"]);
+  key("escape");
+  assert.match(screen(), /fresh result 9/);
+  key("r", true);
+  await settle();
+  assert.equal(searches().at(-1)?.includes("--no-rerank"), false);
+  assert.equal(searches().at(-1)?.includes("--no-semantic"), false);
+  pasted("er");
+  await settle();
+  assert.match(screen(), /fresher result 0/);
+  assert.ok(searches().at(-1)?.includes("--no-semantic"));
+  key("tab");
+  key("tab");
+  await settle();
+  assert.match(screen(), /会话 · 本地/);
+  assert.doesNotMatch(screen(), /fresher result/);
+  key("escape");
+  key("?");
+  for (let n = 0; n < 18; n++) key("down");
+  assert.match(screen(), /\^C 退出/);
+  key("escape");
+  assert.doesNotMatch(screen(), /\^C 退出/);
 });

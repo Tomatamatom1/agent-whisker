@@ -465,10 +465,7 @@ test("a search answers in full and says the other store was not checked when it 
   assert.equal((unbuilt.hits as unknown[]).length, 3);
   assert.deepEqual(lineOf(unbuilt, "session_search"), unusable);
   const empty = await answer(fresh, "library_search", { queries: ["absentword"] });
-  assert.match(
-    String(empty.note),
-    /the sessions and anything else outside the library are not searched,.* or session_search\.$/u,
-  );
+  assert.match(String(empty.note), /Sessions unchecked\. Try alternate terms or translations\.$/u);
 
   const lib = birds(t);
   const server = startServer(t, lib.host(lib.elsewhere));
@@ -477,7 +474,7 @@ test("a search answers in full and says the other store was not checked when it 
   const sessions = await answer(server, "session_search", { queries: ["heron"] });
   assert.equal(
     (await answer(server, "library_search", { queries: ["absentword"] })).note,
-    'No passage of the user library holds any of these words; 2 registered projects and anything outside the library and the sessions are not searched, and a miss does not prove absence: widen with other words and languages (whole words match, without stemming) or group: "document".',
+    "No indexed passage matched in the user library. 2 registered projects outside scope. Try alternate terms or translations.",
     "the note no longer says sessions were not checked when the line checked them",
   );
   // Another tokenizer revision: the Unicode version after the slash is not compared.

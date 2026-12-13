@@ -1,6 +1,6 @@
 // The line a search ends with, on what the other store holds for the same queries. It never fails or changes the
 // search's own answer: a lookup that fails becomes a sentence saying the store was not checked.
-import { type Store, StoreError } from "@agent-whisker/core";
+import { type SessionSearchQuery, type Store, StoreError } from "@agent-whisker/core";
 import { cut } from "../instructions.ts";
 import { MCP_MAX_TIER } from "./context.ts";
 import { noticeOf } from "./session-entries.ts";
@@ -19,9 +19,9 @@ const CJK_WORDS = new Intl.Segmenter("zh-CN", { granularity: "word" });
 type Line = { first: Record<string, unknown>[]; more: number | boolean; note?: string } | { note: string };
 
 /** Reads the session index as it stands, as session_search does: it starts no sync and refreshes no session. */
-export function sessionLine(store: Store, queries: readonly string[]): Line {
+export function sessionLine(store: Store, queries: readonly string[], caller?: SessionSearchQuery["caller"]): Line {
   try {
-    const found = store.searchSessions({ queries, role: "dialogue", subagents: false });
+    const found = store.searchSessions({ queries, role: "dialogue", subagents: false, ...(caller && { caller }) });
     if (found.syncedMs === null) return notChecked("Sessions were", "no usable session index");
     const hits = found.mode === "hits" ? found.hits : [];
     return {

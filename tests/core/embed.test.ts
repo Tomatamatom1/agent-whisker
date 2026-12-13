@@ -263,6 +263,17 @@ test("a search's vector is the normalized mean of its queries and question in on
   assert.equal(quiet.fetches.length + host.fetches.length, 1, "nothing is sent when the stage is off or unconfigured");
 });
 
+test("quoted phrases stay lexical and only unquoted topics enter a mixed query vector", async (t) => {
+  const host = hostOf(t);
+  assert.equal(
+    await prepareSemantic(host, { queries: ['"audit risk"', "“数据分析”", ""], question: "notes" }),
+    undefined,
+  );
+  assert.equal(host.fetches.length, 0);
+  await prepareSemantic(host, { queries: ['"audit risk"', "procurement"] });
+  assert.deepEqual(embedRequests(host), [{ model: TARGET.model, input: ["procurement"] }]);
+});
+
 test("a configured stage that cannot answer gives the reason, which the search reports, instead of a vector", async (t) => {
   const refused = hostOf(t, {
     env: { ...TEST_EMBED_ENV, [EMBED_ENV.local]: "on", [EMBED_ENV.url]: "https://embed.test/v1" },

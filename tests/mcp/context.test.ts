@@ -515,7 +515,7 @@ test("MCP marks documents whose file here changed or disappeared, in search and 
 
 // An empty or unsure answer says what was searched, that a miss there proves nothing, and how to widen inside
 // agent-whisker; ways that cannot find more in that mode are left out. A confident answer has no note.
-test("an unsure library search names the limit that has the judge read the candidates it did not", async (t) => {
+test("an unsure library search widens scoring independently of display", async (t) => {
   const lib = library(t);
   withStore(lib.home, (store) => {
     for (let i = 0; i < 25; i++) {
@@ -535,15 +535,15 @@ test("an unsure library search names the limit that has the judge read the candi
   assert.equal(low.rerank.candidates, 20);
   const unsent = low.rerank.unsent ?? 0;
   assert.ok(unsent > 0, "premise: more candidates than the pool of 20");
-  assert.ok(
-    low.note?.includes(`widen with limit up to 50 (the judge has not read ${unsent} more candidates), other words`),
-    String(low.note),
-  );
+  assert.ok(low.note?.includes(`Try rerank_pool: 50 to rank ${unsent} more candidates.`), String(low.note));
   // Asked for all of them, the judge reads them, and nothing is left to name.
-  const all = (await unsure.call("library_search", { ...lamp, limit: 50 })).value as typeof low;
+  const shown = (await unsure.call("library_search", { ...lamp, limit: 50 })).value as typeof low;
+  assert.equal(shown.rerank.candidates, 20);
+  const all = (await unsure.call("library_search", { ...lamp, limit: 1, rerank_pool: 50, deep: true }))
+    .value as typeof low;
   assert.equal(all.rerank.candidates, 20 + unsent);
   assert.equal(all.rerank.unsent, undefined);
-  assert.ok(!all.note?.includes("limit up to 50"), String(all.note));
+  assert.ok(!all.note?.includes("rerank_pool"), String(all.note));
 });
 
 test("MCP notes on an empty or unsure library search state the coverage and how to widen it", async (t) => {
@@ -557,19 +557,19 @@ test("MCP notes on an empty or unsure library search state the coverage and how 
     return (outcome.value as { note?: string }).note;
   };
   // The library's two registered projects are outside the user library, and no session index was built.
-  const tail = "2 registered projects, the sessions and anything else outside the library are not searched, and";
-  const words = "widen with other words and languages (whole words match, without stemming)";
+  const tail = "2 registered projects outside scope. Sessions unchecked.";
+  const words = "Try alternate terms or translations.";
   assert.equal(
     await noteOf(plain, { queries: ["absentword"] }),
-    `No passage of the user library holds any of these words; ${tail} a miss does not prove absence: ${words}, group: "document" or session_search.`,
+    `No indexed passage matched in the user library. ${tail} ${words}`,
   );
   assert.equal(
     await noteOf(plain, { queries: ["absentword"], kind: "paper", folder: "~/notes" }),
-    `No passage of the user library (kind paper, folder ~/notes) holds any of these words; ${tail} a miss does not prove absence: ${words}, group: "document" or session_search.`,
+    `No indexed passage matched in the user library (kind paper, folder ~/notes). ${tail} ${words}`,
   );
   assert.equal(
     await noteOf(plain, { queries: ["absentword"], group: "document" }),
-    `No document of the user library holds any of these words; ${tail} a miss does not prove absence: ${words} or session_search.`,
+    `No indexed document matched in the user library. ${tail} ${words}`,
   );
   assert.equal(await noteOf(plain, { queries: ["lantern"] }), undefined, "unranked hits need no note");
 
@@ -577,11 +577,11 @@ test("MCP notes on an empty or unsure library search state the coverage and how 
   await inProject.initialize();
   assert.match(
     (await noteOf(inProject, { queries: ["absentword"] })) ?? "",
-    /^No passage of the current project and the user library holds any of these words; 1 other registered project, /,
+    /^No indexed passage matched in the current project and the user library\. 1 other registered project outside scope/,
   );
   assert.match(
     (await noteOf(inProject, { queries: ["absentword"], scope: "project", folder: "docs" })) ?? "",
-    /^No passage of the current project \(folder docs\) holds any of these words; 1 other registered project, /,
+    /^No indexed passage matched in the current project \(folder docs\)\. 1 other registered project outside scope/,
   );
 
   const unsure = startServer(t, lib.host(lib.elsewhere, { env: TEST_RERANK_ENV, fetch: judgeFetch(() => 0.1) }));
@@ -593,11 +593,11 @@ test("MCP notes on an empty or unsure library search state the coverage and how 
   assert.deepEqual(Object.keys(low).slice(0, 5), ["project", "hint", "rerank", "confident", "note"]);
   assert.equal(
     low.note,
-    `The judge rated no passage of the user library a strong match; ${tail} the rating does not prove absence: ${words}, rerank: false, group: "document" or session_search.`,
+    `No high-confidence passage in the user library. ${tail} Try rerank: false to see keyword matches.`,
   );
   assert.equal(
     await noteOf(unsure, { ...lamp, group: "document" }),
-    `The judge rated no document of the user library a strong match; ${tail} the rating does not prove absence: ${words} or session_search.`,
+    `No high-confidence document in the user library. ${tail} ${words}`,
   );
   const sure = startServer(t, lib.host(lib.elsewhere, { env: TEST_RERANK_ENV, fetch: judgeFetch(() => 0.9) }));
   await sure.initialize();

@@ -12,11 +12,11 @@ import {
 import manifest from "../package.json" with { type: "json" };
 import { createLineSplitter, type FramedLine } from "./framing.ts";
 import { buildInstructions, clipUnits } from "./instructions.ts";
-import { createReloadPeer, WorkerRpcError } from "./reload.ts";
+import { updateChannel, WorkerRpcError } from "./reload.ts";
 import { createRootsTracker } from "./roots.ts";
 import { TOOL_DEFINITIONS } from "./tools/definitions.ts";
 import { EXTRACTION_TOOL_DEFINITION } from "./tools/extract.ts";
-import { storeErrorResult } from "./tools/results.ts";
+import { errorResult, storeErrorResult } from "./tools/results.ts";
 import { callTool, crossStoreUpgrade, UnknownToolError } from "./tools.ts";
 import { PRAISE_ENV, whiskered, whiskersOf } from "./whisker.ts";
 
@@ -84,6 +84,7 @@ type McpServerOptions = {
   outputStallMs?: number;
   /** A call still unanswered then closes the worker and answers as the store error would. */
   workerTimeoutMs?: number;
+  installedVersion?: () => string | null;
 };
 
 type McpServer = {
@@ -94,7 +95,7 @@ type McpServer = {
   done: Promise<void>;
 };
 
-type WaitingCall = { id: RequestId; params: unknown; bytes: number; root: string | null | undefined };
+type WaitingCall = { list: boolean; id: RequestId; params: unknown; bytes: number; root: string | null | undefined };
 
 /** MCP forbids null. */
 type RequestId = string | number;
@@ -277,9 +278,19 @@ export function createMcpServer(options: McpServerOptions): McpServer {
   const queue: WaitingCall[] = [];
   let queuedBytes = 0;
   let inFlight = 0;
-  let worker: ReturnType<typeof createReloadPeer> | undefined;
+  const updates = updateChannel(
+    host,
+    agents,
+    LATEST_PROTOCOL_VERSION,
+    workerTimeoutMs,
+    extractConfigured(host.env) ? [...TOOL_DEFINITIONS, EXTRACTION_TOOL_DEFINITION] : TOOL_DEFINITIONS,
+    () => {
+      if (initializedNotified && !cutOff) send({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
+    },
+    options.installedVersion,
+  );
   let upgradeError: ReturnType<typeof storeErrorResult> | undefined;
-  const workerBusy = () => worker !== undefined && !worker.closed && inFlight > 0;
+  const workerBusy = () => updates.busy || (updates.peer !== undefined && inFlight > 0);
   /** Kept here, not in callTool, so that the tool functions stay stateless. */
   let whiskers = whiskersOf(host.env[PRAISE_ENV]);
   let called = false;
@@ -308,7 +319,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     while (queue.length > 0 && !roots.pending() && !workerBusy() && !backlogged && !cutOff) {
       const next = queue.shift() as WaitingCall;
       queuedBytes -= next.bytes;
-      runToolCall(next.id, next.params, next.root);
+      runToolCall(next.id, next.params, next.list, next.root);
     }
   };
 
@@ -325,7 +336,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     sendError(id, RPC_ERRORS.internalError, "Internal error");
   };
 
-  const forward = async (peer: NonNullable<typeof worker>, params: unknown, cwd: string, first: boolean) => {
+  const forward = async (peer: NonNullable<typeof updates.peer>, params: unknown, cwd: string, first: boolean) => {
     try {
       const result = await peer.call(params, cwd);
       if (!isPlainObject(result) || !Array.isArray(result.content)) throw new Error("Invalid MCP worker result");
@@ -354,16 +365,20 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       return result;
     } catch (error) {
       if (error instanceof WorkerRpcError && !error.message.startsWith("StoreTooNew:")) throw error;
-      peer.close();
-      return upgradeError;
+      updates.lost();
+      return (
+        upgradeError ??
+        errorResult("WorkerUnavailable", "The updated server stopped. Reconnect MCP or start a new conversation.")
+      );
     }
   };
 
   /** A Promise from a tool comes after the database is closed, so in-flight work blocks no other call. */
-  const runToolCall = (id: RequestId, params: unknown, root?: string | null): void => {
+  const runToolCall = (id: RequestId, params: unknown, list: boolean, root?: string | null): void => {
     const first = !called;
-    called = true;
+    if (!list) called = true;
     let outcome: unknown;
+    const respond = (result: unknown) => sendResult(id, list ? result : updates.annotate(result));
     try {
       const cwd = (root === undefined ? roots.directory() : root) ?? host.cwd;
       const onUpgrade = (error: unknown) => {
@@ -375,26 +390,14 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         )
           throw error;
         const fallback = storeErrorResult(error, home);
-        if (!upgradeError && !cutOff) {
-          upgradeError = fallback;
-          try {
-            const child = host.spawnMcpWorker({ agents });
-            if (child)
-              worker = createReloadPeer(
-                child,
-                host.platform,
-                LATEST_PROTOCOL_VERSION,
-                manifest.version,
-                workerTimeoutMs,
-              );
-          } catch {
-            return fallback;
-          }
-        }
-        return worker && !worker.closed ? forward(worker, params, cwd, first) : fallback;
+        if (upgradeError || cutOff || updates.peer || updates.busy) return fallback;
+        upgradeError = fallback;
+        const ready = updates.refresh(cwd, true);
+        return ready?.then(() => (updates.peer ? forward(updates.peer, params, cwd, first) : fallback)) ?? fallback;
       };
-      if (worker && !worker.closed) outcome = forward(worker, params, cwd, first);
-      else {
+      const invoke = (): unknown => {
+        if (list) return { tools: updates.tools };
+        if (updates.peer) return forward(updates.peer, params, cwd, first);
         try {
           const local = callTool(
             params,
@@ -402,17 +405,19 @@ export function createMcpServer(options: McpServerOptions): McpServer {
             (name, value) => withWhisker(name, value, first),
             host.spawnMcpWorker !== undefined,
           );
-          outcome = local instanceof Promise ? local.catch(onUpgrade) : local;
+          return local instanceof Promise ? local.catch(onUpgrade) : local;
         } catch (error) {
-          outcome = onUpgrade(error);
+          return onUpgrade(error);
         }
-      }
+      };
+      const ready = updates.refresh(cwd);
+      outcome = ready ? ready.then(invoke) : invoke();
     } catch (error) {
       answerFailure(id, error);
       return;
     }
     if (!(outcome instanceof Promise)) {
-      sendResult(id, outcome);
+      respond(outcome);
       return;
     }
     inFlight++;
@@ -421,12 +426,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       drainQueue();
       settleIfIdle();
     };
-    outcome
-      .then(
-        (result) => sendResult(id, result),
-        (error: unknown) => answerFailure(id, error),
-      )
-      .then(afterwards, afterwards);
+    outcome.then(respond, (error: unknown) => answerFailure(id, error)).then(afterwards, afterwards);
   };
 
   /**
@@ -436,7 +436,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
   const settleIfIdle = (): void => {
     if (finished && inFlight === 0 && queue.length === 0 && held.length === 0) {
       clearStallCheck();
-      worker?.close();
+      updates.close();
       resolveDone();
     }
   };
@@ -461,7 +461,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     queuedBytes = 0;
     roots.stop();
     input.pause();
-    worker?.close();
+    updates.close();
     resolveDone();
   };
 
@@ -487,7 +487,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         sendResult(id, {
           protocolVersion:
             typeof asked === "string" && SUPPORTED_PROTOCOL_VERSIONS.includes(asked) ? asked : LATEST_PROTOCOL_VERSION,
-          capabilities: { tools: {} },
+          capabilities: { tools: { listChanged: true } },
           serverInfo: { name: "agent-whisker", version: manifest.version },
           instructions: buildInstructions(home, host, agents),
         });
@@ -497,14 +497,14 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         sendResult(id, {});
         return;
       case "tools/list":
-        sendResult(id, {
-          tools: extractConfigured(host.env) ? [...TOOL_DEFINITIONS, EXTRACTION_TOOL_DEFINITION] : TOOL_DEFINITIONS,
-        });
-        return;
       case "tools/call":
+        if (method === "tools/list" && updates.current) {
+          sendResult(id, { tools: updates.tools });
+          return;
+        }
         // Keep the root resolved for this request, not one from a later notification.
         if (!roots.pending() && !workerBusy()) {
-          runToolCall(id, params);
+          runToolCall(id, params, method === "tools/list");
           return;
         }
         // Not validated here: a busy client can resend unchanged later, and validation would duplicate tools/arguments.ts.
@@ -516,7 +516,13 @@ export function createMcpServer(options: McpServerOptions): McpServer {
           );
           return;
         }
-        queue.push({ id, params, bytes, root: roots.pending() ? undefined : (roots.directory() ?? null) });
+        queue.push({
+          id,
+          params,
+          list: method === "tools/list",
+          bytes,
+          root: roots.pending() ? undefined : (roots.directory() ?? null),
+        });
         queuedBytes += bytes;
         return;
       default:

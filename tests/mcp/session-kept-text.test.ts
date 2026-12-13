@@ -69,7 +69,7 @@ test("a summary hit shows origin summary, and a kept failure shows who result wi
 
   const dialogue = await call("session_search", { queries: ["failword"] });
   assert.deepEqual(dialogue.hits, [], "the default dialogue search does not find a kept result");
-  assert.match(String(dialogue.note), /1 tool entry holds every word of a query/);
+  assert.match(String(dialogue.note), /1 tool entry \(role: "all"\) holds every word of a query/);
   for (const role of ["all", "tool"]) {
     const widened = await call("session_search", { queries: ["failword"], role });
     const hit = (widened.hits as Record<string, unknown>[])[0] ?? {};

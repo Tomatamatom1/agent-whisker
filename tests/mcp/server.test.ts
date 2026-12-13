@@ -35,11 +35,8 @@ import {
 /** Frozen read-only tool definitions, checked for names, descriptions, and parameters. */
 const FROZEN = JSON.parse(readFileSync(join(import.meta.dirname, "tool-definitions.json"), "utf8")) as unknown[];
 
-/**
- * Lazy clients need field descriptions; budget is the smallest 256-byte multiple covering current tools/list
- * serialization, so any growth of text every client loads is a deliberate change to this number.
- */
-const TOOLS_LIST_BUDGET = 9728;
+const TOOLS_LIST_BYTES = 9467;
+const TOOLS_LIST_BUDGET = Math.ceil(TOOLS_LIST_BYTES / 256) * 256;
 
 /** Codex compacts an input schema over 5000 bytes, starting by dropping its field descriptions. */
 const CODEX_SCHEMA_MAX_BYTES = 5000;
@@ -97,7 +94,7 @@ function uri(path: string): string {
 }
 
 // Check handshake negotiation: echo four supported versions, otherwise default to 2025-11-25;
-// capabilities={tools:{}}, serverInfo.name=agent-whisker. Before initialize, ping works but tools return -32002.
+// Before initialize, ping works but tools return -32002.
 // ping returns {}; list exposes the seven tools; unknown methods/tools return -32601/-32602.
 // Ignore unknown notifications and unmatched responses without emitting output.
 // Invalid JSON, oversized lines, batches, and invalid jsonrpc return their prescribed errors and allow recovery;
@@ -127,7 +124,7 @@ test("the server speaks the protocol line by line and survives malformed lines",
     const result = answer.result as Record<string, unknown>;
     assert.deepEqual(Object.keys(result), ["protocolVersion", "capabilities", "serverInfo", "instructions"]);
     assert.equal(result.protocolVersion, expected, `the client asked for ${asked}`);
-    assert.deepEqual(result.capabilities, { tools: {} });
+    assert.deepEqual(result.capabilities, { tools: { listChanged: true } });
     const serverInfo = result.serverInfo as { name: string; version: string };
     assert.equal(serverInfo.name, "agent-whisker");
     assert.equal(typeof serverInfo.version, "string");
@@ -304,12 +301,18 @@ test("library_search's scope field says no scope searches another project and ho
   assert.match(scope?.description ?? "", /run from that project's directory/);
 });
 
-test("library_search advertises the question first and keeps reranking on for document surveys", () => {
+test("a single query comes first in both search tools and surveys keep reranking on", () => {
+  for (const name of ["library_search", "session_search"]) {
+    const tool = TOOL_DEFINITIONS.find((tool) => tool.name === name);
+    assert.ok(tool);
+    const { inputSchema } = tool;
+    assert.equal(Object.keys(inputSchema.properties)[0], "query");
+    assert.equal((inputSchema.properties as Record<string, { type: string }>).query?.type, "string");
+    assert.ok(!("required" in inputSchema), "query needs no second field");
+  }
   const search = TOOL_DEFINITIONS.find((tool) => tool.name === "library_search");
   assert.ok(search);
-  const { properties, required } = search.inputSchema;
-  assert.equal(Object.keys(properties)[0], "question");
-  assert.deepEqual(required, ["question", "queries"]);
+  const { properties } = search.inputSchema;
   assert.doesNotMatch(search.description, /rerank: false/);
   assert.match(properties.rerank.description, /confident: false/);
   assert.match(properties.group.description, /never cut/);
@@ -329,7 +332,11 @@ test("the tool definitions match the frozen copy and stay within the size budget
   const bytes = Buffer.byteLength(JSON.stringify(result));
   assert.ok(bytes <= TOOLS_LIST_BUDGET, `tools/list is ${bytes} bytes, over the budget of ${TOOLS_LIST_BUDGET}`);
   t.diagnostic(`tools/list result: ${bytes} bytes (budget ${TOOLS_LIST_BUDGET})`);
-  assert.equal(bytes, 9529, `tools/list result is ${bytes} bytes; update TOOLS_LIST_BUDGET when it changes`);
+  assert.equal(
+    bytes,
+    TOOLS_LIST_BYTES,
+    `tools/list result is ${bytes} bytes; review the schema before updating TOOLS_LIST_BYTES`,
+  );
   assert.equal(TOOLS_LIST_BUDGET, Math.ceil(bytes / 256) * 256, "budget is the smallest covering 256-byte multiple");
   for (const tool of result.tools as { name: string; inputSchema: unknown }[]) {
     const schema = Buffer.byteLength(JSON.stringify(tool.inputSchema));

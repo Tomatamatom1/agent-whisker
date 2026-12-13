@@ -79,11 +79,11 @@ export class CliError extends Error {
   }
 }
 
-/** The message names the command's own options in place of core's parameter names. */
 function shownError(error: unknown, prefix?: string, command?: string): { code: string; message: string } {
   const { code, message: original } = describeError(error);
   let message = original;
   if (code === "InvalidArgument") {
+    if (command === "search") message = message.replace(/^rerankPool must /, "--rerank-pool must ");
     if (command === "grep" || command === "sessions")
       message = message.replace("; pass fixed to search", "; pass -F to search");
     if (command === "grep")

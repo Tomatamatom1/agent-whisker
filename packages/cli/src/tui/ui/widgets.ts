@@ -126,7 +126,7 @@ export function hintBar(hints: readonly Hint[], width: number, ambiguous: Ambigu
   const cell = (hint: Hint) => `${hint.key} ${hint.label}`;
   const widthOf = (chosen: readonly Hint[], more: boolean) =>
     chosen.reduce((sum, hint) => sum + displayWidth(cell(hint), ambiguous) + 2, 1) +
-    (more ? displayWidth(`? ${moreLabel}`, ambiguous) : 0);
+    (more && moreLabel ? displayWidth(`? ${moreLabel}`, ambiguous) : 0);
   const byPrio = [...hints].sort((a, b) => b.prio - a.prio);
   const chosen = new Set<Hint>();
   for (const hint of byPrio) {
@@ -139,7 +139,7 @@ export function hintBar(hints: readonly Hint[], width: number, ambiguous: Ambigu
     if (!chosen.has(hint)) continue;
     spans.push({ text: hint.key, style: { bold: true } }, { text: ` ${hint.label}  `, style: { dim: true } });
   }
-  if (chosen.size < hints.length)
+  if (moreLabel && chosen.size < hints.length)
     spans.push({ text: "?", style: { bold: true } }, { text: ` ${moreLabel}`, style: { dim: true } });
   return fitRow(spans, width, ambiguous);
 }

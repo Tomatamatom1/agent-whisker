@@ -136,7 +136,7 @@ test("codex: the four lines and the start line under Codex's tool name, its own 
     run.stdout,
     `${[
       ...UNIT_LINES,
-      'agent-whisker has 3 earlier main sessions recorded in this directory, the latest active on 2026-11-25; mcp__agent_whisker__session_search {"project":true} lists them, and adding queries searches them.',
+      'agent-whisker has 3 earlier main sessions recorded in this directory, the latest active on 2026-11-25; mcp__agent_whisker__session_search {"project":true} lists them. Add query to search.',
     ].join("\n")}\n`,
   );
   // Plain text: Codex fails a hook whose stdout looks like JSON and does not parse as its answer.
@@ -155,7 +155,7 @@ test("pi: the same text for the extension's section, its own session left out", 
     run.stdout,
     `${[
       ...UNIT_LINES,
-      'agent-whisker has 3 earlier main sessions recorded in this directory, the latest active on 2026-11-26; mcp__agent_whisker__session_search {"project":true} lists them, and adding queries searches them.',
+      'agent-whisker has 3 earlier main sessions recorded in this directory, the latest active on 2026-11-26; mcp__agent_whisker__session_search {"project":true} lists them. Add query to search.',
     ].join("\n")}\n`,
   );
   const empty = JSON.stringify({ hook_event_name: "SessionStart", session_id: OWN_PI, cwd: w.empty });
@@ -173,7 +173,7 @@ test("antigravity: only the start line, one systemMessage step, the call spelled
       {
         systemMessage: {
           systemMessage:
-            'agent-whisker has 3 earlier main sessions recorded in this directory, the latest active on 2026-11-26; call_mcp_tool {"ServerName":"agent-whisker","ToolName":"session_search","Arguments":{"project":true}} lists them, and adding queries searches them.',
+            'agent-whisker has 3 earlier main sessions recorded in this directory, the latest active on 2026-11-26; call_mcp_tool {"ServerName":"agent-whisker","ToolName":"session_search","Arguments":{"project":true}} lists them. Add query to search.',
         },
       },
     ],
@@ -192,7 +192,7 @@ test("dsh: only the start line, as plain text, the call naming the session's dir
   // started in that process's directory, so the call gives the session's directory rather than project: true.
   assert.equal(
     run.stdout,
-    `agent-whisker has 4 earlier main sessions recorded in this directory, the latest active on 2026-11-26; mcp__agent-whisker__session_search ${JSON.stringify({ cwd: w.garden })} lists them, and adding queries searches them.\n`,
+    `agent-whisker has 4 earlier main sessions recorded in this directory, the latest active on 2026-11-26; mcp__agent-whisker__session_search ${JSON.stringify({ cwd: w.garden })} lists them. Add query to search.\n`,
   );
   // Another session of the same directory counts the dsh session too.
   assert.match(
@@ -374,7 +374,7 @@ test("dsh: the line counts what its call lists, the directory and below, not the
   // dsh's names `cwd`, which lists north and below: two sessions, the latest on 2026-11-22, and says so.
   assert.equal(
     hook(w, dshInput(OWN_DSH, north), { host: "dsh" }).stdout,
-    `agent-whisker has 2 earlier main sessions recorded in this directory, the latest active on 2026-11-22; mcp__agent-whisker__session_search ${JSON.stringify({ cwd: north })} lists them, and adding queries searches them.\n`,
+    `agent-whisker has 2 earlier main sessions recorded in this directory, the latest active on 2026-11-22; mcp__agent-whisker__session_search ${JSON.stringify({ cwd: north })} lists them. Add query to search.\n`,
   );
 });
 

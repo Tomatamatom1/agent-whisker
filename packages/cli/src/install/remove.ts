@@ -583,7 +583,7 @@ function codexPlan(run: Run): Plan {
   const gate = absent(run.s, CLIENT.codex.program);
   if (gate !== null) return gate;
   const { host } = run.s.ctx;
-  const look = lookCodexPlugin(host);
+  const look = lookCodexPlugin(host, true);
   if (look.kind === "unknown") return { kind: "left", detail: look.why };
   if (look.kind === "elsewhere") {
     return {

@@ -44,9 +44,12 @@ export function runSessionTool(
   now: number,
   homeDir: string,
   off: readonly string[],
+  caller?: SessionSearchQuery["caller"],
 ): unknown {
   if (name === "session_read") {
+    const focused = args.at !== undefined && args.from === undefined && args.whole !== true;
     const result = store.readSession({
+      ...(focused && { before: 0, after: 0 }),
       session: args.session as string,
       ...(args.at === undefined ? {} : { at: args.at as number }),
       ...(args.from === undefined ? {} : { from: args.from as number }),
@@ -110,6 +113,8 @@ export function runSessionTool(
   // A parent's children are subagent sessions, so subagents: false beside parent would leave nothing: it is ignored.
   const children = args.parent !== undefined;
   const found = store.searchSessions({
+    ...(caller && { caller }),
+    ...(args.max_excerpt_bytes !== undefined && { maxExcerptBytes: args.max_excerpt_bytes as number }),
     ...(args.parent === undefined ? {} : { parent: args.parent as string }),
     ...(args.session === undefined ? {} : { session: args.session as string }),
     ...(args.queries === undefined ? {} : { queries: args.queries as string[] }),
@@ -149,6 +154,7 @@ export function runSessionTool(
           ...(found.ignored ?? []),
           ...(listing && args.role !== undefined ? ["role"] : []),
           ...(listing && args.group !== undefined ? ["group"] : []),
+          ...(listing && args.max_excerpt_bytes !== undefined ? ["max_excerpt_bytes"] : []),
           ...(children && args.subagents === false ? ["subagents"] : []),
           ...asked.ignored,
         ],
@@ -430,64 +436,30 @@ function missNote(
   outside: { tools: number; subagents: number; both: number },
   off: readonly string[],
 ): string {
-  const role = args.role as string | undefined;
-  const kinds =
-    role === undefined || role === "dialogue"
-      ? "user or assistant entry"
-      : role === "all"
-        ? "entry"
-        : role === "tool"
-          ? "tool entry"
-          : `${role} entry`;
-  const names = HARNESSES.filter((id) => (args.harness === undefined || args.harness === id) && !off.includes(id)).map(
-    (id) => HARNESS_NAMES[id],
-  );
-  const programs = listed(names, "or");
-  const included = args.session === undefined && args.parent === undefined && args.subagents === true;
+  const role = args.role ?? "dialogue";
+  const ids = HARNESSES.filter((id) => (args.harness === undefined || args.harness === id) && !off.includes(id));
+  const programs =
+    ids.length === HARNESSES.length
+      ? ""
+      : " " +
+        listed(
+          ids.map((id) => HARNESS_NAMES[id]),
+          "or",
+        );
   const scope =
     args.session !== undefined
       ? args.parent === undefined
         ? "that session"
-        : "that session among the subagent sessions of that parent"
+        : "that child of the requested parent"
       : args.parent !== undefined
-        ? "the subagent sessions of that parent"
-        : included
-          ? `any ${programs} session, main or subagent`
-          : `a main ${programs} session`;
-  const filtered = ["cwd", "project", "since", "until"].some((field) => args[field] !== undefined);
-  const subject = `No ${kinds} of ${scope}${filtered ? `${included ? "," : ""} within the filters given` : ""}${included ? "," : ""}`;
-  const holds = (n: number) => `${n === 1 ? "holds" : "hold"} every word of a query`;
-  const other =
-    role === undefined || role === "dialogue"
-      ? "tool entries"
-      : role === "tool"
-        ? "user and assistant entries"
-        : role === "user"
-          ? "assistant entries, tool entries and notices"
-          : "user and tool entries";
-  const ways = [
-    "other word forms (whole words match, without stemming)",
-    ...(role === "all"
-      ? []
-      : [
-          `role: "all" (${outside.tools > 0 ? `${counted(outside.tools, "tool entry", "tool entries")} ${holds(outside.tools)}` : other})`,
-        ]),
-    ...(args.session !== undefined || args.parent !== undefined || args.subagents === true
-      ? []
-      : [
-          `subagents: true (${
-            outside.subagents > 0
-              ? `${counted(outside.subagents, "subagent-session entry", "subagent-session entries")} ${holds(outside.subagents)}`
-              : "subagent sessions"
-          })`,
-        ]),
-    ...(outside.both > 0
-      ? [
-          `role: "all" with subagents: true (${counted(outside.both, "tool entry of a subagent session", "tool entries of subagent sessions")} ${holds(outside.both)})`,
-        ]
-      : []),
-  ];
-  return `${subject} holds any of these words; of tool output at most failures and web lookups are kept, and a miss does not prove absence: widen with ${listed(ways, "or")}.`;
+        ? "that parent's sessions"
+        : `${(args.subagents === true ? "main and child" : "main") + programs} sessions`;
+  const filtered = ["cwd", "project", "since", "until", "file", "except_session"].some(
+    (field) => args[field] !== undefined && args[field] !== false,
+  );
+  const what = role === "all" ? "entries" : role === "dialogue" ? "dialogue" : `${role} entries`;
+  const more = outsideNote(outside) ?? (role === "all" ? "Try other terms." : 'Try other terms or role: "all".');
+  return `No matching ${what} in ${scope}${filtered ? " with these filters" : ""}. ${more} Index only. Tool output is limited to failures and web lookups.`;
 }
 
 /** core counts outside only while the hits do not already fill limit with such entries. */

@@ -1,8 +1,4 @@
-// Tests the CLI side of the semantic stage: `index embed` (to completion, with --json, against an endpoint that is
-// down, configured wrongly or not configured, or refuses some texts; --retry), the vectors line of `index status`, and
-// `search` with the stage on, off for the call (--no-semantic), unreachable and unconfigured. A fake endpoint answers
-// every request (tests/helpers/fake-embed.ts); nothing reaches the network, and every store is in the temporary
-// directory.
+// CLI indexing and search use disposable stores and fake embedding and scoring endpoints.
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -10,6 +6,7 @@ import { type TestContext, test } from "node:test";
 import type { HostFetch } from "../../packages/core/src/host.ts";
 import { CONCEPTS, NOTES } from "../core/vector-helpers.ts";
 import { embedFetch, embedRequests, TEST_EMBED_ENV } from "../helpers/fake-embed.ts";
+import { rankFetch, TEST_RANK_ENV } from "../helpers/fake-gateway.ts";
 import { assertExit, cli, dirAt, hostTracker, initWithNotes, jsonOf, memoryKeyStore, tempRoot } from "./cli-helpers.ts";
 
 const BASE_ENV = { AGENT_WHISKER_RERANK: "off" };
@@ -227,6 +224,73 @@ test("index status shows the vectors only once there are some, and its JSON gain
     shortened: 0,
     failed: 0,
   });
+  hosts.assertAll();
+});
+
+test("search rejects invalid budgets before any embedding or scoring request", async (t) => {
+  const { run, host, hosts } = await setup(t);
+  for (const option of ["--limit", "--rerank-pool"]) {
+    for (const value of ["0", "51"]) {
+      const refused = await run(["search", "neversend", option, value]);
+      assertExit(refused, 1, option);
+      assert.match(refused.stderr, /must be an integer from 1 to 50/);
+      if (option === "--rerank-pool") assert.match(refused.stderr, /--rerank-pool/);
+      assert.equal(host.fetches.length, 0, option);
+    }
+  }
+  hosts.assertAll();
+});
+
+test("search refuses malformed terms and filters without disclosing any query to the embedding endpoint", async (t) => {
+  const { run, host, hosts } = await setup(t);
+  for (const input of [
+    ["oversize", "界".repeat(342)],
+    ["query", "--question", "a".repeat(4097)],
+    ["query", "--group", "other"],
+    ["query", "--folder", "/"],
+    ["query", "--eval-reserve-per-query", "51"],
+    ["query", "--group", "document", "--eval-reserve-per-query", "1"],
+  ]) {
+    const result = await run(["search", ...input]);
+    assertExit(result, 1, input[1] ?? "query");
+    assert.match(result.stderr, /InvalidArgument/);
+    assert.equal(host.fetches.length, 0);
+  }
+  hosts.assertAll();
+});
+
+test("search --deep widens semantic retrieval while --rerank-pool alone changes the scoring request", async (t) => {
+  const embed = embedFetch();
+  const sent: number[] = [];
+  const rank = rankFetch(({ documents }) => {
+    sent.push(documents.length);
+    return documents.map(() => 1);
+  });
+  const { homeDir, run, host, hosts } = await setup(t, {
+    init: false,
+    env: { ...TEST_EMBED_ENV, ...TEST_RANK_ENV, AGENT_WHISKER_RERANK: "on" },
+    fetch: (url, init) => (url === TEST_EMBED_ENV.AGENT_WHISKER_EMBED_URL ? embed : rank)(url, init),
+  });
+  const notes = Object.fromEntries(Array.from({ length: 54 }, (_, i) => [`note${i}`, `lantern marker${i}\n`]));
+  await initWithNotes(run, homeDir, notes);
+  assertExit(await run(["index", "embed"]), 0, "index embed");
+  const before = host.fetches.length;
+
+  const search = async (...args: string[]) => {
+    const found = await run(["search", "lantern", "--json", ...args]);
+    assertExit(found, 0, args.join(" "));
+    const { semantic, hits, more } = jsonOf(found) as {
+      semantic: { candidates: number };
+      hits: unknown[];
+      more?: unknown[];
+    };
+    return [semantic.candidates, hits.length + (more?.length ?? 0)];
+  };
+  assert.deepEqual(await search("--limit", "50"), [50, 50]);
+  assert.deepEqual(await search("--deep", "--limit", "1"), [54, 1]);
+  assert.deepEqual(await search("--deep", "--limit", "1", "--rerank-pool", "4"), [54, 1]);
+  assert.deepEqual(sent, [20, 20, 4]);
+  assert.equal(host.fetches.length - before, 6);
   hosts.assertAll();
 });
 

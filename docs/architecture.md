@@ -52,6 +52,21 @@ The background service compacts `derived/index.db` and `derived/sessions.db` wit
 
 The CLI manages writes. MCP exposes no library or history management tools, though retrieval can perform internal index catch-up. Library search uses SQLite FTS5 and rank fusion, with one more list of the chunks nearest the query in meaning when an embedding endpoint is configured and the documents are embedded; on a library of 8,944 documents the median search in a long-lived process went from 31 ms to 99 ms. An optional configured reranking endpoint can receive the question and candidate excerpts. The [MCP guide](../packages/mcp/README.md#tools) describes the result shapes of each tool.
 
+### Independent search controls
+
+The old result count also selected a deeper search and could increase how much text went to a reranker. The [design matrix](https://web.mit.edu/people/hlipson/papers/icad.pdf#page=4) below assigns one parameter (DP) to each functional requirement (FR). A check marks the budget that can change when one parameter varies. Actual hits still depend on the corpus, filters and ranking.
+
+| FR | `limit` | `deep` | `rerank_pool` | `max_excerpt_bytes` |
+| --- | --- | --- | --- | --- |
+| Number returned, up to 50 | ✓ | | | |
+| Candidates per lexical or vector list, 50 or 200 | | ✓ | | |
+| Candidates sent for scoring when enabled, default 20 | | | ✓ | |
+| Bytes of preview shown per hit | | | | ✓ |
+
+Core owns the bounds in `search-budget.ts`. CLI and MCP validate before embedding. Reranker batching is private to its transport. The excerpt cap controls display only. To keep passages local, disable reranking.
+
+For the [information axiom](https://web.mit.edu/pccs/pub/2003/tlee-complexity.pdf#page=48), `node scripts/eval-design.ts` estimates `I = −log₂ P(success)` by counting questions with annotated evidence in the top eight. The 61 fixture questions gave 57 hits at both depths, 0.0978 bits each, with unchanged first-hit ranks. The tie favours 50 for less work. This measures one requirement on one collection. Recheck with representative data before changing the default.
+
 ## Platform boundaries
 
 The integrated installer supports macOS and Windows, and the managed background service is a LaunchAgent on macOS. On Windows nothing is registered with the system: `service ensure`, which `nudge` and the MCP server's start run, starts the service when it is not running, `service install` starts it now and `service uninstall` stops it with a stop file ([CLI guide](../packages/cli/README.md#windows)). On other platforms, `service run` and `service status` are not themselves platform-gated, but there is no systemd or other service manager integration. On them, `launchAgentState` does not run launchd commands, `doctor` warns, `service install` and `uninstall` report `NotAvailable`, and `service ensure` reports the same condition with exit status 0. Service install on Linux is part of the standard install on the [roadmap](roadmap.md#next).

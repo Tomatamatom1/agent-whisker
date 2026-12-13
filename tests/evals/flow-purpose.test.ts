@@ -214,7 +214,7 @@ test("a prepared world of a purpose scenario holds its records, and the hooks ar
     assert.equal(ran.status, 0, ran.stderr);
     assert.equal(
       JSON.parse(ran.stdout).hookSpecificOutput.additionalContext,
-      'agent-whisker has 3 earlier main sessions recorded in this directory, the latest active on 2026-11-05; session_search {"project":true} lists them, and adding queries searches them.',
+      'agent-whisker has 3 earlier main sessions recorded in this directory, the latest active on 2026-11-05; session_search {"project":true} lists them. Add query to search.',
     );
     assert.equal(
       flowRun.startHookBytes(world.root),
@@ -327,7 +327,7 @@ function bash(id: string, command: string, text: string, isError: boolean): obje
 }
 
 const LINE =
-  'agent-whisker has 3 earlier main sessions recorded in this directory, the latest active on 2026-10-17; session_search {"project":true} lists them, and adding queries searches them.';
+  'agent-whisker has 3 earlier main sessions recorded in this directory, the latest active on 2026-10-17; session_search {"project":true} lists them. Add query to search.';
 
 test("the canary's line check: the line reached the model in the hooks arm, and no hook ran in the others", () => {
   const probe = { path: "/home/someone/checkout/evals/flow/README.md", line: "# Tool-call flow eval" };

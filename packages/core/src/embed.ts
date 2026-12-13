@@ -4,6 +4,7 @@
 import { CHUNK_MAX_BYTES } from "./chunk.ts";
 import { displayUrl, type Failure, isLoopback, OFF_WORDS, ON_WORDS, postJson, withDeadline } from "./endpoint.ts";
 import type { Host } from "./host.ts";
+import { phrasesOnly, quotedPhrase } from "./tokenize.ts";
 import { isPlainObject } from "./validation.ts";
 import { KERNEL_MAX_DIMS } from "./vector-kernel.ts";
 
@@ -256,7 +257,7 @@ export async function prepareSemantic(
   host: Pick<Host, "env" | "fetch" | "embedTimeouts">,
   query: { queries: readonly string[]; question?: string; semantic?: boolean },
 ): Promise<QuerySemantic | undefined> {
-  if (query.semantic === false) return undefined;
+  if (query.semantic === false || phrasesOnly(query.queries)) return undefined;
   const settings = embedSettings(host.env);
   if (settings.state === "not-configured") return undefined;
   if (settings.state === "refused") return { skipped: settings.reason };
@@ -264,7 +265,10 @@ export async function prepareSemantic(
     ...new Set(
       [...query.queries, query.question]
         .filter((text): text is string => typeof text === "string" && text.trim() !== "")
-        .filter((text) => text.isWellFormed() && Buffer.byteLength(text) <= TEXT_MAX_BYTES)
+        .filter(
+          (text) =>
+            text.isWellFormed() && Buffer.byteLength(text) <= TEXT_MAX_BYTES && quotedPhrase(text) === undefined,
+        )
         .map((text) => text.trim()),
     ),
   ];

@@ -9,7 +9,7 @@ import { shownCall } from "./call-text.ts";
 import type { CallContext } from "./context.ts";
 import { peekKeptSessionsDb, peekSessionsDb } from "./db.ts";
 import { asArgumentCheck, InternalError, invalidArgument, StoreError } from "./errors.ts";
-import { densestStart, densestWord } from "./excerpt.ts";
+import { densestStart, densestWord, excerptWithin } from "./excerpt.ts";
 import { clipBytes } from "./extract.ts";
 import { registeredProjectPaths } from "./project.ts";
 import { rrfScore } from "./ranking.ts";
@@ -56,9 +56,10 @@ import {
 } from "./sessions.ts";
 import {
   allWordsMatch,
-  buildMatch,
+  anyWordMatch,
   CJK_WEAK_COVERAGE,
   cjkCoverage,
+  hanCompoundMatch,
   MAX_QUERY_BYTES,
   type QueryWord,
   queryWords,
@@ -120,6 +121,8 @@ const SEARCH_FIELDS: ReadonlySet<string> = new Set([
   "countOutside",
   "file",
   "exceptSession",
+  "caller",
+  "maxExcerptBytes",
 ]);
 
 /** [sinceMs, untilMs) is half-open. */
@@ -127,6 +130,8 @@ type CheckedSearch = {
   parent?: string;
   session?: string;
   exceptSession?: string;
+  caller?: SessionSearchQuery["caller"];
+  maxExcerptBytes?: number;
   queries: string[];
   matches: (string | null)[];
   words: QueryWord[][];
@@ -291,10 +296,8 @@ function checkSearch(query: unknown): CheckedSearch {
     throw invalidArgument(`queries must be an array of 0 to ${SESSION_MAX_QUERIES} strings`);
   }
   const texts: string[] = [];
-  const matches: (string | null)[] = [];
   const words: QueryWord[][] = [];
   for (const text of Array.from(queries)) {
-    matches.push(buildMatch(text));
     words.push(queryWords(text));
     texts.push(String(text));
   }
@@ -349,16 +352,30 @@ function checkSearch(query: unknown): CheckedSearch {
   if (typeof subagents !== "boolean") throw invalidArgument("subagents must be a boolean");
   for (const name of ["parent", "session", "exceptSession"])
     if (fields[name] !== undefined) checkSessionName(fields[name], name);
+  let caller: SessionSearchQuery["caller"];
+  if (fields.caller !== undefined) {
+    const value = checkQueryObject(fields.caller, new Set(["harness", "nativeId"]), "caller");
+    const id = HARNESSES.find((name) => name === value.harness);
+    if (!id) throw invalidArgument("caller needs a known harness");
+    checkSessionName(value.nativeId, "caller.nativeId");
+    caller = { harness: id, nativeId: value.nativeId };
+  }
   if (group !== undefined && group !== "session") throw invalidArgument("group must be session");
   if (projectCwd !== undefined && (typeof projectCwd !== "string" || projectCwd === "")) {
     throw invalidArgument("projectCwd must be a non-empty working directory");
   }
+  const { maxExcerptBytes } = fields;
+  if (
+    maxExcerptBytes !== undefined &&
+    (typeof maxExcerptBytes !== "number" || !Number.isSafeInteger(maxExcerptBytes) || maxExcerptBytes < 0)
+  )
+    throw invalidArgument("maxExcerptBytes must be a non-negative integer");
   const countOutside = fields.countOutside ?? false;
   if (typeof countOutside !== "boolean") throw invalidArgument("countOutside must be a boolean");
   const file = fields.file === undefined ? null : checkFile(fields.file);
   return {
     queries: texts,
-    matches,
+    matches: words.map(anyWordMatch),
     words,
     allMatches: words.map(allWordsMatch),
     countOutside,
@@ -375,6 +392,8 @@ function checkSearch(query: unknown): CheckedSearch {
     file,
     ...(fields.parent === undefined ? {} : { parent: String(fields.parent) }),
     ...(fields.session === undefined ? {} : { session: String(fields.session) }),
+    ...(caller && { caller }),
+    ...(maxExcerptBytes !== undefined && { maxExcerptBytes }),
     ...(fields.exceptSession === undefined ? {} : { exceptSession: String(fields.exceptSession) }),
     ...(after === undefined ? {} : { after }),
     ignored: [
@@ -570,6 +589,10 @@ function scopeFilter(
   if (q.session !== undefined) {
     parts.push("s.id = ?");
     params.push(findShown(db, q.session, q.off, schema).id);
+  } else if (q.caller) {
+    // Claude children can carry the same native id as their parent.
+    parts.push(`NOT (s.harness = ? AND s.native_id = ?${q.caller.harness === "claude" ? " AND s.subagent = 0" : ""})`);
+    params.push(q.caller.harness, q.caller.nativeId);
   }
   const left = q.exceptSession === undefined ? null : namedSession(db, q.exceptSession, q.off, schema);
   if (left !== null) {
@@ -736,14 +759,7 @@ type Fused = {
   summary: boolean;
 };
 
-/**
- * 1. Each subquery's top 50 by the every-word match, then by the any-word match unless the complete entries already
- *    fill the list or limit; a list that cannot hold every match holds at most three entries of a session.
- * 2. Fusion by reciprocal rank, complete entries first.
- * 3. One summary per session, its latest, in the place of its first; then the per-session cap and limit.
- * 4. Excerpts and CJK coverage from the retained text of the kept hits only.
- * 5. Title-only matches in the places the hits leave; 6. outside counts when asked.
- */
+/** Fuse complete matches first, then collapse summaries and cap hits before loading excerpts. */
 function findEntries(db: DatabaseSync, q: CheckedSearch): { hits: SessionHit[]; titled?: SessionSummary[] } & LeftOut {
   const filter = scopeFilter(db, q, { since: "e.ts_ms", until: "e.ts_ms" });
   const originSql = shownOriginSql(db, "kept");
@@ -770,10 +786,20 @@ function findEntries(db: DatabaseSync, q: CheckedSearch): { hits: SessionHit[]; 
   // Entries a list left out for their session's room, with the place each would have taken.
   const aside = new Map<number, Fused>();
   const read = new Map<string, Set<number>>();
-  /**
-   * While the list is short and more rows exist, it reads twice as many again without the sessions already at the
-   * cap. Returns how many entries it holds.
-   */
+  const compounds = q.words.map((words, i) => hanCompoundMatch(q.queries[i] as string, words));
+  // Prefer intact compounds before the cutoff. Both lists share one budget and one vote per entry.
+  const ordered = (match: string, query: number, atCap: string[], reach: number) => {
+    const params = [...filter.params, JSON.stringify(atCap), reach];
+    const compound = compounds[query];
+    const rows = statement.all(compound ?? match, ...params);
+    if (!compound || rows.length === reach) return rows;
+    const seen = new Set(rows.map((row) => row.entry_id));
+    for (const row of statement.all(match, ...params)) {
+      if (!seen.has(row.entry_id)) rows.push(row);
+      if (rows.length === reach) break;
+    }
+    return rows;
+  };
   const add = (match: string, query: number, complete: boolean): number => {
     let perSession = SESSION_HITS_PER_SESSION;
     const listed = new Map<string, number>();
@@ -781,7 +807,7 @@ function findEntries(db: DatabaseSync, q: CheckedSearch): { hits: SessionHit[]; 
     const taken = new Set<number>();
     const setAside = new Set<number>();
     for (let reach = one ? PER_QUERY : READ_PER_QUERY; ; reach *= 2) {
-      const rows = statement.all(match, ...filter.params, JSON.stringify(atCap), reach);
+      const rows = ordered(match, query, atCap, reach);
       // When every matching entry fits, no session crowds another out: the list takes them all.
       if (one || (atCap.length === 0 && taken.size === 0 && rows.length <= PER_QUERY)) perSession = PER_QUERY;
       for (const row of rows) {
@@ -831,8 +857,12 @@ function findEntries(db: DatabaseSync, q: CheckedSearch): { hits: SessionHit[]; 
   // Partial matches rank after the complete ones, so the any-word lists, as costly for common words, are read only
   // when the complete entries cannot fill the hits by themselves: those of a session count up to the cap.
   const completeOf = new Map<string, number>();
-  for (const { candidate } of fused.values())
+  const summaries = new Set<string>();
+  for (const { candidate, summary } of fused.values()) {
+    if (summary && summaries.has(candidate.session)) continue;
+    if (summary) summaries.add(candidate.session);
     completeOf.set(candidate.session, (completeOf.get(candidate.session) ?? 0) + 1);
+  }
   const shown = [...completeOf.values()].reduce((sum, n) => sum + (one ? n : Math.min(n, SESSION_HITS_PER_SESSION)), 0);
   if (bySession || shown < q.limit) for (const query of partial) add(q.matches[query] as string, query, false);
   // An entry set aside is fused when another list retrieved it too: its session's room must not hide the entry that
@@ -912,7 +942,7 @@ function findEntries(db: DatabaseSync, q: CheckedSearch): { hits: SessionHit[]; 
     const text = String(row.text);
     texts.push(text);
     const notification = taskNotificationOf(harness, role, text);
-    const excerpt = entryExcerpt(harness, role, row.origin, text, q.queries);
+    const excerpt = entryExcerpt(harness, role, row.origin, text, q.queries, q.maxExcerptBytes);
     const held = complete ? null : words.filter((word) => holds.get(word.match, BigInt(entryId)) !== undefined);
     const left = summary ? earlier.get(session) : undefined;
     return {
@@ -984,6 +1014,8 @@ function latestSummaries(ranked: readonly Fused[]): { entries: Fused[]; earlier:
     if (!entry.summary) continue;
     const session = entry.candidate.session;
     const known = latest.get(session);
+    // Complete matches sort first. A newer partial summary must not inherit an older complete one's rank.
+    if (known && known.complete !== entry.complete) continue;
     if (known !== undefined) earlier.set(session, (earlier.get(session) ?? 0) + 1);
     if (known === undefined || entry.candidate.ordinal > known.candidate.ordinal) latest.set(session, entry);
   }
@@ -1124,16 +1156,22 @@ function groupHits(hits: readonly SessionHit[]): SessionHitGroup[] {
 /** Characters an excerpt shows before the first query word of its window. */
 const EXCERPT_LEAD = 80;
 
-function excerptOf(text: string, queries: readonly string[]): { text: string; cut: boolean } {
+function excerptOf(text: string, queries: readonly string[], maxBytes?: number): { text: string; cut: boolean } {
   const flat = text.replace(/\s+/gu, " ").trim();
-  if (flat === "") return { text: "", cut: false };
-  const points = Array.from(flat);
+  if (maxBytes !== undefined) {
+    const excerpt = excerptWithin(flat, queries, maxBytes) ?? "";
+    return { text: excerpt, cut: excerpt !== flat };
+  }
+  if (flat.length <= EXCERPT_CHARS) return { text: flat, cut: false };
+  const points = /[\u{10000}-\u{10FFFF}]/u.test(flat) ? Array.from(flat) : flat;
+  if (points.length <= EXCERPT_CHARS) return { text: flat, cut: false };
   const best = densestStart(flat, queries, EXCERPT_CHARS - EXCERPT_LEAD);
   // A window that would run past the end starts earlier instead, so an entry that fits is shown whole.
   const start = Math.max(0, Math.min(best - EXCERPT_LEAD, points.length - EXCERPT_CHARS));
   const end = Math.min(points.length, start + EXCERPT_CHARS);
-  const cut = start > 0 || end < points.length;
-  return { text: `${start > 0 ? "…" : ""}${points.slice(start, end).join("")}${end < points.length ? "…" : ""}`, cut };
+  const window = points.slice(start, end);
+  const body = typeof window === "string" ? window : window.join("");
+  return { text: `${start > 0 ? "…" : ""}${body}${end < points.length ? "…" : ""}`, cut: true };
 }
 
 /**
@@ -1147,11 +1185,12 @@ export function entryExcerpt(
   origin: unknown,
   text: string,
   queries: readonly string[],
+  maxBytes?: number,
 ): { text: string; cut: boolean } {
   const notification = taskNotificationOf(harness, role, text);
-  if (notification !== null) return notificationExcerpt(notification, queries);
+  if (notification !== null) return notificationExcerpt(notification, queries, maxBytes);
   const shownOrigin = typeof origin === "string" ? origin : null;
-  if (role === "tool" && shownOrigin === null) return excerptOf(shownCall(text), queries);
+  if (role === "tool" && shownOrigin === null) return excerptOf(shownCall(text), queries, maxBytes);
   const shown = shownUserText(harness, role, shownOrigin, text);
   if (
     role === "user" &&
@@ -1162,9 +1201,9 @@ export function entryExcerpt(
   ) {
     const reminders = leadingReminders(text);
     if (reminders !== "" && densestWord(reminders, queries, EXCERPT_CHARS) !== null)
-      return excerptOf(pastesShown(text), queries);
+      return excerptOf(pastesShown(text), queries, maxBytes);
   }
-  return excerptOf(shown, queries);
+  return excerptOf(shown, queries, maxBytes);
 }
 
 /**
@@ -1174,13 +1213,15 @@ export function entryExcerpt(
 function notificationExcerpt(
   notification: TaskNotification,
   queries: readonly string[],
+  maxBytes?: number,
 ): { text: string; cut: boolean } {
   const { summary, status, error, result } = notification;
   const head = [summary, status === null ? null : `status: ${status}`, error === null ? null : `error: ${error}`]
     .filter((part) => part !== null)
     .join(" · ")
     .replace(/\s+/gu, " ");
-  if (result === null) return excerptOf(head, queries);
+  if (result === null) return excerptOf(head, queries, maxBytes);
+  if (maxBytes !== undefined) return excerptOf(`${head} · result: ${result}`, queries, maxBytes);
   const points = Array.from(head);
   const clipped = points.length > NOTIFICATION_HEAD_CHARS;
   const window = excerptOf(result, queries);

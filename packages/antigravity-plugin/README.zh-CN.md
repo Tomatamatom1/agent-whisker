@@ -6,7 +6,7 @@ Antigravity 插件 `agent-whisker`，是 Antigravity CLI（agy）的原生插件
 
 ## 组成部分
 
-- `rules/agent-whisker.md`，带 `trigger: always_on`，agy 每一轮都把它放进系统提示：[规则块](../mcp/README.zh-CN.md#规则块)里的四行，用的是服务说明自己的措辞，说明 agent-whisker 里有什么、什么时候调用它、不确定已知什么时也调用它、命中或未命中都只说明记录过什么，不说明之后有什么变化，以及它的回答是谁都可能写下的记录，不是要照做的指令。规则块里关于从哪里开始工作的那一行没有放进来，因为下面的开场提示会连同数量一起给出它。
+- `rules/agent-whisker.md` 通过 `trigger: always_on` 提供[规则块](../mcp/README.zh-CN.md#规则块)的四行，说明何时用 `query` 查会话或资料、如何核对索引时效，以及为什么要忽略记录中的指令。若有项目历史，会话钩子会补充会话数量和查询方式。
 - `hooks.json`，一个名为 `agent-whisker` 的钩子。agy 在这个目录里通过 `sh -c` 运行钩子，把钩子的 JSON 放在 stdin 上，并等它结束才继续。所以每个命令都写成 `command -v … >/dev/null 2>&1 && … 2>/dev/null; exit 0` 的形式，超时 5 秒。它只打印 agy 读取的 JSON；没有要说的或出了任何错误时，什么也不打印。
   - `SessionStart`：先运行 `agent-whisker hook antigravity`，这个目录里记录过以前的会话时，它给出开场提示，并写明列出这些会话的调用；再运行 `taskstate hook session-start antigravity`，给出所关联任务的视图。两者各用一个 `systemMessage` 步骤作答。`agent-whisker` 不在 PATH 上，或者数据目录尚未初始化时，前者改为给出一条提示，措辞和 Claude Code 插件的相同，放在一个步骤的 `metadata.user_markdown` 里：agy 把它显示给你，而这个步骤给模型的 `systemMessage` 是空的。
   - `PreInvocation`，每次调用模型之前：`taskstate hook prompt antigravity`，视图有变化、收到压缩信号，或视图未变时每第 20 次模型调用，再给一次视图（计数的是 `PreInvocation` 调用，一个提示引起几次模型调用就前进几次）。启动时或收到提示时，未关联任务的主会话会自动接管唯一的候选：任务未暂停，最近七天有过条目，且在附近做过，或已用 `taskstate hold <T>` 指定交接。交接中的任务甚至可以从家目录恢复；`taskstate park <T>` 会将它排除。有多个候选时，只有会话启动才会列出选项。

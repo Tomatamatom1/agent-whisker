@@ -1,5 +1,3 @@
-// Test document search candidates, deduplication, provenance, reranking, and limits with temporary documents and a fake
-// rerank server.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { rmSync, writeFileSync } from "node:fs";
@@ -20,6 +18,84 @@ function documentBatch(score: (title: string) => number): HostFetch {
   return judgeFetch((request) => score(request.document));
 }
 
+test("prefer the typed identifier and adjacent phrase while still finding variants", (t) => {
+  const { dir, store } = setupSearch(t);
+  const camel = ingestScoped(store, dir, "camel", "Inspect parseHTTPResponse in the audit risk guide for details.");
+  const snake = ingestScoped(store, dir, "snake", "parse_http_response risk audit");
+  const find = (query: string) =>
+    store.search({ queries: [query], scopes: ["user"], maxTier: "open" }).hits.map((hit) => hit.docId);
+  assert.deepEqual(find("parseHTTPResponse"), [camel.docId, snake.docId]);
+  assert.deepEqual(find("parse_http_response"), [snake.docId, camel.docId]);
+  assert.deepEqual(find("audit risk"), [camel.docId, snake.docId]);
+  assert.deepEqual(find('"audit risk"'), [camel.docId]);
+  const strict = store.search({
+    queries: ['"audit risk"'],
+    scopes: ["user"],
+    maxTier: "open",
+    semantic: { model: "fixture", passage: "{text}", vector: new Float32Array([1]) },
+  });
+  assert.equal(strict.semantic, undefined);
+  assert.deepEqual(
+    strict.hits.map((hit) => hit.docId),
+    [camel.docId],
+  );
+});
+
+test("a Chinese compound ranks before scattered and partial words with one vote per query", (t) => {
+  const { dir, store } = setupSearch(t);
+  const exact = ingestScoped(store, dir, "exact", "缓存数据库重启后需要重新校验索引和磁盘上的元数据。 beacon");
+  const separate = ingestScoped(store, dir, "apart", "清理缓存，备份数据库。");
+  const partial = ingestScoped(store, dir, "partial", "清理缓存");
+  const split = ingestScoped(store, dir, "split", "缓 存 数 据 库");
+  const find = (...queries: string[]) => store.search({ queries, scopes: ["user"], maxTier: "open" }).hits;
+  assert.deepEqual(
+    find("缓存数据库").map((hit) => hit.docId),
+    [exact.docId, separate.docId, partial.docId],
+  );
+  assert.equal(find("缓存 数据库")[0]?.docId, separate.docId);
+  assert.deepEqual(new Set(find("“缓存数据库”").map((hit) => hit.docId)), new Set([exact.docId, split.docId]));
+  const [first] = find("缓存数据库", "beacon");
+  assert.deepEqual(first?.matchedQueries, [0, 1]);
+  assert.equal(first?.score, 2 / 61);
+});
+
+test("a complete passage beats over fifty short partial matches and still admits partial results", (t) => {
+  const { dir, store } = setupSearch(t);
+  const full = ingestScoped(store, dir, "both", `${"pad ".repeat(310)}quorum needs a lease.`);
+  for (let i = 0; i < 52; i++) {
+    const word = i % 2 ? "quorum" : "lease";
+    ingestScoped(store, dir, `part${i}`, `${word} ${word} ${word} ${i}`);
+  }
+  const options = { scopes: ["user"], maxTier: "open", limit: 5 } as const;
+  const result = store.search({ ...options, queries: ["quorum lease"] });
+  assert.equal(result.hits.length, 5);
+  assert.equal(result.hits[0]?.docId, full.docId);
+  assert.deepEqual(result.hits[0]?.matchedQueries, [0]);
+  assert.equal(new Set(result.hits.map((hit) => hit.docId)).size, 5);
+  assert.deepEqual(store.search({ ...options, queries: ['"quorum lease"'] }).hits, []);
+});
+
+test("title fallback uses the catalog's Unicode form and shares blob reads across copies", (t) => {
+  const { dir, store } = setupSearch(t);
+  const title = "Ｓｔｒａße—Ｎｏｔｅｓ";
+  const queries = ["strasse notes", "Straße_notes", "!"] as const;
+  for (const name of ["first", "copy"]) ingestScoped(store, dir, name, "An unrelated paragraph.\n", { title });
+  const view = { scopes: ["user"], maxTier: "open" } as const;
+  assert.equal(store.catalog({ ...view, title: queries[0] }).documents.length, 2);
+  const reads: string[] = [];
+  const found = withSearchHook(
+    t,
+    "onBlobRead",
+    (hash) => reads.push(hash),
+    () => store.search({ ...view, group: "document", queries, syncIndex: false }),
+  );
+  assert.equal(found.hits.length, 1);
+  assert.equal(found.hits[0]?.also?.length, 1);
+  assert.deepEqual(found.hits[0]?.matchedQueries, [0, 1]);
+  assert.equal(reads.length, 2);
+  assert.equal(new Set(reads).size, 2);
+});
+
 test("exact full titles precede citations, survive missing chunk candidates and judge scores", async (t) => {
   const { dir, home, store } = setupSearch(t);
   const title = "Instruction-Following Evaluation for Large Language Models";
@@ -34,9 +110,38 @@ test("exact full titles precede citations, survive missing chunk candidates and 
   }
   // An earlier scope puts the 401 CJK titles ahead of the original without relying on random document IDs.
   for (let i = 0; i < 401; i++) {
-    ingestScoped(store, dir, `bilingual${i}`, "Tiny note.\n", { title: `中文资料${i}`, scope: "agent:bilingual" });
+    ingestScoped(store, dir, `bilingual${i}`, "Tiny note.\n", {
+      title: `中文资料${i} ${title} (cited)`,
+      scope: "agent:bilingual",
+    });
   }
   const query = { scopes: ["agent:bilingual", "user"], maxTier: "open", group: "document", limit: 5 } as const;
+  let stateRead = false;
+  let readsBeforeStateReturn = 0;
+  let readsWithStateUnlocked = 0;
+  using writer = new DatabaseSync(join(home, "derived", "state.db"), { timeout: 0 });
+  const stale = withSearchHook(
+    t,
+    "afterStateRead",
+    () => {
+      stateRead = true;
+    },
+    () =>
+      withSearchHook(
+        t,
+        "onBlobRead",
+        () => {
+          if (!stateRead) readsBeforeStateReturn++;
+          writer.exec("BEGIN IMMEDIATE");
+          writer.exec("ROLLBACK");
+          readsWithStateUnlocked++;
+        },
+        () => store.search({ ...query, queries: [title], syncIndex: false }),
+      ),
+  );
+  assert.equal(readsBeforeStateReturn, 0, "supplemental first-chunk reads wait for the state snapshot to return");
+  assert.equal(readsWithStateUnlocked, 2, "supplemental first-chunk text and outline reads use the Host");
+  assert.equal(stale.hits[0]?.docId, paper.docId, "over 400 partial titles cannot hide an exact match");
   for (const text of [title, "INSTRUCTION following: Evaluation, for large language models!"]) {
     for (const docKinds of [undefined, ["paper"] as const]) {
       const result = store.search({ ...query, queries: [text], ...(docKinds ? { docKinds } : {}) });
@@ -54,31 +159,6 @@ test("exact full titles precede citations, survive missing chunk candidates and 
   );
   assert.equal(store.search({ ...query, queries: ["!", title] }).hits[0]?.titleMatch, true);
   assert.equal(store.search({ ...query, queries: ["不存在", title] }).hits[0]?.docId, paper.docId);
-  let stateRead = false;
-  let readsBeforeStateReturn = 0;
-  let readsWithStateUnlocked = 0;
-  using writer = new DatabaseSync(join(home, "derived", "state.db"), { timeout: 0 });
-  withSearchHook(
-    t,
-    "afterStateRead",
-    () => {
-      stateRead = true;
-    },
-    () =>
-      withSearchHook(
-        t,
-        "onBlobRead",
-        () => {
-          if (!stateRead) readsBeforeStateReturn++;
-          writer.exec("BEGIN IMMEDIATE");
-          writer.exec("ROLLBACK");
-          readsWithStateUnlocked++;
-        },
-        () => store.search({ ...query, queries: [title] }),
-      ),
-  );
-  assert.equal(readsBeforeStateReturn, 0, "supplemental first-chunk reads wait for the state snapshot to return");
-  assert.ok(readsWithStateUnlocked >= 2, "supplemental first-chunk text and outline reads use the Host");
   assert.ok(
     store.search({ ...query, queries: [title], docKinds: ["note"] }).hits.every((hit) => hit.docId !== paper.docId),
   );
@@ -362,7 +442,7 @@ test("document lists merge identical versions but not documents sharing only a p
   }
 });
 
-test("document reranking scores the fifty documents a limit of 50 asks for, without threshold drops", async (t) => {
+test("document reranking scores the requested pool independently of the returned count", async (t) => {
   const { dir, store } = setupSearch(t);
   for (let i = 0; i < 60; i++) ingestScoped(store, dir, `doc${i}`, `lantern marker${i}\n`);
   const query = {
@@ -371,6 +451,7 @@ test("document reranking scores the fifty documents a limit of 50 asks for, with
     queries: ["lantern", "marker59"],
     group: "document",
     limit: 50,
+    rerankPool: 50,
   } as const;
   const off = fakeHost({ homeDir: dir });
   const baseline = await finishLibrarySearch(startLibrarySearch(store, { ...query, rerank: false }, off.env), off);
@@ -398,7 +479,7 @@ test("document reranking scores the fifty documents a limit of 50 asks for, with
   assert.ok("documents" in few);
   assert.equal(few.documents.length, 10);
   assert.equal(few.documents[0]?.title, last);
-  assert.equal(few.rerank.applied && few.rerank.overLimit, 10);
+  assert.equal(few.rerank.applied && few.rerank.overLimit, 40);
   const failed = fakeHost({
     homeDir: dir,
     env: TEST_RERANK_ENV,

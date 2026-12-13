@@ -21,6 +21,8 @@ import {
   isUnderFolder,
   normalizeTitle,
   onWindows,
+  registerTitleKey,
+  TITLE_KEY_SQL,
 } from "./library-filters.ts";
 import { chunkWindow } from "./library-read.ts";
 import type { IndexSnapshot } from "./observers.ts";
@@ -28,9 +30,10 @@ import { type PageSpan, pageBounds, pageBreaks, pagesOf } from "./pages.ts";
 import { rrfScore } from "./ranking.ts";
 import type { DocKind } from "./reducers/library.ts";
 import { readCursor } from "./replay.ts";
+import { candidateDepth, resultLimit, SEARCH_CANDIDATES } from "./search-budget.ts";
 import { readState } from "./state.ts";
-import { buildMatch } from "./tokenize.ts";
-import { checkLimit, checkQueryObject, isPlainObject } from "./validation.ts";
+import { libraryMatches, phrasesOnly } from "./tokenize.ts";
+import { checkQueryObject, isPlainObject } from "./validation.ts";
 import { KERNEL_MAX_DIMS } from "./vector-kernel.ts";
 import { eligibleKey, keyOf, scanVectors, type VectorKey } from "./vectors.ts";
 
@@ -39,23 +42,8 @@ export { RRF_K } from "./ranking.ts";
 /** The CLI and the MCP schema (maxItems) state this limit too. */
 export const SEARCH_MAX_QUERIES = 8;
 
-/** The MCP schema's maximum too. */
-export const SEARCH_MAX_LIMIT = 50;
-const SEARCH_DEFAULT_LIMIT = 8;
-
-/** Caps the fused candidate pool at 400, and at 450 with the semantic list. */
-export const SEARCH_PER_QUERY = 50;
-
-/**
- * On the owner's library a deep read found the answering passage among the 50 candidates for 98 of 110 questions
- * instead of 93, at about 30 ms more a search, and put two fewer among the first eight: hence only on request.
- */
-const SEARCH_PER_QUERY_DEEP = 200;
-
-/** Reranking uses the same fixed candidate cap. */
-export const SEARCH_CANDIDATES = 50;
-
 const SEARCH_MAX_ALSO = 3;
+const TITLE_FALLBACK_LIMIT = 400;
 
 /** Body terms, body pairs, heading terms, heading pairs. Evaluations import these to record the settings. */
 export const BM25_WEIGHTS: readonly [number, number, number, number] = [1.0, 1.0, 2.0, 2.0];
@@ -121,7 +109,13 @@ type SearchAlso = { docId: string; source: string };
  * dropped counts unreadable candidates. In passage mode they occupy slots without backfill; in document mode they
  * count even outside the limit. Rejected state candidates and duplicate copies are not drops.
  */
-export type SearchResult = { hits: SearchHit[]; stale: boolean; dropped: number; semantic?: SemanticReport };
+export type SearchResult = {
+  hits: SearchHit[];
+  stale: boolean;
+  dropped: number;
+  semantic?: SemanticReport;
+  moreCandidates?: true;
+};
 
 export type SemanticReport = { applied: true; candidates: number } | { applied: false; reason: string };
 
@@ -136,6 +130,7 @@ export function limitSearchResult(result: SearchResult, limit: number): SearchRe
     hits: result.hits.slice(0, slots === undefined ? limit : limit - dropped),
     stale: result.stale,
     dropped,
+    ...(result.moreCandidates && { moreCandidates: true }),
     ...(result.semantic === undefined ? {} : { semantic: result.semantic }),
   };
 }
@@ -153,7 +148,7 @@ export function storeSearch(ctx: CallContext, query: SearchQuery): SearchResult 
   ctx.observers?.search?.afterSync?.();
 
   const index = readIndex(ctx, (db) => ({
-    lists: readCandidates(db, q, onWindows(ctx)),
+    ...readCandidates(db, q, onWindows(ctx)),
     semantic: q.semantic === undefined || "skipped" in q.semantic ? null : readSemantic(db, ctx, q, q.semantic),
   }));
   ctx.observers?.search?.afterIndexRead?.();
@@ -170,7 +165,8 @@ export function storeSearch(ctx: CallContext, query: SearchQuery): SearchResult 
       : checked.kept;
   const { hits, dropped, droppedSlots } = readHits(
     ctx.paths.blobs,
-    [...kept, ...readTitleFallbacks(ctx, checked.titleFallbacks)],
+    kept,
+    checked.titleFallbacks,
     q.limit,
     q.group,
     ctx.observers?.host,
@@ -180,6 +176,7 @@ export function storeSearch(ctx: CallContext, query: SearchQuery): SearchResult 
   const stale = index.staleAgainst(checked.cursor, checked.journalId);
   const report = semanticReport(q.semantic, semantic);
   const result: SearchResult = { hits, stale, dropped, ...(report === undefined ? {} : { semantic: report }) };
+  if (index.found?.overflow) result.moreCandidates = true;
   if (q.group === undefined) unreadableSlots.set(result, droppedSlots);
   return result;
 }
@@ -210,12 +207,11 @@ const SEARCH_FIELDS: ReadonlySet<string> = new Set([
   "semantic",
 ]);
 
-/** matches holds one MATCH expression, or null, per original query. */
 type CheckedSearch = {
   titles: string[];
   scopes: string[];
   maxTier: Tier;
-  matches: (string | null)[];
+  matches: ReturnType<typeof libraryMatches>[];
   limit: number;
   docKinds: DocKind[] | undefined;
   folder: string | undefined;
@@ -226,19 +222,14 @@ type CheckedSearch = {
   semantic: QuerySemantic | undefined;
 };
 
-function checkSearchQuery(query: unknown): CheckedSearch {
-  const fields = checkQueryObject(query, SEARCH_FIELDS, "search");
-  const scopes = checkScopes(fields.scopes);
-  const maxTier = checkTier(fields.maxTier);
+export function checkSearchFields(fields: Record<string, unknown>) {
   const queries = fields.queries;
   if (!Array.isArray(queries) || queries.length < 1 || queries.length > SEARCH_MAX_QUERIES) {
     throw invalidArgument(`queries must be an array of 1 to ${SEARCH_MAX_QUERIES} strings`);
   }
-  // Array.from exposes sparse holes as undefined so buildMatch rejects them.
-  const matches = Array.from(queries as unknown[], (text) => buildMatch(text as string));
   if (fields.group !== undefined && fields.group !== "document") throw invalidArgument('group must be "document"');
-  const group = fields.group;
-  const limit = checkSearchLimit(fields.limit === undefined && group === "document" ? 20 : fields.limit);
+  const group: "document" | undefined = fields.group;
+  const limit = resultLimit(fields.limit, group);
   const docKinds = checkDocKinds(fields.docKinds);
   const reserve = fields.evalReservePerQuery;
   if (reserve !== undefined) {
@@ -247,8 +238,24 @@ function checkSearchQuery(query: unknown): CheckedSearch {
     }
     if (group !== undefined) throw invalidArgument("evalReservePerQuery is only available for passage search");
   }
-  if (fields.deep !== undefined && typeof fields.deep !== "boolean") throw invalidArgument("deep must be a boolean");
-  // Default only when undefined, so that null is refused rather than read as false.
+  const perQuery = candidateDepth(fields.deep);
+  return {
+    queries,
+    group,
+    limit,
+    docKinds,
+    folder: checkFolder(fields.folder),
+    evalReservePerQuery: reserve ?? 0,
+    perQuery,
+  };
+}
+
+function checkSearchQuery(query: unknown): CheckedSearch {
+  const fields = checkQueryObject(query, SEARCH_FIELDS, "search");
+  const scopes = checkScopes(fields.scopes);
+  const maxTier = checkTier(fields.maxTier);
+  const { queries, ...options } = checkSearchFields(fields);
+  const matches = Array.from(queries, libraryMatches);
   const syncIndex = fields.syncIndex === undefined ? true : fields.syncIndex;
   if (typeof syncIndex !== "boolean") throw invalidArgument("syncIndex must be a boolean");
   const semantic = checkSemantic(fields.semantic);
@@ -256,14 +263,9 @@ function checkSearchQuery(query: unknown): CheckedSearch {
     scopes,
     maxTier,
     matches,
-    limit,
-    docKinds,
-    folder: checkFolder(fields.folder),
-    group,
-    evalReservePerQuery: reserve ?? 0,
-    perQuery: fields.deep === true ? SEARCH_PER_QUERY_DEEP : SEARCH_PER_QUERY,
+    ...options,
     syncIndex,
-    semantic,
+    semantic: semantic && phrasesOnly(queries) ? undefined : semantic,
     titles: queries.map(normalizeTitle),
   };
 }
@@ -286,10 +288,6 @@ function checkSemantic(value: unknown): QuerySemantic | undefined {
   }
   if (!vector.every(Number.isFinite)) throw invalidArgument("semantic.vector must hold only finite numbers");
   return { model, passage, vector };
-}
-
-export function checkSearchLimit(value: unknown): number {
-  return checkLimit(value === undefined ? SEARCH_DEFAULT_LIMIT : value, SEARCH_MAX_LIMIT);
 }
 
 /**
@@ -323,12 +321,29 @@ type Candidate = {
  * counts enter SQL text. Use all/get here: run() returns last_insert_rowid, which may exceed Number's safe range after
  * FTS5 writes. Chunk IDs and offsets are safe.
  */
-function readCandidates(db: DatabaseSync, q: CheckedSearch, windows: boolean): Candidate[][] {
+function readCandidates(db: DatabaseSync, q: CheckedSearch, windows: boolean) {
   const { sql, filters } = candidateSql(q, windows);
   const statement = db.prepare(sql);
-  const lists: Candidate[][] = [];
-  for (const match of q.matches) lists.push(match === null ? [] : statement.all(match, ...filters).map(candidateOf));
-  return lists;
+  const extra = new Set<number>();
+  const lists = q.matches.map((matches) => {
+    const ranked = new Map<number, Candidate>();
+    for (const match of matches) {
+      for (const row of statement.all(match, ...filters)) {
+        const id = Number(row.chunk_id);
+        if (ranked.has(id)) continue;
+        if (ranked.size === q.perQuery) {
+          extra.add(id);
+          return [...ranked.values()];
+        }
+        ranked.set(id, candidateOf(row));
+      }
+    }
+    return [...ranked.values()];
+  });
+  if (extra.size && lists.length > 1) {
+    for (const list of lists) for (const hit of list) extra.delete(hit.chunkId);
+  }
+  return { lists, overflow: extra.size > 0 };
 }
 
 /** Filter before LIMIT, so an ineligible earlier match cannot suppress a valid later one. bm25: lower is better. */
@@ -344,7 +359,7 @@ function candidateSql(q: CheckedSearch, windows: boolean): { sql: string; filter
    AND ${eligible}
  ORDER BY score, c.chunk_id
  LIMIT ?`;
-  return { sql, filters: [...params, q.perQuery] };
+  return { sql, filters: [...params, q.perQuery + 1] };
 }
 
 /**
@@ -488,6 +503,8 @@ type Checked = { cursor: IndexSnapshot; journalId: string; kept: Kept[]; titleFa
  * still filtered by the old ones. Catching up writes state.db.
  */
 function checkAgainstState(ctx: CallContext, q: CheckedSearch, fused: readonly Fused[]): Checked {
+  const titles = q.group === "document" ? [...new Set(q.titles.filter(Boolean))] : [];
+  if (titles.length) registerTitleKey(ctx.state);
   return readState(ctx, (state) => {
     const head = readCursor(state);
     if (head === null) throw new InternalError("the projector left no cursor in state.db");
@@ -516,53 +533,36 @@ function checkAgainstState(ctx: CallContext, q: CheckedSearch, fused: readonly F
       kept.push({
         ...item,
         doc: { ...doc, textHash: doc.textHash, outlineHash: doc.outlineHash },
-        ...(q.group === "document" && q.titles.includes(normalizeTitle(doc.title))
-          ? { titleMatch: true as const }
-          : {}),
+        ...(titles.length && titles.includes(normalizeTitle(doc.title)) ? { titleMatch: true as const } : {}),
       });
     }
-    if (q.group === "document" && q.titles.some(Boolean)) {
-      // Only non-ASCII queries need the extra compatibility and case checks.
-      const patterns = q.titles.filter(Boolean).map((title) => `%${title.split(" ").join("%")}%`);
-      const likeSql = patterns.map(() => "lower(title) LIKE ?").join(" OR ");
-      const includeNonAscii = q.titles.some((title) => /[^ -~]/u.test(title));
+    if (titles.length) {
+      const present = new Set(kept.map(({ candidate: c }) => `${c.scope}\u0000${c.docId}`));
       const folder = q.folder === undefined ? null : folderCondition("source", q.folder, onWindows(ctx));
       const rows = state
         .prepare(
-          `SELECT scope, doc_id, title FROM documents WHERE max_tier = ? AND deleted = 0
+          `SELECT scope, doc_id FROM documents WHERE max_tier = ? AND deleted = 0
          AND scope IN (${placeholders(q.scopes.length)})
          ${q.docKinds === undefined ? "" : `AND doc_kind IN (${placeholders(q.docKinds.length)})`}
          ${folder === null ? "" : `AND ${folder.sql}`}
-         AND (${likeSql}${includeNonAscii ? " OR title GLOB '*[^ -~]*'" : ""})
-         ORDER BY (${likeSql}) DESC, scope, doc_id LIMIT ?`,
+         AND ${TITLE_KEY_SQL}(title) IN (${placeholders(titles.length)})
+         ORDER BY scope, doc_id LIMIT ?`,
         )
-        .all(
-          q.maxTier,
-          ...q.scopes,
-          ...(q.docKinds ?? []),
-          ...(folder?.params ?? []),
-          ...patterns,
-          ...patterns,
-          SEARCH_MAX_QUERIES * SEARCH_PER_QUERY,
-        );
+        .all(q.maxTier, ...q.scopes, ...(q.docKinds ?? []), ...(folder?.params ?? []), ...titles, TITLE_FALLBACK_LIMIT);
       for (const row of rows) {
-        if (!q.titles.includes(normalizeTitle(String(row.title)))) continue;
         const scope = String(row.scope);
         const docId = String(row.doc_id);
-        const existing = kept.filter((item) => item.candidate.scope === scope && item.candidate.docId === docId);
-        if (existing.length > 0) {
-          for (const item of existing) item.titleMatch = true;
-          continue;
-        }
+        if (present.has(`${scope}\u0000${docId}`)) continue;
         const doc = lookup(scope, docId);
         if (!doc?.currentVersion || !doc.textHash || !doc.outlineHash) continue;
+        const titleKey = normalizeTitle(doc.title);
         const textHash = doc.textHash;
         const outlineHash = doc.outlineHash;
         titleFallbacks.push({
           candidate: { chunkId: -1, scope, docId, version: doc.currentVersion, textHash, outlineHash },
           doc: { ...doc, textHash, outlineHash },
           score: 0,
-          matchedQueries: q.titles.flatMap((title, i) => (title === normalizeTitle(doc.title) ? [i] : [])),
+          matchedQueries: q.titles.flatMap((title, i) => (title === titleKey ? [i] : [])),
           titleMatch: true,
         });
       }
@@ -591,21 +591,6 @@ function reservePerQuery(kept: readonly Kept[], queryCount: number, slots: numbe
     pool.add(item);
   }
   return [...kept.filter((item) => pool.has(item)), ...kept.filter((item) => !pool.has(item))];
-}
-
-function readTitleFallbacks(ctx: CallContext, fallbacks: readonly TitleFallback[]): Kept[] {
-  const { blobs } = ctx.paths;
-  const host = ctx.observers?.host;
-  return fallbacks.flatMap((fallback) => {
-    const { textHash, outlineHash } = fallback.candidate;
-    const first = attempt(() =>
-      firstDocumentChunk(
-        readBlob(blobs, textHash, host),
-        parseOutline(decodeStrict(readBlob(blobs, outlineHash, host))),
-      ),
-    );
-    return first ? [{ ...fallback, candidate: { ...fallback.candidate, ...first } }] : [];
-  });
 }
 
 /** LEFT JOIN keeps the document row so verification can reject a missing version explicitly. */
@@ -642,6 +627,7 @@ function documentLookup(state: DatabaseSync, maxTier: Tier): (scope: string, doc
 function readHits(
   blobs: string,
   kept: readonly Kept[],
+  fallbacks: readonly TitleFallback[],
   limit: number,
   group?: "document",
   host?: Pick<Host, "storeIO">,
@@ -656,6 +642,7 @@ function readHits(
   const hits: SearchHit[] = [];
   const droppedSlots: number[] = [];
   let dropped = 0;
+  const textOf = (doc: Kept["doc"]) => remember(texts, doc.textHash, () => cachedBlob(blobs, doc.textHash, host));
   const outlineOf = (doc: Kept["doc"]) =>
     remember(outlines, doc.outlineHash, () => cachedOutline(cachedBlob(blobs, doc.outlineHash, host)));
   const pathOf = ({ candidate, doc }: Kept) => {
@@ -664,9 +651,19 @@ function readHits(
       ? null
       : remember(headings, `${doc.outlineHash} ${candidate.section}`, () => headingPath(outline, candidate.section));
   };
+  function* withTitles() {
+    yield* kept;
+    for (const fallback of fallbacks) {
+      const text = textOf(fallback.doc);
+      const outline = outlineOf(fallback.doc);
+      if (!text || !outline) continue;
+      const first = attempt(() => firstDocumentChunk(text.bytes, outline));
+      if (first) yield { ...fallback, candidate: { ...fallback.candidate, ...first } };
+    }
+  }
   function* candidates() {
     const references: Kept[] = [];
-    for (const item of kept) {
+    for (const item of withTitles()) {
       if (pathOf(item)?.some(isReferenceHeading)) references.push(item);
       else yield item;
     }
@@ -677,7 +674,7 @@ function readHits(
     const { candidate, score, doc, matchedQueries } = item;
     const full = group === undefined && hits.length + dropped >= limit;
     if (full && checked >= SEARCH_CANDIDATES) break;
-    const blob = remember(texts, doc.textHash, () => cachedBlob(blobs, doc.textHash, host));
+    const blob = textOf(doc);
     const text = blob?.bytes ?? null;
     const path = pathOf(item);
     const body = text === null ? null : attempt(() => sliceText(text, candidate.start, candidate.end));
@@ -721,7 +718,7 @@ function readHits(
       text: first?.hit.text ?? body,
       score,
       matchedQueries,
-      ...(item.titleMatch && normalizeTitle(doc.title) !== "" ? { titleMatch: true as const } : {}),
+      ...(item.titleMatch ? { titleMatch: true as const } : {}),
       ...(item.semantic ? { semantic: true as const } : {}),
     };
     if (blob !== null && hasPages(doc.extractor)) {

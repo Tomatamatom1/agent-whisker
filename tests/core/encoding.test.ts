@@ -432,7 +432,6 @@ test("text and field sizes stay inside the encoding's limits", () => {
   assert.throws(() => docVersion(H3.toUpperCase(), H2, H3, "markdown@1"), invalid);
 });
 
-// The public entry retains evidence APIs and shared predicates but omits removed maintenance tools and internal transaction helpers.
 test("the public entry exposes only the implemented part of the spec's interface", () => {
   assert.deepEqual(
     Object.keys(publicApi).sort(),
@@ -451,9 +450,12 @@ test("the public entry exposes only the implemented part of the spec's interface
       "GREP_MAX_CONTEXT",
       "HARNESSES",
       "HARNESS_NAMES",
+      "IMAGE_EXTENSIONS",
       "INGEST_EXTENSIONS",
       "POPPLER_NEEDED",
+      "RERANK_DEFAULT_POOL",
       "RERANK_ENV",
+      "SEARCH_CANDIDATES",
       "SEARCH_MAX_LIMIT",
       "SEARCH_MAX_QUERIES",
       "SESSION_MAX_QUERIES",
@@ -462,6 +464,8 @@ test("the public entry exposes only the implemented part of the spec's interface
       "StoreError",
       "agentsSetting",
       "atomicTempTarget",
+      "canEmbedLibraryQuery",
+      "candidateDepth",
       "checkNotExcluded",
       "cjkCoverage",
       "embedSettings",
@@ -480,12 +484,14 @@ test("the public entry exposes only the implemented part of the spec's interface
       "isErrno",
       "isPlainObject",
       "isoTime",
+      "keywordCoverage",
       "markSource",
       "nudgePath",
       "nudgeStore",
       "onDiskPath",
       "oneLine",
       "openStore",
+      "passagePreview",
       "pdftotextMaker",
       "prepareSemantic",
       "probeEmbed",
@@ -498,6 +504,8 @@ test("the public entry exposes only the implemented part of the spec's interface
       "rebuildDerived",
       "reclassifyDocumentKinds",
       "resolveHome",
+      "resultLimit",
+      "scoringLimit",
       "sessionRoots",
       "sessionSource",
       "sourceMarks",
@@ -508,6 +516,7 @@ test("the public entry exposes only the implemented part of the spec's interface
       "systemHost",
       "tierOfId",
       "unreadSessions",
+      "validOcrLang",
       "validateExtractFields",
       "vectorFit",
       "writeFileAtomic",

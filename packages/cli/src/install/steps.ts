@@ -223,6 +223,7 @@ type Checked = {
   caution?: string;
   applied?: string;
   unitOff?: true;
+  unitUncertain?: boolean;
 };
 
 type Step = {
@@ -230,7 +231,7 @@ type Step = {
   deps: readonly StepId[];
   hasAction: boolean;
   program?: Harness;
-  check(s: StepContext, done: (id: StepId) => boolean, gives: (id: StepId) => boolean): Checked;
+  check(s: StepContext, done: (id: StepId) => boolean, gives: (id: StepId) => boolean | undefined): Checked;
 };
 
 export const PROGRAMS: readonly string[] = [...CLIENTS.map((row) => row.program), MAGPIE, HERDR_TUI, HERDR_APP];
@@ -602,7 +603,7 @@ const STEPS: readonly Step[] = [
       const plan = [install];
       const run = () => runCommands(host, plan);
       const look = lookPiPackage(host);
-      if (look.kind === "unknown") return { ok: false, detail: look.why, plan, refusal: null, run };
+      if (look.kind === "unknown") return { ok: false, detail: look.why, plan: [], refusal: CHECK_UNFINISHED };
       if (look.kind === "none") {
         return { ok: false, detail: `pi does not have the package ${PI_EXTENSION_DIR}`, plan, refusal: null, run };
       }
@@ -613,6 +614,7 @@ const STEPS: readonly Step[] = [
       if (look.kind === "older") {
         return {
           ok: false,
+          unitUncertain: true,
           detail: `pi has an older copy of the extension from ${look.source}; ${none}`,
           plan: [],
           refusal: `update it with: ${shellLine([PI_PROGRAM, "update", look.source])}`,
@@ -620,6 +622,7 @@ const STEPS: readonly Step[] = [
       }
       return {
         ok: false,
+        unitUncertain: true,
         detail: piTwiceText(look.sources),
         plan: [],
         refusal: `install removes no pi package; keep one copy, for example: ${look.remove.join("; ")}`,
@@ -720,6 +723,7 @@ const STEPS: readonly Step[] = [
       if (look.kind === "elsewhere") {
         return {
           ok: false,
+          unitUncertain: true,
           detail: codexElsewhere(look.installs),
           plan: [],
           refusal: `install does not replace or remove a plugin: for this checkout's, run ${codexRemoves(look.installs)}, then ${again}`,
@@ -727,7 +731,10 @@ const STEPS: readonly Step[] = [
       }
       if (!look.enabled) return { ok: true, detail: codexDisabled(look.version, wanted), ...NO_ACTION, unitOff: true };
       if (look.version === wanted) return { ok: true, detail: codexHas(look.version), ...NO_ACTION };
-      return action(`${codexHas(look.version)}, and this checkout's is ${wanted}`, [[...PLUGIN_ADD]]);
+      return {
+        ...action(`${codexHas(look.version)}, and this checkout's is ${wanted}`, [[...PLUGIN_ADD]]),
+        unitUncertain: true,
+      };
     },
   },
   {
@@ -755,12 +762,20 @@ const STEPS: readonly Step[] = [
       }
       if (look.kind === "older") {
         const kept = look.enabled ? "" : "; it stays disabled";
-        return { ok: false, detail: `${agyOlder(look.version)}${kept}`, plan, refusal: null, run };
+        return {
+          ok: false,
+          detail: `${agyOlder(look.version)}${kept}`,
+          plan,
+          refusal: null,
+          run,
+          unitUncertain: look.enabled,
+        };
       }
       return {
         ok: false,
         detail: look.why,
         plan: [],
+        unitUncertain: true,
         refusal: AGY_OTHER_FIX,
       };
     },
@@ -1307,6 +1322,7 @@ function dshPluginCheck(s: StepContext): Checked {
       ]),
       plan: [],
       refusal: null,
+      unitUncertain: own.row !== null,
       run: () => replaceHomeLayer(root, homeLayerText(own.argv, want)),
       applied: DSH_RESTART,
     };
@@ -1325,6 +1341,7 @@ function dshPluginCheck(s: StepContext): Checked {
     ok: false,
     detail: joinParts([what, extra]),
     plan: [],
+    unitUncertain: row !== null && !row.disabled,
     refusal: `${why}: ${fix}`,
   };
 }
@@ -1338,16 +1355,19 @@ function rulesCheck(
   row: (typeof CLIENTS)[number],
   spot: RuleSpot | null,
   done: (id: StepId) => boolean,
-  gives: (id: StepId) => boolean,
+  gives: (id: StepId) => boolean | undefined,
 ): Checked {
   const gate = programGate(s, row.program, programAbsent(row.program));
   if (gate !== null) return gate;
+  const supplied = gives(row.unit.step);
+  if (supplied === undefined)
+    return { ok: false, detail: unitTexts.uncertain(row.name, row.unit), plan: [], refusal: CHECK_UNFINISHED };
   if (spot === null) {
-    const plugin = gives("claude-plugin") ? "on" : done("claude-plugin") ? "off" : "none";
+    const plugin = supplied ? "on" : done("claude-plugin") ? "off" : "none";
     return { ok: true, detail: claudeNoRule(plugin), ...NO_ACTION };
   }
   const host = s.ctx.host;
-  if (gives(row.unit.step)) {
+  if (supplied) {
     const lead = unitTexts.gives(row.name, row.unit);
     const found = planRemoval(host, spot);
     if (found.kind === "none") return { ok: true, detail: lead, ...NO_ACTION };
@@ -1454,12 +1474,12 @@ function herdrModCheck(s: StepContext): Checked {
 /** Does not throw: errors from checks and actions become the step's message. */
 export function runSteps(s: StepContext, named: ReadonlySet<StepId>): StepReport[] {
   const final = new Map<StepId, StepStatus>();
-  const on = new Set<StepId>();
+  const on = new Map<StepId, boolean>();
   const reports: StepReport[] = [];
   for (const step of STEPS) {
-    const { report, unitOff } = runStep(step, s, named, final, on);
+    const { report, supplies } = runStep(step, s, named, final, on);
     final.set(step.id, report.status);
-    if (passed(report.status) && !unitOff) on.add(step.id);
+    if (supplies !== undefined) on.set(step.id, supplies);
     reports.push(report);
   }
   return reports;
@@ -1472,9 +1492,13 @@ function runStep(
   s: StepContext,
   named: ReadonlySet<StepId>,
   final: Map<StepId, StepStatus>,
-  on: ReadonlySet<StepId>,
-): { report: StepReport; unitOff: boolean } {
-  const report = (made: StepReport, unitOff = false) => ({ report: made, unitOff });
+  on: ReadonlyMap<StepId, boolean>,
+): { report: StepReport; supplies: boolean | undefined } {
+  let uncertain = false;
+  const report = (made: StepReport, unitOff = false) => ({
+    report: made,
+    supplies: uncertain ? undefined : passed(made.status) && !unitOff,
+  });
   const { id } = step;
   // A program that is off: its steps run nothing, checked before anything else.
   if (step.program !== undefined && isOff(s.ctx.agents, step.program)) {
@@ -1486,9 +1510,10 @@ function runStep(
     });
   }
   const done = (other: StepId) => passed(final.get(other));
-  const gives = (other: StepId) => on.has(other);
+  const gives = (other: StepId) => on.get(other);
   const first = notOnWindows(s.ctx.host, id) ?? safeCheck(step, s, done, gives);
   if (first.ok) return report({ id, status: "ok", detail: first.detail, commands: [] }, first.unitOff === true);
+  uncertain = first.refusal === CHECK_UNFINISHED || first.unitUncertain === true;
   if (!step.hasAction) return report({ id, status: "manual", detail: first.detail, commands: [] });
   if (!named.has(id)) return report({ id, status: "pending", detail: pendingDetail(id, first), commands: first.plan });
   // A program this run's list turns on, which the launcher still leaves off, is set up once wrapper has written it.
@@ -1516,6 +1541,7 @@ function runStep(
     });
   }
   let ran: string[][];
+  uncertain = true;
   try {
     ran = first.run();
   } catch (error) {
@@ -1528,6 +1554,7 @@ function runStep(
   }
   const second = safeCheck(step, s, done, gives);
   if (second.ok) {
+    uncertain = false;
     const detail = joinParts([second.detail, first.applied ?? ""]);
     return report({ id, status: "applied", detail, commands: ran }, second.unitOff === true);
   }
@@ -1550,7 +1577,12 @@ function pendingDetail(id: StepId, checked: Checked): string {
   ]);
 }
 
-function safeCheck(step: Step, s: StepContext, done: (id: StepId) => boolean, gives: (id: StepId) => boolean): Checked {
+function safeCheck(
+  step: Step,
+  s: StepContext,
+  done: (id: StepId) => boolean,
+  gives: (id: StepId) => boolean | undefined,
+): Checked {
   try {
     return step.check(s, done, gives);
   } catch (error) {

@@ -189,7 +189,6 @@ test("source must be a relative path with / separators and no . or .. segments",
 
 // Extractor selection
 
-// Map .md and .markdown to markdown@1 and .txt to text@1 using ASCII case folding; reject other formats with UnsupportedFormat.
 test("the extractor is chosen by extension, ignoring ASCII case", () => {
   const cases: [string, string][] = [
     ["a.md", "markdown@1"],
@@ -248,6 +247,14 @@ test("each extension and name belongs to one row, and what is derived from the t
     { program: "pdftotext", versionFlag: "-v", missing: ".pdf files cannot be ingested" },
     { program: "qpdf", versionFlag: "--version", missing: "PDF files are ingested without sections" },
     { program: "pandoc", versionFlag: "--version", missing: ".docx files cannot be ingested", oldest: "2.15" },
+    {
+      program: process.platform === "win32" ? "python" : "python3",
+      versionFlag: "--version",
+      missing: "spreadsheet ingestion is unavailable",
+      oldest: "3.8",
+    },
+    { program: "tesseract", versionFlag: "--version", missing: "image and PDF OCR are unavailable" },
+    { program: "pdftoppm", versionFlag: "-v", missing: "scanned PDF pages cannot be recognized" },
   ]);
   // Stored names no row has, and documents without a version, get neither pages nor the index view.
   assert.equal(hasPages(null), false);
@@ -639,7 +646,7 @@ for (const extension of ["pdf", "docx"]) {
       rmSync(blobPath(join(home, "truth", "blobs"), missing));
       const before = calls;
       assert.equal(store.ingestFile(input, converters).version, added.version);
-      assert.equal(calls, before + coldCalls);
+      assert.equal(calls, before + coldCalls - (extension === "pdf" ? 1 : 0), "reuse the Host’s Poppler version probe");
       assert.ok(store.blobs.has(missing));
     }
     const moved = join(dirname(path), `moved.${extension}`);

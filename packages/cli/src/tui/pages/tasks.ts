@@ -65,7 +65,11 @@ export function taskListRows(model: Model, width: number, height: number, nowMs:
   const page = model.tasks;
   if (page.error !== null) return [noteRow(model.t("tasksNoTaskstate", page.error))];
   if (page.list === null) return [noteRow(model.t("loading"))];
-  if (page.list.length === 0) return [noteRow(model.t("tasksNone"))];
+  if (page.list.length === 0)
+    return [
+      noteRow(model.t("tasksNone")),
+      noteRow(model.t(model.store?.initialised === false ? "startInit" : "tasksFirst")),
+    ];
   const count = (state: string) => page.list?.filter((task) => task.state === state).length ?? 0;
   const head = line(` ${model.t("tasksSummary", count("open") + count("held"), count("parked"), count("closed"))}`, {
     dim: true,

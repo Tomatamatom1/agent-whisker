@@ -638,7 +638,7 @@ test("a pool past 20 goes in batches, and a later batch that fails leaves its ca
     return { content: answerBy(view, markers[0] ?? "none", 0, Object.fromEntries(markers.map((name) => [name, 80]))) };
   };
   const remote = chatHost(dir, chatFetch(scored));
-  const result = await passages(store, remote, { limit: 45 });
+  const result = await passages(store, remote, { limit: 45, rerankPool: 45 });
   assert.deepEqual(
     remote.fetches.map((sent) => viewOf(sent.body).tags.length),
     [20, 20, 5],
@@ -659,14 +659,14 @@ test("a pool past 20 goes in batches, and a later batch that fails leaves its ca
     chatFetch(() => ({ status: 400 })),
     local,
   );
-  assert.equal((await passages(store, down, { limit: 45 })).rerank.applied, false);
+  assert.equal((await passages(store, down, { limit: 45, rerankPool: 45 })).rerank.applied, false);
   assert.equal(down.fetches.length, 1);
   const half = chatHost(
     dir,
     chatFetch((view, nth) => (nth === 0 ? scored(view) : { status: 400 })),
     local,
   );
-  const kept = await passages(store, half, { limit: 45 });
+  const kept = await passages(store, half, { limit: 45, rerankPool: 45 });
   assert.equal(half.fetches.length, 2);
   assert.equal(kept.rerank.applied && kept.rerank.candidates, 20);
   assert.equal(kept.rerank.applied && kept.rerank.unsent, 25);

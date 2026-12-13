@@ -11,16 +11,14 @@ plugin does once `agent-whisker install --apply dsh-plugin` has added it. Where 
 
 ## Before the work
 
-1. If the work continues the task shown at session start, the session is already attached. A new main session
-   automatically takes the sole recent, non-parked task worked on nearby or explicitly held for handoff. If several
-   match, pick the right one with `taskstate attach <T>`. For new work, `taskstate open "<goal>"` prints the new
-   task id (T…) and attaches this session to it instead.
-   The view's "Sessions that wrote to this task" line names earlier sessions by the ids their programs gave
-   them, which agent-whisker's `session_read`, where that server is connected, opens as a session's native id.
-2. Read existing expectations before adding one. For a new outcome the user requested, run `taskstate expect "<text>"`
-   before implementation. Describe the outcome in their words, not your plan.
-3. Add `--core` only for an effect the user asked for. Not for your own sub-steps, refactors or nice-to-haves.
-4. If the user stated no outcome, ask or continue without one. Do not invent an expectation to justify a check.
+1. For a new change, run `taskstate open "goal" --expect "user outcome"` before editing. Repeat
+   `--expect` for each distinct result the user requested. This prints the task ID followed by the core
+   expectation IDs in order. A question or read-only investigation alone needs no new task.
+2. For a continuation, reuse the current task if it fits or run `taskstate attach <T>` for an offered task.
+   Check the existing expectations before adding one with `taskstate expect "text" --core`. Describe user
+   outcomes in their words. Keep implementation steps out of core expectations.
+3. If the goal is known but the outcome is unclear, use `taskstate open "goal"` or continue without an
+   expectation. The task view lists earlier sessions by native ID for `session_read`.
 
 ## During the work
 
@@ -106,7 +104,7 @@ needs none of this: Claude Code reports its end.
 
 ## Commands
 
-    taskstate open "<goal>" | attach <T> | close <T>
+    taskstate open "<goal>" [--expect "<outcome>"]... | attach <T> | close <T>   (after user agreement)
     taskstate park <T> | unpark <T> | hold [<T>]
     taskstate expect "<text>" [--core]
     taskstate withdraw <E> --reason "<the user's words>" [--by <E'>]
@@ -117,5 +115,5 @@ needs none of this: Claude Code reports its end.
     taskstate gap "<text>" [--check "<proposed command>"]                                    (review)
 
 For writes that take `--task <T>`, omitting it selects the task this session is attached to, else the only
-non-parked open task if the command runs in the directory that task was opened in or below it, else the command fails
-and lists the open tasks.
+non-parked open task if the command runs in its directory or below it within the same Git worktree. Otherwise the
+command fails and lists the open tasks.

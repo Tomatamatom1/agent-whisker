@@ -295,7 +295,7 @@ test("a prompt naming a file an earlier main session touched points to it when n
   assert.deepEqual(answer.pair, [path, path]);
   assert.match(
     answer.line,
-    /^agent-whisker has 1 earlier session referencing "packages\/core\/src\/vectors\.ts" \(latest match: \d{4}-\d{2}-\d{2}\)\. Search: search \{"queries":\["packages\/core\/src\/vectors\.ts"\],"file":"packages\/core\/src\/vectors\.ts","role":"all","except_session":"current"\}$/,
+    /^agent-whisker has 1 earlier session referencing "packages\/core\/src\/vectors\.ts" \(latest match: \d{4}-\d{2}-\d{2}\)\. Search: search \{"query":"packages\/core\/src\/vectors\.ts","file":"packages\/core\/src\/vectors\.ts","role":"all","except_session":"current"\}$/,
   );
   const printed = /\. Search: search (\{.*\})$/u.exec(answer.line)?.[1];
   assert.ok(printed !== undefined, `the line ends with the call's arguments: ${answer.line}`);

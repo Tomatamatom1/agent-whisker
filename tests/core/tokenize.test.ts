@@ -12,11 +12,29 @@ import {
   allWordsMatch,
   buildMatch,
   cjkCoverage,
+  libraryMatches,
   MAX_QUERY_BYTES,
   MAX_QUERY_UNITS,
   queryWords,
   tokenizeForIndex,
 } from "../../packages/core/src/tokenize.ts";
+
+test("a whole quoted query requires adjacent tokens in order, including CJK and stop words", () => {
+  const fts = ftsTable();
+  try {
+    const one = fts.add({ body: "To be or not to be. 同步协议v2。 parseHTTPResponse" });
+    const two = fts.add({ body: "be to or not to be. 协议同步v2。 parse_http_response" });
+    fts.add({ body: "to sometimes be. 同步 其他 协议v2。 parse HTTP unrelated response" });
+    for (const query of ['"to be or"', "“同步协议v2”", '"同步协议"']) assert.deepEqual(fts.match(expr(query)), [one]);
+    for (const word of ["parseHTTPResponse", "parse_http_response"])
+      assert.deepEqual(fts.match(expr(word)), [one, two]);
+    assert.deepEqual(fts.match(expr('"parseHTTPResponse"')), [one]);
+    assert.deepEqual(fts.match(expr('"parse_http_response"')), [two]);
+    assert.deepEqual(fts.match(expr('"be OR impossible*"')), []);
+  } finally {
+    fts.close();
+  }
+});
 
 test("English questions match their content words without changing literal or technical searches", () => {
   const words = (query: string) => queryWords(query).map(({ word }) => word);
@@ -224,6 +242,23 @@ test("question fillers drop only when there is content; HMM determiner stems rem
   }
 });
 
+test("a compound prefers one run of both words and characters, without narrowing the fallback", () => {
+  const fts = ftsTable();
+  try {
+    const wrapped = fts.add({ body: "查看访问控制\n列表权限" });
+    const across = fts.add({ body: "检查访问控制。列表中没有错误" });
+    const apart = fts.add({ body: "检查访问控制的列表权限" });
+    for (const query of ["访问控制列表", "“访问控制列表”"]) {
+      const [preferred, fallback] = libraryMatches(query);
+      assert.ok(preferred && fallback);
+      assert.deepEqual(fts.match(preferred), [wrapped]);
+      assert.deepEqual(fts.match(fallback), query.startsWith("“") ? [wrapped, across] : [wrapped, across, apart]);
+    }
+  } finally {
+    fts.close();
+  }
+});
+
 test("a word phrase crosses a PDF soft wrap but not punctuation or paragraph breaks", () => {
   const fts = ftsTable();
   try {
@@ -289,8 +324,7 @@ test("full-width, case and diacritics do not matter", () => {
 
 // Check validation/length, NFKC/NUL replacement, whitespace blocks and CJK/non-CJK runs,
 // ordered deduplication, the 64-unit cap, and OR joining.
-// Quotes, parentheses, OR, and stars must not alter structure. Verify literal expected expressions,
-// execute adversarial queries to check phrase/OR rather than prefix semantics, then validate and execute seeded random queries.
+// Embedded quotes and operators stay literal.
 test("a query becomes units by the table and is safe as a MATCH expression", () => {
   assert.equal(MAX_QUERY_BYTES, 1024);
   assert.equal(MAX_QUERY_UNITS, 64);

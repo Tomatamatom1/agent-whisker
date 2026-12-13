@@ -2,8 +2,9 @@
 // pi awaits every handler in turn with no timeout, and a throw in tool_call blocks the call: handlers never throw or
 // reject, and every child has a bound past which it is killed and its answer dropped.
 import { type ChildProcess, type SpawnOptions, spawn } from "node:child_process";
-import { readdirSync } from "node:fs";
-import { win32 } from "node:path";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, join, win32 } from "node:path";
 
 const NAME = "agent-whisker";
 
@@ -193,17 +194,21 @@ type Answer =
 
 type Where = { sessionId: string; cwd: string };
 
-/**
- * views chains every view the session asked taskstate for, so that a later answer never lands before an earlier one, and
- * a run waits for those started before it.
- */
-type Session = { where: Where; text: Promise<string>; view: string; views: Promise<void> };
+type ViewSource = { log: string; binding: string; task: string | null; auto: boolean };
+type Session = { where: Where; text: Promise<string>; view: string; views: Promise<void>; source?: ViewSource };
 
 /**
  * The factory only registers, and starts no process, timer or read, since pi may call it only to list extensions.
  * /agent-whisker replies with identifiers and counts, never a project's name or a document's title.
  */
-export function createExtension(deps: ExtensionDeps): (pi: PiLike) => void {
+export function createExtension(options: Partial<ExtensionDeps> = {}): (pi: PiLike) => void {
+  const deps: ExtensionDeps = {
+    launcher: NAME,
+    taskstate: "taskstate",
+    env: process.env,
+    limits: { check: 5_000, command: 10_000, hook: 5_000, wait: 30_000, stop: 5_000 },
+    ...options,
+  };
   return (pi) => {
     let startNoticeUsed = false;
     // A session_start replaces it, so an earlier session's late answers land in an object no handler reads any more.
@@ -237,7 +242,9 @@ export function createExtension(deps: ExtensionDeps): (pi: PiLike) => void {
       if (current === null) return;
       try {
         const text = await current.text;
+        current.views = current.views.then(() => takeView(deps, current, "prompt"));
         await current.views;
+        if (current !== session) return;
         const { sections } = event.systemPromptOptions;
         if (text !== "") sections[SECTION] = text;
         if (current.view !== "") sections[TASK_SECTION] = current.view;
@@ -251,7 +258,7 @@ export function createExtension(deps: ExtensionDeps): (pi: PiLike) => void {
     pi.on("agent_settled", async () => {
       await nudge(deps);
       const current = session;
-      if (current !== null) current.views = current.views.then(() => takeView(deps, current));
+      if (current !== null) current.views = current.views.then(() => takeView(deps, current, "settled"));
     });
     pi.on("session_shutdown", async () => {
       waits.end();
@@ -463,24 +470,64 @@ function openSession(deps: ExtensionDeps, ctx: PiContext): Session | null {
     out.trimEnd(),
   );
   const session: Session = { where, text, view: "", views: Promise.resolve() };
-  session.views = takeView(deps, session);
+  session.views = takeView(deps, session, "start");
   return session;
 }
 
-/**
- * Every answer is the whole view, at each run's end as at the start, and pi sends it again only when it changed. A
- * child that fails, is killed or is missing keeps the view the session had.
- */
-async function takeView(deps: ExtensionDeps, session: Session): Promise<void> {
-  const input = hookInput("SessionStart", session.where);
-  const answer = await run(deps.taskstate, ["hook", "session-start", "pi"], {
-    env: deps.env,
-    input,
-    ms: deps.limits.hook,
-  });
-  if (answer.kind !== "exited" || answer.code !== 0) return;
+function fileStamp(file: string, maxBytes = Number.POSITIVE_INFINITY): string {
+  const s = statSync(file, { bigint: true, throwIfNoEntry: false });
+  if (!s?.isFile() || s.size > maxBytes) return "";
+  return `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`;
+}
+
+function viewSource({ env }: ExtensionDeps, session: Session): ViewSource | undefined {
+  const id = session.where.sessionId;
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)) return;
+  try {
+    const given = env.AGENT_WHISKER_TASK_HOME ?? "";
+    const user = env[process.platform === "win32" ? "USERPROFILE" : "HOME"];
+    const home = isAbsolute(given) ? given : join(user || homedir(), ".local", "state", "agent-whisker-task");
+    const log = join(home, "state.jsonl");
+    const file = join(home, "sessions", `${id}.json`);
+    const state = `${log}:${fileStamp(log)}`;
+    const binding = fileStamp(file, MAX_ANSWER_BYTES);
+    if (session.source?.log === state && session.source.binding === binding) return session.source;
+    const data = binding && parseLine(readFileSync(file, "utf8"));
+    const task = isRecord(data) && typeof data.task === "string" ? data.task : null;
+    return { log: state, binding, task, auto: isRecord(data) && data.auto === true };
+  } catch {
+    return;
+  }
+}
+
+async function takeView(
+  deps: ExtensionDeps,
+  session: Session,
+  phase: "start" | "settled" | "prompt" | "retry",
+  ms = deps.limits.hook,
+): Promise<void> {
+  const before = viewSource(deps, session);
+  if (phase === "prompt" && (!before || before === session.source)) return;
+  const input = hookInput("SessionStart", session.where, phase === "start" ? {} : { taskstate_refresh: true });
+  const deadline = performance.now() + ms;
+  const answer = await run(deps.taskstate, ["hook", "session-start", "pi"], { env: deps.env, input, ms });
+  // A missing hook at startup must not hold the first prompt twice.
+  if (answer.kind !== "exited" || answer.code !== 0) {
+    if (phase === "start" && before) session.source = before;
+    return;
+  }
+  if (before) session.source = before;
   const view = hookAnswer(answer.stdout)?.additionalContext;
   session.view = typeof view === "string" ? view : "";
+  const after = viewSource(deps, session);
+  if (!before || !after || before === after) return;
+  // The hook rewrites its binding, sometimes adopting a task. A concurrent journal write or explicit attach still counts.
+  if (before.log === after.log && (before.task === after.task || after.auto || (!after.task && !session.view))) {
+    session.source = after;
+  } else if (phase === "prompt") {
+    const remaining = Math.floor(deadline - performance.now());
+    if (remaining > 0) await takeView(deps, session, "retry", remaining);
+  }
 }
 
 /** Never rejects: pi blocks a call whose handler throws. */
@@ -731,15 +778,4 @@ function notify(ctx: PiContext, notice: { message: string; type: "info" | "warni
   }
 }
 
-/**
- * The start check waits 5 seconds: `nudge --json` does not wait for the store's maintenance lock, and 5 seconds is what
- * the Claude Code plugin's hooks get. /agent-whisker waits 10: `status --json` may wait 5 seconds for a database lock
- * held by maintenance. A wait's child is killed 30 seconds past its own --timeout, whose own bound is that timeout plus
- * one poll, which for --new may wait 5 seconds for a lock.
- */
-export default createExtension({
-  launcher: NAME,
-  taskstate: "taskstate",
-  env: process.env,
-  limits: { check: 5_000, command: 10_000, hook: 5_000, wait: 30_000, stop: 5_000 },
-});
+export default createExtension();

@@ -66,6 +66,7 @@ const IGNORED_BECAUSE: Readonly<Record<AdjustingTool, Readonly<Record<string, st
     after: "it continues a listing without queries; raise limit for more hits",
     role: "a listing has no entries to filter; role filters the entries of a search",
     group: "a listing already lists sessions; group groups the hits of a search",
+    max_excerpt_bytes: "a listing has no excerpts",
     subagents: PARENT_RULE,
   },
   session_read: {
@@ -133,18 +134,6 @@ export function offsetsNote(args: Record<string, unknown>, part: ReadSectionResu
 }
 
 export const PATH_ARGUMENTS = ["file_path", "path", "source"] as const;
-
-/**
- * The schemas require what a call should give; an argument that plainly means the missing one lets the call run, and
- * its answer's note says so.
- */
-function standsIn(name: string, key: string, args: Record<string, unknown>): boolean {
-  if (name === "library_read" && key === "doc") return PATH_ARGUMENTS.some((other) => Object.hasOwn(args, other));
-  if (name !== "library_search") return false;
-  if (key === "question") return Object.hasOwn(args, "queries");
-  if (key === "queries") return typeof args.question === "string" && args.question.trim() !== "";
-  return false;
-}
 
 const LIMIT_ALIASES = ["max_results", "head_limit"] as const;
 
@@ -266,10 +255,6 @@ const GREP_NATIVE: Readonly<Record<string, PropertySchema>> = {
   offset: { type: "integer" },
 };
 
-/**
- * Arguments a tool takes although its schema leaves them out, so that they cost tools/list nothing. session_search's
- * file and except_session are carried by the prompt pointer's printed call.
- */
 const UNLISTED: Readonly<Partial<Record<ToolName, Readonly<Record<string, PropertySchema>>>>> = {
   library_search: { max_results: { type: "integer" } },
   library_read: {
@@ -280,7 +265,7 @@ const UNLISTED: Readonly<Partial<Record<ToolName, Readonly<Record<string, Proper
     source: { type: "string" },
   },
   library_catalog: { max_results: { type: "integer" } },
-  session_search: { max_results: { type: "integer" }, file: { type: "string" }, except_session: { type: "string" } },
+  session_search: { max_results: { type: "integer" } },
   library_grep: { max_results: { type: "integer" }, ...GREP_NATIVE },
   session_grep: { max_results: { type: "integer" }, ...GREP_NATIVE, path: { type: "string" } },
 };
@@ -321,13 +306,17 @@ export function checkArguments(
   }
   const required: readonly string[] = "required" in schema ? schema.required : [];
   for (const key of required) {
-    if (!Object.hasOwn(args, key) && !standsIn(name, key, args)) return `missing argument '${key}'`;
+    if (name === "library_read" && key === "doc" && PATH_ARGUMENTS.some((other) => Object.hasOwn(args, other)))
+      continue;
+    if (!Object.hasOwn(args, key)) return `missing argument '${key}'`;
   }
   for (const [key, value] of Object.entries(args)) {
     const definition = MOVED_COUNTS.has(key) ? ANY_INTEGER : (properties[key] ?? unlisted[key]);
     const problem = checkValue(key, value, definition as PropertySchema);
     if (problem !== null) return problem;
   }
+  if (name === "library_search" && args.queries === undefined && !(args.question as string | undefined)?.trim())
+    return "missing argument 'query'";
   if (extract) {
     try {
       validateExtractFields(args.fields);

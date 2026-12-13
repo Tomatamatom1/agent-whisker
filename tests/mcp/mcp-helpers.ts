@@ -232,7 +232,12 @@ export function toolOutcome(answer: Message): ToolOutcome {
 export function startServer(
   t: TestContext,
   host: FakeHost,
-  options: { rootsTimeoutMs?: number; whisker?: boolean; agents?: AgentsSetting } = {},
+  options: {
+    rootsTimeoutMs?: number;
+    whisker?: boolean;
+    agents?: AgentsSetting;
+    installedVersion?: () => string | null;
+  } = {},
 ): Client & { done: Promise<void>; input: PassThrough; output: PassThrough; end(): Promise<void> } {
   const input = new PassThrough();
   const output = new PassThrough();
@@ -245,6 +250,7 @@ export function startServer(
     output,
     agents: options.agents ?? agentsSetting(undefined),
     ...(options.rootsTimeoutMs === undefined ? {} : { rootsTimeoutMs: options.rootsTimeoutMs }),
+    ...(options.installedVersion && { installedVersion: options.installedVersion }),
   });
   const client = connect(input, output);
   let ended = false;

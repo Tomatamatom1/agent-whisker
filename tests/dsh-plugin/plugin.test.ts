@@ -241,6 +241,8 @@ test("a root session's start line and view are two contexts; a subagent gets the
   const c = commands(t);
   c.answer("start", `${START}\n`);
   c.answer("session-start", `${VIEW}\n`);
+  mkdirSync(join(c.dir, "sessions"));
+  writeFileSync(join(c.dir, "sessions", `${ROOT}.json`), JSON.stringify({ task: "T1" }));
   const d = dsh();
   let now = 0;
   createPlugin(c.deps({ now: () => now }))(d.ctx);

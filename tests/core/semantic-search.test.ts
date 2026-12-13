@@ -365,7 +365,8 @@ test("a passage only the semantic list found is cut from its start when its text
   assert.deepEqual(documents.semantic, { applied: true, candidates: 4 });
   assert.equal(documents.documents[0]?.docId, ids.bicycle);
   assert.ok(documents.documents.every((doc) => doc.excerpt !== "" && doc.matchedQueries.length === 0));
-  assert.equal(documents.documents[0]?.excerpt, NOTES.bicycle?.replace(/\s+/gu, " ").trim().slice(0, 40).trimEnd());
+  assert.equal(documents.documents[0]?.excerpt, "# Bicycle care The bicycle chain needs");
+  assert.ok(documents.documents.every((doc) => Buffer.byteLength(doc.excerpt) <= 40));
 });
 
 test("the shared search entry reports a stage that could not answer, and its hits are the lexical ones", async (t) => {

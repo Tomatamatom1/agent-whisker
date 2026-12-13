@@ -183,9 +183,11 @@ test("duplicates in the first 50 fused candidates leave room for later passages 
       return 0.9;
     }),
   });
-  const result = await finishLibrarySearch(startLibrarySearch(store, { ...query, scopes: ["user"] }, host.env), host);
+  const result = await finishLibrarySearch(
+    startLibrarySearch(store, { ...query, scopes: ["user"], rerankPool: 37 }, host.env),
+    host,
+  );
   assert.equal(result.rerank.applied, true);
-  // The limit of 37 has the judge score all thirty-seven, the first twenty and then the rest.
   assert.equal(calls, 37);
 });
 

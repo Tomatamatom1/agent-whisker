@@ -1,9 +1,5 @@
-// `agent-whisker sessions wait`: run as a host runs a background command, this checkout's
-// CLI as a child process against made-up session files and a data directory in a temporary directory (hook-helpers.ts),
-// while the test appends to the files. A known session ends the wait when it has new entries, or with --quiet when it
-// has stopped changing; --new when a main session begins in the directory, which needs a running service (the test
-// holds the service lock). Exit 0 when done, 124 at the timeout, 1 when the wait cannot tell, and a signal ends it with
-// nothing on stdout.
+// A child CLI exercises source-file waits and signals. New-session fixtures run the same CLI
+// in-process so the initial listing always precedes the simulated service sync.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { appendFileSync, mkdirSync, rmSync, utimesSync } from "node:fs";
@@ -11,7 +7,8 @@ import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { releaseServiceLock, servicePaths, tryServiceLock } from "../../packages/service/src/files.ts";
 import { addSteps, assistantStep, userStep, writeConversation, writeSummaries } from "../core/antigravity-fixtures.ts";
-import { dirAt } from "./cli-helpers.ts";
+import { fakeHost } from "../helpers/fake-host.ts";
+import { assertConfined, cli, dirAt } from "./cli-helpers.ts";
 import {
   claudeSession,
   codexSession,
@@ -358,11 +355,35 @@ test("wait --new: refused at once without a running service", async (t) => {
   assert.ok(end.ms < 20_000);
 });
 
+function startNewWait(t: TestContext, w: World & { garden: string }, harness?: string) {
+  serviceRunning(t, w);
+  const timeout = 10;
+  let time = Date.now();
+  const host = fakeHost({ homeDir: w.homeDir, env: { AGENT_WHISKER_HOME: w.store }, now: () => time });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const result = cli(host, [
+    "sessions",
+    "wait",
+    "--new",
+    "--cwd",
+    w.garden,
+    "--timeout",
+    String(timeout),
+    ...(harness ? ["--harness", harness] : []),
+  ]);
+  return async () => {
+    sync(w);
+    time += timeout * 1000;
+    t.mock.timers.tick(timeout * 1000);
+    const end = await result;
+    assertConfined(host, w.root);
+    return end;
+  };
+}
+
 test("wait --new: names a main session that began here, not an old one collected late or a subagent", async (t) => {
   const w = beds(t);
-  serviceRunning(t, w);
-  const { ended } = startWait(t, w, ["--new", "--cwd", w.garden, "--timeout", "20"]);
-  await sleep(1200);
+  const finish = startNewWait(t, w);
   const start = now();
   claudeSession(w, {
     native: "3d3d3d3d-0000-4000-8000-00000000003d",
@@ -386,9 +407,8 @@ test("wait --new: names a main session that began here, not an old one collected
     entries: 2,
     start,
   });
-  sync(w);
-  const end = await ended;
-  assert.equal(end.status, 0, end.stderr);
+  const end = await finish();
+  assert.equal(end.code, 0, end.stderr);
   const id = idsByTitle(w)["Review the bed layout"];
   assert.equal(
     end.stdout,
@@ -398,9 +418,7 @@ test("wait --new: names a main session that began here, not an old one collected
 
 test("wait --new: --harness keeps to one program, and the timeout gives 124", async (t) => {
   const w = beds(t);
-  serviceRunning(t, w);
-  const { ended } = startWait(t, w, ["--new", "--harness", "pi", "--cwd", w.garden, "--timeout", "2"]);
-  await sleep(500);
+  const finish = startNewWait(t, w, "pi");
   codexSession(w, {
     native: "4e4e4e4e-0000-4000-8000-00000000004e",
     cwd: w.garden,
@@ -408,20 +426,17 @@ test("wait --new: --harness keeps to one program, and the timeout gives 124", as
     entries: 2,
     start: now(),
   });
-  sync(w);
-  const end = await ended;
-  assert.equal(end.status, 124, end.stderr);
+  const end = await finish();
+  assert.equal(end.code, 124, end.stderr);
   assert.equal(
     end.stdout,
-    `agent-whisker: no new pi session in this directory after 2 seconds of waiting; session_search ${JSON.stringify({ cwd: w.garden })} lists the sessions there.\n`,
+    `agent-whisker: no new pi session in this directory after 10 seconds of waiting; session_search ${JSON.stringify({ cwd: w.garden })} lists the sessions there.\n`,
   );
 });
 
 test("wait --new: past three new sessions, one line counts the rest and names the call with the wait's directory", async (t) => {
   const w = beds(t);
-  serviceRunning(t, w);
-  const { ended } = startWait(t, w, ["--new", "--cwd", w.garden, "--timeout", "20"]);
-  await sleep(1200);
+  const finish = startNewWait(t, w);
   const start = now();
   for (const n of [1, 2, 3, 4]) {
     codexSession(w, {
@@ -432,9 +447,8 @@ test("wait --new: past three new sessions, one line counts the rest and names th
       start,
     });
   }
-  sync(w);
-  const end = await ended;
-  assert.equal(end.status, 0, end.stderr);
+  const end = await finish();
+  assert.equal(end.code, 0, end.stderr);
   const lines = end.stdout.split("\n");
   assert.equal(lines.length, 5, end.stdout);
   assert.equal(

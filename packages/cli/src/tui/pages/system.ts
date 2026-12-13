@@ -15,27 +15,14 @@ function startRows(model: Model, width: number): Row[] {
   if (store === null) return [];
   const installed =
     model.agents.steps?.filter((step) => step.id.startsWith("mcp-")).some((step) => step.status === "ok") ?? null;
-  const items: [boolean, string][] = [
-    [store.initialised, model.t("startInit")],
-    [store.documents > 0, model.t("startLibrary")],
-    [installed === true, model.t("startInstall")],
-  ];
-  if (items.every(([done]) => done)) return [];
-  const g = model.glyphs;
-  const rows: Row[] = [line(` ${model.t("startTitle")}`, { bold: true })];
-  for (const [done, text] of items)
-    rows.push(
-      fitRow(
-        [
-          { text: `  ${done ? g.ok : g.none} `, style: done ? { fg: "green" } : { dim: true } },
-          { text, ...(done ? { style: { dim: true } } : {}) },
-        ],
-        width,
-        model.paint.ambiguous,
-      ),
-    );
-  rows.push([]);
-  return rows;
+  const next = !store.initialised
+    ? "startInit"
+    : store.documents === 0
+      ? "startLibrary"
+      : installed === false
+        ? "startInstall"
+        : null;
+  return next ? wrapped(model.t(next), width, model.paint.ambiguous, { bold: true }, 1) : [];
 }
 
 function checkItems(model: Model, checks: readonly CheckJson[], width: number): Item[] {
@@ -104,7 +91,7 @@ export function doctorRows(model: Model, width: number, height: number): Row[] {
     fitRow(
       [
         { text: `  ${t("tools")}: ` },
-        { text: convert ? convert.detail : "pdftotext · qpdf · pandoc", style: { dim: true } },
+        { text: convert ? convert.detail : "Poppler · qpdf · pandoc · Python · tesseract", style: { dim: true } },
       ],
       width,
       a,

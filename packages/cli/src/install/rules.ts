@@ -15,17 +15,18 @@ export const RULES_GROUP = "rules";
 const RULE_BEGIN = `<!-- ${SERVER_NAME}:begin -->`;
 const RULE_END = `<!-- ${SERVER_NAME}:end -->`;
 
-const [SUMMARY, UNSURE, RECORD, RECORDS] = SHARED_LINES;
+const [, SCOPE, RECORD, RECORDS] = SHARED_LINES;
 
-/**
- * The first line names the server, which a program shows in front of the instructions and nothing shows in front of a
- * file or a hook's text.
- */
-export const UNIT_LINES: readonly string[] = [`${SERVER_NAME} (an MCP server): ${SUMMARY}`, UNSURE, RECORD, RECORDS];
+export const UNIT_LINES: readonly string[] = [
+  `${SERVER_NAME} MCP · use query in session_search for prior work or library_search for saved files. Check first if unsure.`,
+  SCOPE,
+  RECORD,
+  RECORDS,
+];
 
 const RULE_LINES = [
   ...UNIT_LINES.slice(0, 2),
-  `Before starting work in a project, call ${SERVER_NAME}'s \`session_search\` with \`cwd\` set to its directory and task keywords in \`queries\`.`,
+  "Set `cwd` to the project folder for local history.",
   ...UNIT_LINES.slice(2),
 ];
 
@@ -51,6 +52,8 @@ function unitGives(unit: Unit): string {
 
 /** A block already in a file the program reads is a second copy of the text its own unit gives. */
 export const unitTexts = {
+  uncertain: (name: string, unit: Unit) =>
+    `${name} could not confirm whether the ${unit.word} supplies instructions. Check ${unit.step} before adding rules.`,
   gives: (name: string, unit: Unit): string => `${name} gets ${unitGives(unit)}, so install writes no block`,
   secondCopy: (files: readonly string[], step: string): { detail: string; refusal: string } => ({
     detail: `${files.join(" and ")} ${files.length === 1 ? "has" : "have"} the ${SERVER_NAME} block too, a second copy of that text`,

@@ -1,13 +1,13 @@
 [
   {
     "name": "library_search",
-    "description": "Find library passages that answer a question, ranked and cut by a judge. List documents with group: \"document\". Top 3 hits include context; context.in points to hits[in].text.",
+    "description": "Search saved documents with query. Top hits include context (context.in indexes hits). Use group \"document\" for a list.",
     "inputSchema": {
       "type": "object",
       "properties": {
-        "question": {
+        "query": {
           "type": "string",
-          "description": "The user's question in natural language (any language); the judge ranks hits by it."
+          "description": "Keywords or a question. Double-quote a phrase for adjacent words in order."
         },
         "queries": {
           "type": "array",
@@ -16,18 +16,32 @@
           },
           "minItems": 1,
           "maxItems": 8,
-          "description": "1-8 keyword phrasings of question (query both languages in bilingual libraries; <=1024B each)."
+          "description": "Alternate phrasings or translations (1024 bytes each)."
+        },
+        "question": {
+          "type": "string",
+          "description": "Optional ranking question. Also works alone."
         },
         "group": {
           "type": "string",
           "enum": [
             "document"
           ],
-          "description": "Return matching documents; judged, never cut."
+          "description": "Rank documents, never cut by score."
+        },
+        "deep": {
+          "type": "boolean",
+          "description": "Recall 200 candidates per list instead of 50."
+        },
+        "rerank_pool": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50,
+          "description": "Eligible passages to score; default 20."
         },
         "rerank": {
           "type": "boolean",
-          "description": "Keep default. false shows keyword matches the judge cut; only after confident: false or rerank.underThreshold > 0."
+          "description": "Off for quoted phrases. Try false for more matches after confident: false."
         },
         "scope": {
           "type": "string",
@@ -55,19 +69,15 @@
         "max_excerpt_bytes": {
           "type": "integer",
           "minimum": 0,
-          "description": "UTF-8 bytes per hit; 0 for locators only, no max."
+          "description": "UTF-8 bytes per hit. Use 0 for locators only."
         },
         "limit": {
           "type": "integer",
           "minimum": 1,
           "maximum": 50,
-          "description": "Max hits; default 8 passages or 20 documents. Above 20, the judge reads that many."
+          "description": "Max hits; default 8 passages or 20 documents."
         }
       },
-      "required": [
-        "question",
-        "queries"
-      ],
       "additionalProperties": false
     },
     "annotations": {
@@ -76,7 +86,7 @@
   },
   {
     "name": "library_read",
-    "description": "Open a library hit by chunk, PDF page or section; default: start at top. Read only what you need. Chunk reads give [first, last] and chunk_count.",
+    "description": "Read a passage by doc and chunk, PDF page or section. Defaults to the start.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -105,7 +115,7 @@
         },
         "from": {
           "type": "string",
-          "description": "Pass returned 'next' cursor to continue reading."
+          "description": "Resume from next."
         },
         "before": {
           "type": "integer",
@@ -137,7 +147,7 @@
   },
   {
     "name": "library_catalog",
-    "description": "Browse library titles or count documents without searching their text.",
+    "description": "Browse titles or count documents.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -149,7 +159,7 @@
             "web",
             "skill"
           ],
-          "description": "Filter by document kind."
+          "description": "Document kind."
         },
         "limit": {
           "type": "integer",
@@ -158,7 +168,7 @@
         },
         "after": {
           "type": "string",
-          "description": "Pass returned 'next' cursor to list further."
+          "description": "Continue with next."
         },
         "title": {
           "type": "string",
@@ -203,10 +213,14 @@
   },
   {
     "name": "session_search",
-    "description": "Find work and decisions in retained Claude Code, Codex, pi, Antigravity and DeepSeek Harness sessions. Omit queries to list recent sessions.",
+    "description": "Find prior work or decisions with query. Omit search terms to list recent sessions.",
     "inputSchema": {
       "type": "object",
       "properties": {
+        "query": {
+          "type": "string",
+          "description": "Keywords or a question. Double-quote a phrase for adjacent words in order."
+        },
         "queries": {
           "type": "array",
           "items": {
@@ -214,7 +228,7 @@
           },
           "minItems": 0,
           "maxItems": 8,
-          "description": "Keyword phrasings, up to 1024 bytes each."
+          "description": "Alternate phrasings or translations (1024 bytes each)."
         },
         "harness": {
           "type": "string",
@@ -225,11 +239,11 @@
             "antigravity",
             "dsh"
           ],
-          "description": "Filter by agent program."
+          "description": "Agent program."
         },
         "cwd": {
           "type": "string",
-          "description": "Absolute directory and descendants."
+          "description": "Absolute directory and subfolders."
         },
         "since": {
           "type": "string",
@@ -241,7 +255,7 @@
         },
         "after": {
           "type": "string",
-          "description": "Pass returned 'next' cursor to list further."
+          "description": "Continue with next."
         },
         "parent": {
           "type": "string",
@@ -250,6 +264,14 @@
         "session": {
           "type": "string",
           "description": "One session; no 3-hit cap."
+        },
+        "file": {
+          "type": "string",
+          "description": "Sessions that mention this file path."
+        },
+        "except_session": {
+          "type": "string",
+          "description": "Skip this session ID."
         },
         "role": {
           "type": "string",
@@ -260,7 +282,7 @@
             "tool",
             "all"
           ],
-          "description": "Default: user + assistant; all includes tools."
+          "description": "Defaults to dialogue. Use all for tools too."
         },
         "subagents": {
           "type": "boolean",
@@ -277,10 +299,15 @@
           "type": "boolean",
           "description": "Registered project of the server root/cwd."
         },
+        "max_excerpt_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "UTF-8 bytes per hit. Use 0 for locators only."
+        },
         "limit": {
           "type": "integer",
           "minimum": 1,
-          "description": "Hits or sessions; default 8, no max."
+          "description": "Hits or sessions. Default 8."
         }
       },
       "additionalProperties": false
@@ -291,7 +318,7 @@
   },
   {
     "name": "session_read",
-    "description": "Read around a session hit or from the tail. Read only what you need. Check entries and bytes before a whole read.",
+    "description": "Read one hit with session and at. Add before or after for context. Use tail for recent entries.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -302,12 +329,12 @@
         "at": {
           "type": "integer",
           "minimum": 0,
-          "description": "Center entry (0-based; default 0)."
+          "description": "One entry (0-based)."
         },
         "from": {
           "type": "integer",
           "minimum": 0,
-          "description": "Pass returned 'next' cursor to continue reading."
+          "description": "Resume from next."
         },
         "tail": {
           "type": "integer",
@@ -317,12 +344,12 @@
         "before": {
           "type": "integer",
           "minimum": 0,
-          "description": "Entries preceding at; default 2, no max."
+          "description": "Entries before at. Default 0."
         },
         "after": {
           "type": "integer",
           "minimum": 0,
-          "description": "Entries after at (default 8) or from (fill byte budget); no max."
+          "description": "Entries after at (default 0) or from (fill byte budget)."
         },
         "role": {
           "type": "string",
@@ -363,13 +390,13 @@
   },
   {
     "name": "library_grep",
-    "description": "Locate and count exact matches for a regular expression or literal text in library documents, including PDFs.",
+    "description": "Find or count exact text or regular expressions in documents and PDFs.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "pattern": {
           "type": "string",
-          "description": "Regex pattern (spaces match any whitespace; set fixed: true for literal text)."
+          "description": "Regex. Spaces match any whitespace."
         },
         "fixed": {
           "type": "boolean",
@@ -395,7 +422,7 @@
             "web",
             "skill"
           ],
-          "description": "Filter by document kind."
+          "description": "Document kind."
         },
         "list": {
           "type": "string",
@@ -403,7 +430,7 @@
             "lines",
             "documents"
           ],
-          "description": "documents: counts only."
+          "description": "Use documents for titles and line counts."
         },
         "limit": {
           "type": "integer",
@@ -433,13 +460,13 @@
   },
   {
     "name": "session_grep",
-    "description": "Locate and count exact matches for a regular expression or literal text in session history, including tools and subagents.",
+    "description": "Find or count exact text or regular expressions in sessions, including tools and subagents.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "pattern": {
           "type": "string",
-          "description": "Regex pattern (spaces match any whitespace; set fixed: true for literal text)."
+          "description": "Regex. Spaces match any whitespace."
         },
         "fixed": {
           "type": "boolean",
@@ -470,11 +497,11 @@
             "antigravity",
             "dsh"
           ],
-          "description": "Filter by agent program."
+          "description": "Agent program."
         },
         "cwd": {
           "type": "string",
-          "description": "Absolute directory and descendants."
+          "description": "Absolute directory and subfolders."
         },
         "project": {
           "type": "boolean",

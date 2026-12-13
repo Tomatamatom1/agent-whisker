@@ -203,14 +203,34 @@ type DoctorPage = {
   view: Viewport;
 };
 
-type SearchOverlay = {
+export type SearchMode = "all" | "library" | "sessions";
+
+export type SearchHit =
+  | {
+      kind: "library";
+      titleOnly?: true;
+      docId: string;
+      version: string;
+      ordinal: number;
+      title: string;
+      text: string;
+      source: string;
+      tier: string;
+      pages?: [number, number];
+    }
+  | (SessionJson & { kind: "sessions" });
+
+export type SearchOverlay = {
   input: Input;
-  mode: "library" | "sessions";
-  real: boolean;
-  hits: { title: string; tier: string; text: string; source: string }[] | null;
+  mode: SearchMode;
+  ranked: boolean;
+  hits: SearchHit[] | null;
   avoided: { removed: number; excluded: number } | null;
   sel: number;
+  view: Viewport;
   error: string | null;
+  openWhenReady: boolean;
+  reader: { title: string; location: string; text: string; top: number } | null;
 };
 
 export type Model = {
@@ -230,7 +250,7 @@ export type Model = {
   right: boolean;
   stale: Set<PageId>;
   /** What `status --json` said: whether the store is set up, the project. */
-  store: { initialised: boolean; project: string | null; documents: number } | null;
+  store: { initialised: boolean; project: string | null; documents: number | null } | null;
   taskstateState: string | null;
   taskstateRuns: string | null;
   audit: Audit[];

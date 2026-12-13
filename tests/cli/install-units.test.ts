@@ -1,10 +1,4 @@
-// Tests for the install steps that give each agent program its own unit: the
-// taskstate launcher beside the agent-whisker one, the Codex plugin, the Antigravity plugin, the dsh skill, the rules
-// steps once a unit gives the block's text, a pi copy from Git of an older layout, and the programs that are off. Each
-// unit is installed only through its program's own command (dsh's skill folder is install's own); a second run changes
-// nothing; an older copy is replaced and one from another source is refused, naming the program's remove command.
-// Every command is answered by the fake machine, whose answers are the ones the real programs printed in made-up homes;
-// no installed agent program runs.
+// The fake machine answers each program’s native commands.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -50,6 +44,7 @@ import {
 } from "./fake-machine.ts";
 
 const CODEX_LIST = ["codex", "plugin", "list", "--json"];
+const CODEX_LOCAL = [...CODEX_LIST, "--marketplace", "agent-whisker"];
 const CODEX_MARKETS = ["codex", "plugin", "marketplace", "list", "--json"];
 const CODEX_MARKET_ADD = ["codex", "plugin", "marketplace", "add", REPO_DIR];
 const CODEX_ADD = ["codex", "plugin", "add", "agent-whisker@agent-whisker"];
@@ -337,7 +332,7 @@ test("install gives Codex the plugin from this checkout through its own commands
   const calls = host.calls.slice(from).filter((call) => call.args[0] === "plugin");
   assert.deepEqual(
     ran(host, machine, "codex", from).filter((line) => line.startsWith("codex plugin")),
-    [CODEX_LIST, CODEX_MARKETS, CODEX_MARKET_ADD, CODEX_ADD, CODEX_LIST].map((argv) => argv.join(" ")),
+    [CODEX_LOCAL, CODEX_LIST, CODEX_MARKETS, CODEX_MARKET_ADD, CODEX_ADD, CODEX_LOCAL].map((argv) => argv.join(" ")),
   );
   for (const call of calls) assert.ok((call.cwd ?? "").startsWith(`${machine.tmp}${sep}`), `ran in ${call.cwd}`);
   assert.ok(!host.calls.some((call) => call.args.includes("app-server")), "codex app-server is never started");
@@ -897,6 +892,32 @@ function withUnits(machine: FakeMachine): void {
   machine.state.piPackages = [PI_EXTENSION_DIR];
   agyCopy(machine);
 }
+
+test("an enabled local Codex plugin needs no global catalogue refresh", async (t) => {
+  const { machine, host } = servedMachine(t);
+  withUnits(machine);
+  const run = await installJson(host, ["--dry-run"]);
+  assert.equal(run.byId["codex-plugin"]?.status, "ok");
+  assert.equal(run.byId["rules-codex"]?.status, "ok");
+  const calls = ran(host, machine, "codex", 0).filter((line) => line.startsWith("codex plugin"));
+  assert.deepEqual(calls, [CODEX_LOCAL.join(" ")]);
+});
+
+test("an inconclusive plugin check never writes or recommends a duplicate fallback block", async (t) => {
+  const { machine, host } = servedMachine(t);
+  const file = join(machine.homeDir, ".codex", "AGENTS.md");
+  writeFileSync(file, "My rules.\n");
+  const late = () => machine.failNext((line) => line === CODEX_LIST.join(" "), { code: null });
+  late();
+  const run = await installJson(host, ["--apply", "rules-codex"]);
+  assert.equal(run.byId["rules-codex"]?.status, "failed");
+  assert.match(run.byId["rules-codex"]?.detail ?? "", /could not confirm.*codex-plugin/);
+  assert.equal(readFileSync(file, "utf8"), "My rules.\n");
+  late();
+  const rules = await doctorRow(host, "rules");
+  assert.match(rules?.detail ?? "", /could not confirm.*codex-plugin/);
+  assert.doesNotMatch(rules?.detail ?? "", /--apply rules-codex/);
+});
 
 test("rules steps: a program whose unit gives the text is offered no block, and a block already there is a second copy", async (t) => {
   const { machine, host } = servedMachine(t);

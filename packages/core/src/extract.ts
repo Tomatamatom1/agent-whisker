@@ -1,5 +1,3 @@
-// The text and outline rules every extractor shares. ExtractorSpec lives here, not in extractors.ts, so that
-// convert.ts, which implements two rows, does not import the table that lists them.
 // Ranges use UTF-8 bytes and decoding must be strict; text and outline hashes depend on deterministic output.
 import { invalidEvent, StoreError } from "./errors.ts";
 import type { Host } from "./host.ts";
@@ -38,6 +36,7 @@ type ExternalProgram = {
 
 export type SourceFile = {
   readonly raw: Uint8Array;
+  readonly ocrLang?: string;
   readonly path: string;
   /** Throws InternalError for a program the row does not declare, so doctor's rows cover every program ingestion runs. */
   readonly run: (program: string, args: readonly string[]) => ReturnType<Host["run"]>;

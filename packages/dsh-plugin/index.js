@@ -205,13 +205,14 @@ function install(ctx, deps) {
     return roots.get(id);
   };
   /** Serialize refreshes; unchanged prompts keep the last view, and idle still checks the full view. */
-  const refresh = (root, hook) => {
+  const refresh = (root, hook, initial = false) => {
     root.answers = root.answers
       .then(async () => {
         if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(root.id)) return;
         const home = taskHome(deps.env);
         const state = fileStamp(join(home, "state.jsonl"));
-        if (state === null) {
+        if (state === null && !(initial && root.input.cwd)) {
+          if (hook === "prompt" && root.offerState === null) return;
           root.view = "";
           root.offerState = undefined;
           root.source = undefined;
@@ -225,7 +226,8 @@ function install(ctx, deps) {
         if (hook === "prompt" && root.promptCheck === check) return;
         const changed = root.source === undefined ? task !== null : root.source !== source;
         const kind = changed ? "session-start" : hook;
-        const out = await run(deps, deps.taskstate, ["hook", kind, "dsh"], root.input);
+        const input = kind === "session-start" && !initial ? { ...root.input, taskstate_refresh: true } : root.input;
+        const out = await run(deps, deps.taskstate, ["hook", kind, "dsh"], JSON.stringify(input));
         if (hook === "prompt" || (out !== null && root.promptCheck !== undefined)) root.promptCheck = check;
         if (out === null) return;
         if (kind === "session-start" || out !== "") {
@@ -258,13 +260,13 @@ function install(ctx, deps) {
       rootIds.set(header.id, id);
       if (id !== header.id) return;
       const cwd = typeof header.cwd === "string" && isAbsolute(header.cwd) ? { cwd: header.cwd } : {};
-      const input = JSON.stringify({ hook_event_name: "SessionStart", session_id: id, ...cwd });
+      const input = { hook_event_name: "SessionStart", session_id: id, ...cwd };
       const root = { id, agent, input, start: "", view: "", answers: Promise.resolve() };
       roots.set(id, root);
-      const start = run(deps, deps.launcher, ["hook", "dsh"], input).then((out) => {
+      const start = run(deps, deps.launcher, ["hook", "dsh"], JSON.stringify(input)).then((out) => {
         if (out !== null) root.start = out.trimEnd();
       });
-      root.answers = Promise.all([start, refresh(root, "session-start")])
+      root.answers = Promise.all([start, refresh(root, "session-start", true)])
         .then(() => {})
         .catch(() => {});
       writeRecord(ctx, id).catch(() => {});
@@ -332,7 +334,9 @@ function install(ctx, deps) {
   inject("systemPrompt", (scoped) => {
     const text = (part, own) => (assembly) => {
       try {
-        return rootFor(assembly?.agent, own)?.[part] ?? "";
+        const root = rootFor(assembly?.agent, own);
+        if (root?.offerState !== undefined && root.id !== headerOf(assembly?.agent)?.id) return "";
+        return root?.[part] ?? "";
       } catch {
         return "";
       }

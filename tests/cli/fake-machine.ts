@@ -90,8 +90,8 @@ export function mcpFileEntry(path: string): unknown {
   return value.mcpServers?.["agent-whisker"] ?? null;
 }
 
-/** The three converter programs on the fake machine. They are not looked up through the login shell; the CLI runs them directly via PATH. */
-export const CONVERTERS = ["pdftotext", "qpdf", "pandoc"] as const;
+export const PYTHON = process.platform === "win32" ? "python" : "python3";
+export const CONVERTERS = ["pdftotext", "qpdf", "pandoc", PYTHON, "tesseract", "pdftoppm"] as const;
 export type Converter = (typeof CONVERTERS)[number];
 
 /** The three mod files (the mod-files section of the supplementary specification). */
@@ -171,7 +171,7 @@ export type MachineState = {
   nodes: Map<string, string>;
   /** The six programs: path and version found in the login shell; null means not found. */
   frameworks: Record<Framework, { path: string; version: string } | null>;
-  /** Versions of the three converter programs; null means absent. */
+  /** Converter versions; null means absent. */
   converters: Record<Converter, string | null>;
   /** Path found by `command -v agent-whisker` in a non-interactive, non-login shell (commands started over SSH); null means not found. */
   sshAgentWhisker: string | null;
@@ -248,7 +248,7 @@ export type MachineOptions = {
   loginNode?: "26" | "24" | null;
   /** Which programs are present (default: all but dsh, a machine with every other one installed; dsh when named). */
   frameworks?: Partial<Record<Framework, boolean>>;
-  /** Which converter programs are present (all three by default, a machine with every converter installed). */
+  /** Which converter programs are present (all by default, a machine with every converter installed). */
   converters?: Partial<Record<Converter, boolean>>;
   /** Whether the Herdr app's own directory `<home>/.config/herdr-app` exists (yes by default: the app has been opened once). */
   appHome?: boolean;
@@ -358,7 +358,15 @@ export function fakeMachine(t: TestContext, options: MachineOptions = {}): FakeM
     const present = options.frameworks?.[name] ?? name !== "dsh";
     frameworks[name] = present ? { path: join(sys, "bin", name), version: versions[name] } : null;
   }
-  const converterVersions: Record<Converter, string> = { pdftotext: "26.03.0", qpdf: "12.4.0", pandoc: "3.10.2" };
+  const converterVersions: Record<Converter, string> = {
+    pdftotext: "26.03.0",
+    qpdf: "12.4.0",
+    pandoc: "3.10.2",
+    python: "3.12.0",
+    python3: "3.12.0",
+    tesseract: "5.5.3",
+    pdftoppm: "26.03.0",
+  };
   const converters = {} as MachineState["converters"];
   for (const name of CONVERTERS)
     converters[name] = (options.converters?.[name] ?? true) ? converterVersions[name] : null;
@@ -582,11 +590,14 @@ function respond(
     return undefined;
   }
 
-  // The three converter programs: looked up via PATH, 127 when absent; when present only the version query form is
+  // Converters: looked up via PATH, 127 when absent; when present only the version query form is
   // recognised.
   if ((CONVERTERS as readonly string[]).includes(command)) {
     const version = state.converters[command as Converter];
     if (version === null) return { code: 127 };
+    if (command === PYTHON && words === "--version") return { stdout: `Python ${version}\n` };
+    if (command === "tesseract" && words === "--version") return { stdout: `tesseract ${version}\n` };
+    if (command === "pdftoppm" && words === "-v") return { stderr: `pdftoppm version ${version}\n` };
     if (command === "pdftotext" && words === "-v") {
       return {
         stderr: `pdftotext version ${version}\nCopyright 2005-2026 The Poppler Developers - http://poppler.freedesktop.org\nCopyright 1996-2011, 2022 Glyph & Cog, LLC\n`,
@@ -1004,22 +1015,25 @@ function codexPlugin(
     state.codexMarketplaces.push({ name, source: folder });
     return { stdout: `Added marketplace \`${name}\` from ${folder}.\n${root}` };
   }
-  if (words === "list --json") {
-    const installed = state.codexPlugins.map((plugin) => {
-      const [name = "", marketplaceName = ""] = plugin.id.split("@");
-      return {
-        pluginId: plugin.id,
-        name,
-        marketplaceName,
-        version: plugin.version,
-        installed: true,
-        enabled: plugin.enabled,
-        source: { source: "local", path: plugin.path },
-        marketplaceSource: { sourceType: "local", source: plugin.marketplace },
-        installPolicy: "AVAILABLE",
-        authPolicy: "ON_INSTALL",
-      };
-    });
+  const local = words === "list --json --marketplace agent-whisker";
+  if (words === "list --json" || local) {
+    const installed = state.codexPlugins
+      .filter(({ id }) => !local || id.endsWith("@agent-whisker"))
+      .map((plugin) => {
+        const [name = "", marketplaceName = ""] = plugin.id.split("@");
+        return {
+          pluginId: plugin.id,
+          name,
+          marketplaceName,
+          version: plugin.version,
+          installed: true,
+          enabled: plugin.enabled,
+          source: { source: "local", path: plugin.path },
+          marketplaceSource: { sourceType: "local", source: plugin.marketplace },
+          installPolicy: "AVAILABLE",
+          authPolicy: "ON_INSTALL",
+        };
+      });
     return { stdout: `${JSON.stringify({ installed, available: [] }, null, 2)}\n` };
   }
   if (args[0] === "add" && args.length === 2) {

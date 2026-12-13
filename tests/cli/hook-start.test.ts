@@ -77,12 +77,12 @@ test("start: one line with the earlier main sessions' count, the latest date and
   const run = hook(w, claudeInput("SessionStart", OWN, w.garden));
   assert.equal(run.status, 0, run.stderr);
   assert.deepEqual(contextLines(run), [
-    'agent-whisker has 2 earlier main sessions recorded in this directory, the latest active on 2026-11-24; session_search {"project":true} lists them, and adding queries searches them.',
+    'agent-whisker has 2 earlier main sessions recorded in this directory, the latest active on 2026-11-24; session_search {"project":true} lists them. Add query to search.',
   ]);
   // A resumed or compacted session gets the line again; one session in scope is named in the singular.
   const beds = hook(w, claudeInput("SessionStart", OWN, join(w.garden, "beds")));
   assert.deepEqual(contextLines(beds), [
-    'agent-whisker has 1 earlier main session recorded in this directory, active on 2026-11-24; session_search {"project":true} lists it, and adding queries searches it.',
+    'agent-whisker has 1 earlier main session recorded in this directory, active on 2026-11-24; session_search {"project":true} lists it. Add query to search.',
   ]);
   // Nothing in scope, or only this session: nothing at all.
   silent(hook(w, claudeInput("SessionStart", OWN, dirAt(w.work, "empty"))), "an empty directory");
@@ -113,7 +113,7 @@ test("start: the scope is the one session_search with project: true lists, here 
   sync(w);
   const run = hook(w, claudeInput("SessionStart", OWN, w.garden));
   assert.deepEqual(contextLines(run), [
-    'agent-whisker has 3 earlier main sessions recorded in this project, the latest active on 2026-11-24; session_search {"project":true} lists them, and adding queries searches them.',
+    'agent-whisker has 3 earlier main sessions recorded in this project, the latest active on 2026-11-24; session_search {"project":true} lists them. Add query to search.',
   ]);
   // The MCP listing the line names, from the same directory, lists those three and this session.
   const listed = callTool(

@@ -595,10 +595,7 @@ test("session start: agent-whisker hook pi's text is the agent_whisker section o
 test("the task's view: the agent_whisker_task section is taskstate's latest answer, gone when it gives none", {
   skip: PI_NOT_ON_WINDOWS,
 }, async (t) => {
-  // session_start starts `taskstate hook session-start pi`, and agent_settled starts it again, each with the session's
-  // id and directory; neither handler waits for it. Every run waits for the answers started before it, so a run shows
-  // the view taken at the end of the run before (the first run: the one taken at the session's start). An answer
-  // without a view removes the section; a child that fails, is killed or is missing keeps the view it had.
+  // The session and turn-end reads run in the background. Each prompt waits for them.
   const createExtension = await factory();
   const w = world(t);
   textLauncher(w, "exit 0");
@@ -663,6 +660,137 @@ test("the task's view: the agent_whisker_task section is taskstate's latest answ
   assert.deepEqual([...new Set(named)], ["hook session-start pi"]);
   assert.equal(named.length, 13);
   assert.deepEqual(fake.take(), []);
+});
+
+test("idle changes reach the next pi run once, including binding-only changes", {
+  skip: PI_NOT_ON_WINDOWS,
+}, async (t) => {
+  const createExtension = await factory();
+  const w = world(t);
+  textLauncher(w, "exit 0");
+  const log = w.file("reads");
+  w.taskstate(`echo read >> '${log}'; exec '${process.execPath}' '${TASKSTATE}' "$@"`);
+  const reads = () => readFileSync(log, "utf8").trim().split("\n").length;
+  const write = (session: string, ...args: string[]) => {
+    const result = spawnSync(process.execPath, [TASKSTATE, ...args], {
+      cwd: w.base,
+      env: { ...w.env, AGENT_WHISKER_TASK_SESSION: session },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  const fake = fakePi(w.base);
+  createExtension(deps(w))(fake.pi);
+  await fake.start();
+  const hint = await fake.run();
+  assert.match(hint.agent_whisker_task ?? "", /taskstate open/);
+  assert.deepEqual(await fake.run(), hint);
+  assert.equal(reads(), 1);
+
+  write("writer", "open", "First task");
+  const first = await fake.run();
+  assert.match(first.agent_whisker_task ?? "", /^Task T1: "First task"/);
+  assert.doesNotMatch(first.agent_whisker_task ?? "", /taskstate open/);
+  assert.deepEqual(await fake.run(), first);
+  assert.equal(reads(), 2, "the hook's own automatic binding does not launch a second read");
+  await fake.settled();
+  await fake.run();
+  write("writer", "expect", "Added during idle", "--task", "T1");
+  for (const answer of await Promise.all([fake.run(), fake.run(), fake.run()])) {
+    assert.equal(answer.agent_whisker_task?.match(/Added during idle/g)?.length, 1);
+  }
+  assert.equal(reads(), 4, "overlapping runs share the refresh");
+
+  write("writer", "open", "Second task");
+  assert.match((await fake.run()).agent_whisker_task ?? "", /^Task T1:/);
+  const state = w.file("task/state.jsonl");
+  const before = readFileSync(state);
+  write(SESSION, "attach", "T2");
+  assert.deepEqual(readFileSync(state), before);
+  const second = await fake.run();
+  assert.match(second.agent_whisker_task ?? "", /^Task T2: "Second task"/);
+  assert.deepEqual(await fake.run(), second);
+  assert.equal(reads(), 6);
+  rmSync(state);
+  assert.deepEqual(await fake.run(), {});
+  assert.deepEqual(await fake.run(), {});
+  assert.equal(reads(), 7);
+});
+
+test("a failed pi refresh does not consume another writer's task update", { skip: PI_NOT_ON_WINDOWS }, async (t) => {
+  const w = world(t);
+  const state = w.file("task/state.jsonl");
+  mkdirSync(w.file("task"), { recursive: true });
+  writeFileSync(state, "one");
+  const fail = w.file("fail");
+  const output = w.file("out");
+  textLauncher(w, "exit 0");
+  w.taskstate(`cat >/dev/null
+if test -e '${fail}'; then rm '${fail}'; exit 1; fi
+cat '${output}'`);
+  writeFileSync(output, viewAnswer("SessionStart", "before"));
+  const fake = fakePi(w.base);
+  (await factory())(deps(w))(fake.pi);
+  await fake.start();
+  assert.equal((await fake.run()).agent_whisker_task, "before");
+  writeFileSync(state, "second");
+  writeFileSync(output, viewAnswer("SessionStart", "after"));
+  writeFileSync(fail, "");
+  await fake.settled();
+  assert.equal((await fake.run()).agent_whisker_task, "after");
+  writeFileSync(state, "third");
+  writeFileSync(output, viewAnswer("SessionStart", "retry"));
+  writeFileSync(fail, "");
+  assert.equal((await fake.run()).agent_whisker_task, "after");
+  assert.equal((await fake.run()).agent_whisker_task, "retry");
+});
+
+test("a write while a pi view is in flight does not hide behind that read", {
+  skip: PI_NOT_ON_WINDOWS,
+}, async (t) => {
+  const createExtension = await factory();
+  const w = world(t);
+  w.env.AGENT_WHISKER_TASK_HOME = "relative";
+  const home = w.file(".local/state/agent-whisker-task");
+  const state = join(home, "state.jsonl");
+  const binding = join(home, "sessions", `${SESSION}.json`);
+  mkdirSync(join(home, "sessions"), { recursive: true });
+  writeFileSync(state, "A");
+  writeFileSync(binding, '{"task":"T1"}');
+  const answer = (task: string) => writeFileSync(w.file("out"), viewAnswer("SessionStart", task));
+  const hold = w.file("hold");
+  const ready = w.file("ready");
+  const calls = w.file("calls");
+  textLauncher(w, "exit 0");
+  w.taskstate(`cat >/dev/null; echo read >> '${calls}'; cat '${w.file("out")}'; touch '${ready}'
+while test -e '${hold}'; do sleep 0.02; done`);
+  answer("before");
+  const fake = fakePi(w.base);
+  createExtension(deps(w))(fake.pi);
+  await fake.start();
+  assert.equal((await fake.run()).agent_whisker_task, "before");
+  const block = () => {
+    rmSync(ready, { force: true });
+    writeFileSync(hold, "");
+  };
+  block();
+  await fake.settled();
+  await until(() => existsSync(ready), "the settled view to be read");
+  answer("after log");
+  writeFileSync(state, "BB");
+  rmSync(hold);
+  assert.equal((await fake.run()).agent_whisker_task, "after log");
+
+  block();
+  writeFileSync(state, "CCC");
+  const run = fake.run();
+  await until(() => existsSync(ready), "the prompt view to be read");
+  answer("after attach");
+  writeFileSync(binding, '{"task":"T2"}');
+  rmSync(hold);
+  assert.equal((await run).agent_whisker_task, "after attach");
+  assert.equal((await fake.run()).agent_whisker_task, "after attach");
+  assert.equal(readFileSync(calls, "utf8").trim().split("\n").length, 5);
 });
 
 test("the writer: a bash call that names taskstate goes through taskstate hook pre-bash pi, and nothing else does", {
@@ -1196,6 +1324,12 @@ test("with this checkout's taskstate and agent-whisker as the commands pi's PATH
       assert.equal(r.status, 0, r.stderr);
       return r.stdout;
     };
+    const first = fakePi(w.base, "first-session");
+    createExtension(deps(w))(first.pi);
+    await first.start();
+    assert.match((await first.run()).agent_whisker_task ?? "", /taskstate open "goal" --expect/);
+    await first.settled();
+    assert.deepEqual(await first.run(), {}, "the hint is only shown at startup");
     const opened = taskstate("open", "A made-up goal");
     const task = /\bT\d+\b/.exec(opened)?.[0];
     assert.ok(task, opened);

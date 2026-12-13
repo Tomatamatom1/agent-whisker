@@ -85,11 +85,11 @@ test("subagent start: the start line with the tool's full name, the session that
   assert.equal(run.status, 0, run.stderr);
   assert.equal(JSON.parse(run.stdout).hookSpecificOutput.hookEventName, "SubagentStart");
   assert.deepEqual(contextLines(run), [
-    'agent-whisker has 3 earlier main sessions recorded in this directory, the latest active on 2026-11-26; mcp__agent-whisker__session_search {"project":true} lists them, and adding queries searches them.',
+    'agent-whisker has 3 earlier main sessions recorded in this directory, the latest active on 2026-11-26; mcp__agent-whisker__session_search {"project":true} lists them. Add query to search.',
   ]);
   // The same session's own start leaves it out and names the tool as tools/list does.
   assert.deepEqual(contextLines(hook(w, claudeInput("SessionStart", PARENT, w.garden))), [
-    'agent-whisker has 2 earlier main sessions recorded in this directory, the latest active on 2026-11-24; session_search {"project":true} lists them, and adding queries searches them.',
+    'agent-whisker has 2 earlier main sessions recorded in this directory, the latest active on 2026-11-24; session_search {"project":true} lists them. Add query to search.',
   ]);
   assert.equal(existsSync(join(w.store, "run", "hook")), false, "no cursor");
 });
@@ -105,13 +105,13 @@ test("the line names the listing call as the host's row spells it, at a start an
     assert.equal(sub.length, 1);
     assert.match(
       sub[0] ?? "",
-      /^agent-whisker has 3 earlier main sessions .*; made_up__session_search \{"project":true\} lists them,/,
+      /^agent-whisker has 3 earlier main sessions .*; made_up__session_search \{"project":true\} lists them\./,
     );
     const start = pointer(store, { ...ask, event: "start", call: 'another_session_search {"project":true}' });
     assert.equal(start.length, 1);
     assert.match(
       start[0] ?? "",
-      /^agent-whisker has 2 earlier main sessions .*; another_session_search \{"project":true\} lists them,/,
+      /^agent-whisker has 2 earlier main sessions .*; another_session_search \{"project":true\} lists them\./,
     );
   } finally {
     store.close();

@@ -2,8 +2,8 @@
 // terminal. Writes never run on a key alone: each opens the confirmation bar, whose `$ …` line is the very argv that y
 // runs.
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import { embedSettings } from "@agent-whisker/core";
+import { extname, join } from "node:path";
+import { embedSettings, IMAGE_EXTENSIONS, INGEST_EXTENSIONS } from "@agent-whisker/core";
 import type { CallResult, Runner } from "./data/call.ts";
 import { glyphsFor } from "./glyphs.ts";
 import { langFor, translator } from "./i18n.ts";
@@ -15,6 +15,7 @@ import {
   type Model,
   PAGES,
   type PageId,
+  type SearchOverlay,
   type SessionHitJson,
   type SessionItemJson,
   type SessionJson,
@@ -23,7 +24,8 @@ import {
   type TaskListItem,
 } from "./model.ts";
 import { documentParentDir, tilde } from "./pages/common.ts";
-import { facetDocs, libraryDetailRows, libraryListRows } from "./pages/library.ts";
+import { facetDocs, ingestStatus, libraryDetailRows, libraryListRows } from "./pages/library.ts";
+import { findHits, newSearch, readHit, searchHints, searchRows } from "./pages/search.ts";
 import { HARNESS_FILTERS, RANGES, readerRows, sessionItems, sessionListRows } from "./pages/sessions.ts";
 import { agentsRows, doctorRows } from "./pages/system.ts";
 import { expectationRows, latestRun, taskDetailRows, taskItems, taskListRows } from "./pages/tasks.ts";
@@ -43,13 +45,12 @@ import {
   moveSelection,
   rule,
   shellQuote,
-  wrapped,
 } from "./ui/widgets.ts";
 
 const MIN_COLS = 40;
 const MIN_ROWS = 12;
 const WIDE_COLS = 100;
-const SEARCH_DEBOUNCE_MS = 250;
+const SEARCH_DEBOUNCE_MS = 170;
 /** One frame and a millisecond, so the busy frame is drawn first. */
 const BUSY_FRAME_MS = 17;
 const LOG_LINES = 6;
@@ -94,6 +95,7 @@ export type AppOptions = {
   rows: number;
   ambiguous: Ambiguous;
   page: PageId;
+  query?: string;
   timers: { setTimeout(fn: () => void, ms: number): unknown; clearTimeout(handle: unknown): void };
   now: () => number;
   readFile?: (path: string) => string;
@@ -126,6 +128,7 @@ export class App {
   onSuspend: () => void = () => {};
   private pending = 0;
   private searchTimer: unknown = null;
+  private helpTop = 0;
   private readonly runner: Runner;
   private readonly timers: AppOptions["timers"];
   private readonly now: () => number;
@@ -199,6 +202,10 @@ export class App {
       doctor: { checks: null, error: null, running: false, sel: 0, view: view() },
       models: modelPaths(options.env),
     };
+    if (options.query) {
+      this.openSearch();
+      this.searchKey({ name: "paste", paste: options.query });
+    }
   }
 
   /** So nothing runs after the terminal is restored. */
@@ -216,14 +223,20 @@ export class App {
     return this.pending === 0 && this.searchTimer === null;
   }
 
-  private async call(kind: "cli" | "taskstate", argv: string[], json = true): Promise<CallResult> {
-    if (this.disposed) return { ok: false, code: "Closed", message: "the interface has ended", exit: 1 };
+  private async call(
+    kind: "cli" | "taskstate",
+    argv: string[],
+    json = true,
+    search?: SearchOverlay,
+  ): Promise<CallResult> {
+    const cancelled = () => this.disposed || (search !== undefined && this.model.search !== search);
+    if (cancelled()) return { ok: false, code: "Closed", message: "request cancelled", exit: 1 };
     this.pending++;
     // Let the busy mark be drawn before the call: most calls run synchronously and would hold the frame back.
     this.onChange();
     try {
       await new Promise((resolve) => this.timers.setTimeout(() => resolve(null), BUSY_FRAME_MS));
-      if (this.disposed) return { ok: false, code: "Closed", message: "the interface has ended", exit: 1 };
+      if (cancelled()) return { ok: false, code: "Closed", message: "request cancelled", exit: 1 };
       const result = kind === "cli" ? await this.runner.cli(argv) : await this.runner.taskstate(argv, json);
       if (!result.ok && (result.code === "MaintenanceInProgress" || result.code === "Busy"))
         this.model.status = { text: this.model.t("paused"), kind: "paused" };
@@ -256,15 +269,7 @@ export class App {
     const status = await this.call("cli", ["status"]);
     if (!status.ok) return;
     const json = status.json as { initialised?: boolean; project?: { name?: string } | null };
-    const initialised = json.initialised === true;
-    let documents = 0;
-    if (initialised) {
-      const visible = await this.call("cli", ["catalog", "--limit", "1"]);
-      const hidden = await this.call("cli", ["catalog", "--removed", "--limit", "1"]);
-      for (const answer of [visible, hidden])
-        if (answer.ok) documents += Number((answer.json as { total?: number }).total ?? 0);
-    }
-    this.model.store = { initialised, project: json.project?.name ?? null, documents };
+    this.model.store = { initialised: json.initialised === true, project: json.project?.name ?? null, documents: null };
   }
 
   async load(page: PageId): Promise<void> {
@@ -350,12 +355,13 @@ export class App {
     page.error = null;
     page.docs = (visible.json as { documents: DocJson[] }).documents;
     page.hidden = hidden.ok ? (hidden.json as { documents: DocJson[] }).documents : [];
-    if (this.model.store) this.model.store.documents = page.docs.length + page.hidden.length;
+    if (this.model.store) this.model.store.documents = page.docs.length;
     page.sel = Math.max(0, Math.min(page.sel, facetDocs(this.model).length - 1));
   }
 
   private async loadSessions(): Promise<void> {
     const page = this.model.sessions;
+    const { harness } = page;
     const range = RANGES[page.range] ?? 0;
     const since = range === 0 ? [] : ["--since", new Date(this.now() - range * 86_400_000).toISOString().slice(0, 10)];
     const query = page.query.trim();
@@ -371,6 +377,7 @@ export class App {
       ...since,
       ...(query.startsWith("-") ? ["--", query] : []),
     ]);
+    if (page.harness !== harness || RANGES[page.range] !== range || query !== page.query.trim()) return;
     if (!answer.ok) {
       page.error = answer.code === "NotAStore" ? this.model.t("libNotInit") : answer.message;
       return;
@@ -417,6 +424,11 @@ export class App {
 
   private async loadAgents(): Promise<void> {
     const page = this.model.agents;
+    const store = this.model.store;
+    if (store?.initialised && store.documents === null) {
+      const visible = await this.call("cli", ["catalog", "--limit", "1"]);
+      if (visible.ok) store.documents = Number((visible.json as { total: number }).total);
+    }
     const answer = await this.call("cli", ["install", "--dry-run"]);
     if (!answer.ok) {
       page.error = answer.message;
@@ -449,7 +461,9 @@ export class App {
   }
 
   private async openReader(session: SessionJson): Promise<void> {
-    const answer = await this.call("cli", ["sessions", "read", session.session, "--tail", "200"]);
+    const locator =
+      session.at === undefined ? ["--tail", "200"] : ["--at", String(session.at), "--before", "0", "--after", "8"];
+    const answer = await this.call("cli", ["sessions", "read", session.session, ...locator]);
     if (!answer.ok) {
       this.model.status = { text: this.model.t("failed", answer.message), kind: "fail" };
       return;
@@ -523,6 +537,8 @@ export class App {
     }
     if (m.help) {
       if (key.name === "escape" || key.name === "?" || key.name === "q" || key.name === "enter") m.help = false;
+      if (key.name === "j" || key.name === "down") this.helpTop++;
+      if (key.name === "k" || key.name === "up") this.helpTop = Math.max(0, this.helpTop - 1);
       return;
     }
     if (key.ctrl && key.name === "k") {
@@ -553,6 +569,7 @@ export class App {
         this.openSearch();
         return;
       case "?":
+        this.helpTop = 0;
         m.help = true;
         return;
       case "q":
@@ -702,7 +719,7 @@ export class App {
     const page = m.tasks;
     const show = page.detail;
     if (key.name === "enter") {
-      if (page.layer === "list") page.layer = m.cols >= WIDE_COLS && !m.right ? "detail" : "detail";
+      if (page.layer === "list") page.layer = "detail";
       else if (page.layer === "detail" && (show?.expectations.length ?? 0) > 0) {
         page.layer = "expectation";
         page.detailView.top = 0;
@@ -848,8 +865,7 @@ export class App {
     const prompt = m.prompt;
     if (prompt === null) return;
     if (key.name === "escape") {
-      if (prompt.input.text !== "" && prompt.purpose === "add") prompt.input = { text: "", cursor: 0 };
-      else m.prompt = null;
+      m.prompt = null;
       return;
     }
     if (key.name === "enter") {
@@ -862,14 +878,15 @@ export class App {
         return;
       }
       if (text === "") return;
-      // Explorer's "Copy as path" and a path dropped on Windows Terminal come in double quotes, which no Windows file
-      // name can hold: one surrounding pair is taken off.
-      const path = /^"[^"]+"$/u.test(text) ? text.slice(1, -1) : text;
-      const dir = path.startsWith("~/") || path.startsWith("~\\") ? join(m.homeDir, path.slice(2)) : path;
+      const path = /^(?:"[^"]+"|'[^']+')$/u.test(text) ? text.slice(1, -1) : text;
+      const file = path.startsWith("~/") || path.startsWith("~\\") ? join(m.homeDir, path.slice(2)) : path;
+      const ext = extname(file).toLowerCase();
+      const ocr = ext === ".pdf" || !INGEST_EXTENSIONS.includes(ext);
       this.ask({
-        title: m.t("wAdd", path),
+        title: m.t(IMAGE_EXTENSIONS.includes(ext) ? "wImage" : "wAdd", path),
         runner: "cli",
-        argv: ["ingest", dir],
+        argv: ["ingest", file.startsWith("-") ? `./${file}` : file],
+        ...(ocr ? { toggle: { label: m.t("wOcr"), flag: "--ocr", on: false } } : {}),
         tier: { chosen: null },
         yOnly: false,
         page: "library",
@@ -900,10 +917,12 @@ export class App {
     }
     if (key.name === "space" && confirm.toggle) {
       confirm.toggle.on = !confirm.toggle.on;
+      this.confirmShown = false;
       return;
     }
     if (confirm.tier && (key.name === "o" || key.name === "p")) {
       confirm.tier.chosen = key.name === "o" ? "open" : "personal";
+      this.confirmShown = false;
       return;
     }
     const yes = key.name === "y" || (key.name === "enter" && !confirm.yOnly);
@@ -921,7 +940,8 @@ export class App {
     m.status = { text: m.t("running", command), kind: "busy" };
     this.onChange();
     const result = confirm.runner === "cli" ? await this.call("cli", argv) : await this.call("taskstate", argv, false);
-    m.audit.push({ command, ok: result.ok });
+    const imported = result.ok && argv[0] === "ingest" ? ingestStatus(m, result.json) : null;
+    m.audit.push({ command, ok: result.ok && imported?.kind !== "fail" });
     if (!result.ok) {
       m.status = { text: m.t("failed", `${result.code}: ${result.message}`), kind: "fail" };
       return;
@@ -930,7 +950,10 @@ export class App {
       m.library.last = confirm.undo ? { argv, undo: confirm.undo, title: confirm.doneText } : null;
     await this.load(confirm.page);
     if (confirm.page === "library") await this.loadStatus();
-    m.status = { text: `${confirm.undo ? `u ${m.t("kUndo")} · ` : ""}${m.t("done", confirm.doneText)}`, kind: "ok" };
+    m.status = imported ?? {
+      text: `${confirm.undo ? `u ${m.t("kUndo")} · ` : ""}${m.t("done", confirm.doneText)}`,
+      kind: "ok",
+    };
   }
 
   private undo(): void {
@@ -953,35 +976,39 @@ export class App {
   }
 
   private openSearch(): void {
-    this.model.search = {
-      input: { text: "", cursor: 0 },
-      mode: "library",
-      real: false,
-      hits: null,
-      avoided: null,
-      sel: 0,
-      error: null,
-    };
+    const m = this.model;
+    m.search = newSearch(m.page === "library" || m.page === "sessions" ? m.page : "all");
   }
 
   private searchKey(key: Key): void {
     const m = this.model;
     const search = m.search;
-    if (search === null) return;
-    if (key.name === "escape") {
-      if (search.input.text !== "") {
-        search.input = { text: "", cursor: 0 };
-        search.hits = null;
-      } else m.search = null;
-      return;
-    }
-    if (key.ctrl && key.name === "k") {
+    if (!search) return;
+    if ((key.ctrl && key.name === "k") || (!search.reader && key.name === "escape")) {
+      if (this.searchTimer !== null) this.timers.clearTimeout(this.searchTimer);
+      this.searchTimer = null;
       m.search = null;
       return;
     }
-    if (key.name === "tab") {
-      search.mode = search.mode === "library" ? "sessions" : "library";
-      this.scheduleSearch(0, false);
+    if (search.reader) {
+      const r = search.reader;
+      if (key.name === "escape" || key.name === "q") search.reader = null;
+      if (key.name === "up" || key.name === "k") r.top = Math.max(0, r.top - 1);
+      if (key.name === "down" || key.name === "j") r.top++;
+      if (key.name === "pageup" || (key.ctrl && key.name === "u")) r.top = Math.max(0, r.top - this.halfPage());
+      if (key.name === "pagedown" || (key.ctrl && key.name === "d")) r.top += this.halfPage();
+      if (key.name === "g" || key.name === "home") r.top = 0;
+      if (key.name === "G" || key.name === "end") r.top = Number.MAX_SAFE_INTEGER;
+      return;
+    }
+    if (key.name === "tab" || key.name === "backtab") {
+      const modes = ["all", "library", "sessions"] as const;
+      const mode = modes[(modes.indexOf(search.mode) + (key.name === "tab" ? 1 : 2)) % modes.length] ?? "all";
+      this.scheduleSearch(newSearch(mode, search.input), 0);
+      return;
+    }
+    if (key.ctrl && key.name === "r" && search.mode !== "sessions" && (m.models.decide || m.models.embed)) {
+      this.scheduleSearch(newSearch(search.mode, search.input, true), 0);
       return;
     }
     if (key.name === "down" || key.name === "up") {
@@ -989,81 +1016,36 @@ export class App {
       return;
     }
     if (key.name === "enter") {
-      this.scheduleSearch(0, true);
+      this.openHit(search);
       return;
     }
-    const before = search.input.text;
-    search.input = editInput(search.input, key);
-    if (search.input.text !== before) this.scheduleSearch(SEARCH_DEBOUNCE_MS, false);
+    const input = editInput(search.input, key);
+    if (input.text === search.input.text) search.input = input;
+    else this.scheduleSearch(newSearch(search.mode, input), SEARCH_DEBOUNCE_MS);
   }
 
-  private scheduleSearch(ms: number, real: boolean): void {
+  private openHit(search: SearchOverlay): void {
+    const hit = search.hits?.[search.sel];
+    if (hit) void readHit(this.model, search, hit, (argv) => this.call("cli", argv, true, search)).then(this.onChange);
+    else if (search.hits === null && search.input.text.trim()) search.openWhenReady = true;
+  }
+
+  private scheduleSearch(search: SearchOverlay, ms: number): void {
     if (this.searchTimer !== null) this.timers.clearTimeout(this.searchTimer);
+    this.searchTimer = null;
+    this.model.search = search;
+    if (!search.input.text.trim()) return;
     this.searchTimer = this.timers.setTimeout(() => {
       this.searchTimer = null;
-      void this.runSearch(real);
+      void this.runSearch(search);
     }, ms);
   }
 
-  private async runSearch(real: boolean): Promise<void> {
-    const search = this.model.search;
-    if (search === null) return;
-    const text = search.input.text.trim();
-    if (text === "") {
-      search.hits = null;
-      this.onChange();
-      return;
-    }
-    search.real = real;
-    if (search.mode === "library") {
-      const answer = await this.call(
-        "cli",
-        text.startsWith("-")
-          ? ["search", "--limit", "10", ...(real ? [] : ["--no-rerank"]), "--", text]
-          : ["search", text, "--limit", "10", ...(real ? [] : ["--no-rerank"])],
-      );
-      if (this.model.search !== search) return;
-      if (!answer.ok) {
-        search.error = answer.message;
-        search.hits = [];
-        return;
-      }
-      const json = answer.json as {
-        hits?: { title: string; tier: string; text: string; source: string }[];
-        avoided?: { removed: number; excluded: number };
-      };
-      search.error = null;
-      search.hits = (json.hits ?? []).map((hit) => ({
-        title: hit.title,
-        tier: hit.tier,
-        text: hit.text,
-        source: hit.source,
-      }));
-      search.avoided = json.avoided ?? null;
-    } else {
-      const answer = await this.call(
-        "cli",
-        text.startsWith("-")
-          ? ["sessions", "search", "--limit", "10", "--", text]
-          : ["sessions", "search", text, "--limit", "10"],
-      );
-      if (this.model.search !== search) return;
-      if (!answer.ok) {
-        search.error = answer.message;
-        search.hits = [];
-        return;
-      }
-      const hits = (answer.json as { hits?: SessionJson[] }).hits ?? [];
-      search.error = null;
-      search.avoided = null;
-      search.hits = hits.map((hit) => ({
-        title: hit.title,
-        tier: hit.harness,
-        text: hit.excerpt ?? "",
-        source: hit.session,
-      }));
-    }
-    search.sel = Math.min(search.sel, Math.max(0, search.hits.length - 1));
+  private async runSearch(search: SearchOverlay): Promise<void> {
+    await findHits(search, (argv) => this.call("cli", argv, true, search));
+    if (this.disposed || this.model.search !== search) return;
+    if (search.openWhenReady) this.openHit(search);
+    this.onChange();
   }
 
   resize(cols: number, rows: number): void {
@@ -1098,8 +1080,8 @@ export class App {
       },
     ];
     let body: Row[];
-    if (m.help) body = this.helpRows(cols);
-    else if (m.search !== null) body = this.searchRows(cols, bodyHeight);
+    if (m.help) body = this.helpRows(cols, bodyHeight);
+    else if (m.search !== null) body = searchRows(m, m.search, bodyHeight);
     else if (split) {
       const [left, right] = this.splitPanes(leftWidth, rightWidth, bodyHeight, nowMs);
       body = besideRows(left, right, leftWidth, rightWidth, bodyHeight, m.glyphs.vline, a);
@@ -1121,6 +1103,8 @@ export class App {
       m.t("tabAgents"),
       narrow ? m.t("tabDoctorShort") : m.t("tabDoctor"),
     ];
+    if (narrow && displayWidth(labels.join(""), a) + 15 > cols && m.lang === "en")
+      labels.splice(0, 5, "Task", "Docs", "Chat", "Apps", "Check");
     const spans: Span[] = narrow ? [] : [{ text: ` ${m.t("appName")} `, style: { bold: true } }];
     labels.forEach((label, index) => {
       const current = PAGES[index] === m.page;
@@ -1129,7 +1113,7 @@ export class App {
       if (!narrow) spans.push({ text: " " });
     });
     const used = displayWidth(spans.map((s) => s.text).join(""), a);
-    const right = narrow ? "^K" : `^K ${m.t("trySearch")}${m.store?.project ? `   ${m.store.project}` : ""}`;
+    const right = m.search || narrow ? "" : (m.store?.project ?? "");
     const gap = cols - used - displayWidth(right, a) - 1;
     if (gap > 0) spans.push({ text: " ".repeat(gap) }, { text: right, style: { dim: true } });
     return spans;
@@ -1175,61 +1159,9 @@ export class App {
     return doctorRows(m, cols, height);
   }
 
-  private searchRows(cols: number, height: number): Row[] {
+  private helpRows(cols: number, height: number): Row[] {
     const m = this.model;
-    const search = m.search;
-    if (search === null) return [];
-    const a = m.paint.ambiguous;
-    const view = m.store?.project ? `${m.store.project}+${m.t("viewUser")}` : m.t("viewUser");
-    const rows: Row[] = [
-      fitRow(
-        [
-          { text: ` ${m.t("searchTitle", `${m.glyphs.personal} personal`, view)}`, style: { bold: true } },
-          {
-            text: `  [${search.mode === "library" ? m.t("searchLibrary") : m.t("searchSessions")}]`,
-            style: { dim: true },
-          },
-        ],
-        cols,
-        a,
-      ),
-      inputRow(` ${m.glyphs.prompt} `, search.input, cols, a),
-      [{ text: rule(m.glyphs.hline, cols, a), style: { dim: true } }],
-    ];
-    const foot: Row[] = [];
-    if (search.avoided && search.mode === "library")
-      foot.push(line(` ${m.t("searchAvoided", search.avoided.removed, search.avoided.excluded)}`, { dim: true }));
-    foot.push(line(` ${search.real ? m.t("searchReal") : m.t("searchTyping")}`, { dim: true }));
-    const room = height - rows.length - foot.length;
-    const hits: Row[] = [];
-    if (search.error !== null) hits.push(line(` ${m.t("failed", search.error)}`, { fg: "red" }));
-    else if (search.hits !== null && search.hits.length === 0) hits.push(line(` ${m.t("searchNone")}`, { dim: true }));
-    for (const [index, hit] of (search.hits ?? []).entries()) {
-      const selected = index === search.sel;
-      const glyph = search.mode === "library" ? (hit.tier === "open" ? m.glyphs.open : m.glyphs.personal) : hit.tier;
-      const head = fitRow(
-        [
-          { text: `${selected ? m.glyphs.cursor : " "}${index + 1} ${glyph} ` },
-          { text: hit.title || hit.source, style: { bold: true } },
-        ],
-        cols,
-        a,
-      );
-      hits.push(selected ? head.map((span) => ({ text: span.text, style: { ...span.style, inverse: true } })) : head);
-      const excerpt = hit.text.replace(/\s+/gu, " ").trim();
-      if (excerpt) hits.push(...wrapped(`${m.glyphs.more}${excerpt}`, cols, a, { dim: true }, 3).slice(0, 1));
-    }
-    return [
-      ...rows,
-      ...hits.slice(0, Math.max(0, room)),
-      ...Array.from({ length: Math.max(0, room - hits.length) }, () => [] as Row),
-      ...foot,
-    ];
-  }
-
-  private helpRows(cols: number): Row[] {
-    const m = this.model;
-    const rows: Row[] = [line(` ${m.t("helpTitle")} · ${m.t("helpClose")}`, { bold: true })];
+    const rows: Row[] = [];
     for (const hint of this.hints())
       rows.push(
         fitRow(
@@ -1238,8 +1170,36 @@ export class App {
           m.paint.ambiguous,
         ),
       );
-    rows.push(line("  ^C      quit · ^Z suspend · Esc back", { dim: true }));
-    return rows;
+    rows.push(line(`  ${m.t("helpExit")}`, { dim: true }));
+    this.helpTop = Math.min(this.helpTop, Math.max(0, rows.length - height + 1));
+    return [
+      line(` ${m.t("helpTitle")} · ${m.t(rows.length >= height ? "helpMore" : "helpClose")}`, { bold: true }),
+      ...rows.slice(this.helpTop),
+    ];
+  }
+
+  private shortcuts(): Hint[] {
+    const m = this.model,
+      t = m.t,
+      layer = this.layer();
+    if (m.help) return [{ key: "Esc", label: t("kBack"), prio: 9 }];
+    const hints: Hint[] = [];
+    const empty =
+      layer === "list" &&
+      ((m.page === "tasks" && !m.tasks.list?.length) ||
+        (m.page === "library" && !facetDocs(m).length) ||
+        (m.page === "sessions" && !m.sessions.list?.length));
+    if (!empty) {
+      hints.push({ key: "↑↓", label: t(layer === "reader" ? "kScroll" : "kMove"), prio: 6 });
+      const primary = this.hints().find((hint) => hint.key === "↵" || hint.key === "D");
+      if (primary) hints.push({ ...primary, prio: 9 });
+    }
+    if (m.page === "library" && layer === "list") hints.push({ key: "A", label: t("kAdd"), prio: 7 });
+    hints.push({ key: "/", label: t("kSearch"), prio: 10 }, { key: "?", label: t("kHelp"), prio: 10 });
+    hints.push(
+      layer === "list" ? { key: "q", label: t("kQuit"), prio: 8 } : { key: "Esc", label: t("kBack"), prio: 9 },
+    );
+    return hints;
   }
 
   hints(): Hint[] {
@@ -1248,7 +1208,7 @@ export class App {
     const layer = this.layer();
     const common: Hint[] = [
       { key: "j/k", label: t("kMove"), prio: 5 },
-      { key: "^K", label: t("kSearch"), prio: 6 },
+      { key: "/ ^K", label: t("kSearch"), prio: 6 },
       { key: "1-5", label: t("kPages"), prio: 3 },
       { key: "r", label: t("kRefresh"), prio: 1 },
       { key: "q", label: t("kQuit"), prio: 2 },
@@ -1336,13 +1296,12 @@ export class App {
         rows.push(
           fitRow(
             [
-              { text: ` ${m.t("confirmChoose")}   ` },
-              { text: `${m.glyphs.open} open`, style: chosen === "open" ? { inverse: true } : { dim: true } },
-              { text: "  " },
               {
-                text: `${m.glyphs.personal} personal`,
-                style: chosen === "personal" ? { inverse: true } : { dim: true },
+                text: ` ${m.t("confirmLocal")}`,
+                style: chosen === "personal" ? { inverse: true } : { dim: chosen !== null },
               },
+              { text: "   " },
+              { text: m.t("confirmCloud"), style: chosen === "open" ? { inverse: true } : { dim: chosen !== null } },
             ],
             cols,
             a,
@@ -1355,7 +1314,10 @@ export class App {
       rows.push(
         fitRow(
           [
-            { text: ` ${confirm.yOnly ? m.t("confirmYesOnly") : m.t("confirmYes")}   `, style: { bold: true } },
+            {
+              text: ` ${confirm.tier?.chosen === null ? m.t("confirmChoose") : confirm.yOnly ? m.t("confirmYesOnly") : m.t("confirmYes")}   `,
+              style: { bold: true },
+            },
             { text: m.t("confirmNo"), style: { dim: true } },
           ],
           cols,
@@ -1378,6 +1340,10 @@ export class App {
         inputRow(` ${m.prompt.label}`, m.prompt.input, cols, a),
         fitRow(line(` ↵   Esc ${m.t("kBack")}`, { dim: true }), cols, a),
       ];
+    if (m.search || m.help) {
+      const keys = m.search ? searchHints(m, m.search) : this.shortcuts();
+      return [hline, hintBar(keys, cols, a, "")];
+    }
     const status = m.status;
     const busy = this.pending > 0 && status?.kind !== "paused";
     const statusRow: Row = busy
@@ -1398,21 +1364,7 @@ export class App {
             },
             { text: status.text, style: { dim: true } },
           ];
-    return [
-      hline,
-      fitRow(statusRow, cols, a),
-      hintBar(m.search ? this.searchHints() : this.hints(), cols, a, m.t("more")),
-    ];
-  }
-
-  private searchHints(): Hint[] {
-    const t = this.model.t;
-    return [
-      { key: "↵", label: t("searchReal").split(":")[0] ?? "", prio: 9 },
-      { key: "Tab", label: `${t("searchLibrary")}/${t("searchSessions")}`, prio: 7 },
-      { key: "↑↓", label: t("kMove"), prio: 6 },
-      { key: "Esc", label: t("kBack"), prio: 8 },
-    ];
+    return [hline, fitRow(statusRow, cols, a), hintBar(this.shortcuts(), cols, a, "")];
   }
 }
 

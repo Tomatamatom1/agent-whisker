@@ -1,4 +1,3 @@
-// Independently checks library-eval scoring, grouping, and baselines; rule, parameter, or question changes require explicit baseline rewrites.
 import assert from "node:assert/strict";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -165,6 +164,12 @@ test("the README publishes the baseline revisions, every group's metrics and ran
     lines.filter((line) => line.startsWith("Missed in the top")),
     [`Missed in the top ${baseline.params.limit} (${baseline.missed.length}): ${baseline.missed.join(", ")}.`],
   );
+});
+
+test("a deep evaluation records its own candidate depth and preserves the baseline parameters", () => {
+  const deep = runLibraryEval({ deep: true });
+  assert.deepEqual(deep.params, { ...readBaseline().params, searchPerQuery: 200 });
+  crossCheck(deep);
 });
 
 test("the library evaluation does not fall below its baseline", (t) => {

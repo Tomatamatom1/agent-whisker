@@ -1,8 +1,4 @@
-/**
- * Matches `engines` in the root package.json. 24.22.1 is the first 24 release with V8's fix for a JSON.parse defect:
- * after an object key holding a backslash, a later escaped key of the same decoded length can come back as that
- * earlier key (nodejs/node#66916). 25 is an odd release, no longer supported upstream.
- */
+// Earlier releases on both lines can silently change escaped JSON keys (nodejs/node#66916).
 const SUPPORTED_NODE: readonly (readonly [number, number, number])[] = [
   [24, 22, 1],
   [26, 13, 0],

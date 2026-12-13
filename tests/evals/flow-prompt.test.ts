@@ -104,7 +104,7 @@ test("the canary's world holds the pair its prompt shares with an earlier sessio
   // The pair, its count and its date; the call searches with the pair first and may add the prompt's other rare words.
   assert.ok(
     lineIn(paired.root)?.startsWith(
-      `agent-whisker has 1 earlier session that contains "${PAIR_WORDS[0]}" and "${PAIR_WORDS[1]}" together (latest match: ${PAIRED.start.slice(0, 10)}). Search: mcp__agent-whisker__session_search {"queries":["${PAIR_WORDS.join(" ")}`,
+      `agent-whisker has 1 earlier session that contains "${PAIR_WORDS[0]}" and "${PAIR_WORDS[1]}" together (latest match: ${PAIRED.start.slice(0, 10)}). Search: mcp__agent-whisker__session_search {"query":"${PAIR_WORDS.join(" ")}`,
     ),
   );
   // The base world may hold another pair of the prompt's words, never this one.

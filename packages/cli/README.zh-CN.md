@@ -19,6 +19,10 @@
 
 `search` 和 `sessions search` 把每个位置参数当作一条查询，最多 8 条，每条最多 1024 个 UTF-8 字节。用引号把多个词作为一条查询，例如 `agent-whisker search "audit risk"`。
 
+
+搜文档时，`--limit` 控制显示条数。用 `--deep` 增加召回深度，用 `--rerank-pool 50` 给最多 50 条合格候选打分。三个选项可以单独调整。
+要按顺序查找紧挨着的词，需要让 shell 把双引号也传进去，例如 `agent-whisker search '"audit risk"'`。普通多词搜索优先找覆盖全部关键词的段落。搜索 `parseHTTPResponse` 也能找到 `parse_http_response`，反过来也可以。要逐处列出包含标点在内的原文匹配，用 `grep -F`。 只搜带引号的词组时，默认跳过向量和重排。普通查询没有命中时，`titles` 单列最多三个标题匹配。
+
 `sessions search` 默认只搜用户和助手的对话；用 `--role all` 可包含工具。`--role user` 只保留人输入的内容，人在代理忙时输入的提示也算：harness 以用户条目写下的通知、其他代理的消息和中断标记显示为 `user (task-notification)`、`user (agent-message)` 或 `user (interrupt)`，不在其中。不带查询的列表在会话下面打印它最新的请求，写作 `    recent: <text>`，标题已经以它开头时不打印。带 `--json` 时，每个会话和命中都带 `nativeId`，即它所属程序自己的 id，`taskstate` 记录的就是它。`sessions grep` 搜索保留的条目（包括工具调用和保留的结果）。`sessions read --results` 还可以从未改变的源文件读出未保留的结果。`sessions read` 沿用 core 的 24 KB 预算（24,576 字节，`SESSION_READ_DEFAULT_BYTES`），是 MCP 服务 `session_read` 默认 8 KB（8,192 字节）的三倍，读到预算时会说明用哪条命令接着读。`sessions search --file <path>` 把列表或搜索限定在某个任意角色的条目里提到这个文件的会话，编辑过它的工具调用也算，不管 `--role` 保留哪些命中：`--file src/vectors.ts` 能匹配 `packages/core/src/vectors.ts:37` 和 `./src/vectors.ts`，不匹配 `my-vectors.ts` 或 `src/vectors.tsx`。
 
 在交互式终端上，`search`、`sessions search` 和 `sessions read` 显示的文档或会话文本中的终端控制字符（转义序列，例如写剪贴板的 `OSC 52`）和 BiDi 方向覆盖字符打印为 `?`，换行和制表符保留；管道输出、`--json` 和 `read` 则逐字节打印保存的文本。
@@ -45,13 +49,13 @@
 - Magpie 的条目已经列出的客户端，继续由 Magpie 负责。`--via magpie` 把其余客户端交给 Magpie，而不是直接注册。Magpie 会把它的 Library 重新分发到各个 agent 的配置里，所以影响可能不止新加的这个条目。即使 Magpie 成功退出，安装程序也会检查有没有分发错误。
 - MCP 步骤之后，每个程序通过它自己的命令装上它自己的那一份，`--apply all` 包括这些步骤。从别处装的同名那一份不会被改动，消息里会给出移除它的命令；被关掉的保持关闭。
 - `claude-plugin` 通过 `claude plugin install agent-whisker --marketplace <checkout> --scope user` 从当前检出目录安装 Claude Code 插件。
-- `codex-plugin` 把同一个目录作为 Codex 插件交给 Codex：该 marketplace 还没添加时先运行 `codex plugin marketplace add <checkout>`，然后运行 `codex plugin add agent-whisker@agent-whisker`，它也会替换别的版本的副本。之后这一步会说明：Codex 只在你信任这些钩子之后才运行它们，下次启动时会问，插件每次更新后还会再问；还说明加哪个可写根目录可以让每次 `taskstate` 写入不必再确认。`doctor` 给出插件的版本（与这个检出目录的版本对比）以及它是否启用；钩子是否已被信任由 Codex 自己显示（`/hooks`），`doctor` 不读取，因为只有 `codex app-server` 列出它，而它会自行打开网络连接。
+- `codex-plugin` 把同一个目录作为 Codex 插件交给 Codex：该 marketplace 还没添加时先运行 `codex plugin marketplace add <checkout>`，然后运行 `codex plugin add agent-whisker@agent-whisker`，它也会替换别的版本的副本。之后这一步会说明：Codex 只在你信任这些钩子之后才运行它们，下次启动时会问，插件每次更新后还会再问；还说明加哪个可写根目录可以让每次 `taskstate` 写入不必再确认。`doctor` 给出插件的版本（与这个检出目录的版本对比）以及它是否启用；钩子是否已被信任由 Codex 自己显示（`/hooks`），`doctor` 不读取，因为只有 `codex app-server` 列出它，而它会自行打开网络连接。 检查先运行 `codex plugin list --json --marketplace agent-whisker`。只有确认插件已启用、来自本仓库且版本一致时才跳过全局市场查询。移除时仍检查所有市场。
 - `pi-package` 运行 `pi install <checkout>/packages/pi-extension --no-approve`；pi 已经从别的来源装了这个扩展时，它不会在旁边再装一份。
 - `antigravity-plugin` 运行 `agy plugin install <checkout>/packages/antigravity-plugin`，它也会替换较旧的副本。agy 不记录插件从哪里装来，所以这一步把 agy 那份副本的文件和这个目录的文件逐一比较；文件不同的副本，只有当它的 `hooks.json` 运行 `agent-whisker hook antigravity` 时才算作我们的旧副本，否则拒绝执行，并给出 `agy plugin uninstall agent-whisker`。
 - `dsh-skill` 写入 `$DSH_HOME/skills/task-state/`（默认 `~/.dsh`）：task-state 技能、`agents/review.md` 和 `review-perspectives.md`，前提是这个目录不存在，或者里面是安装程序自己写的这几个文件（它的 `SKILL.md` 是 task-state 技能：看名字，以及描述里讲的 `taskstate` 命令），中断的写入留下的临时文件会被清掉；目录里有别的文件，或者 `SKILL.md` 是你自己写的，就拒绝执行。dsh 没有安装技能的命令。
 - `dsh-plugin` 给 dsh 装上 agent-whisker 的插件（见 [dsh 插件指南](../dsh-plugin/README.zh-CN.md)）：在主目录那一层里多一项，即 `agent-whisker-plugin` 这一行，它写明这个检出目录里的 `packages/dsh-plugin/index.js`，并把 `wrapper` 步骤写的 `launcher` 和 `taskstate` 作为它的 `config`。主目录那一层不存在、也没有哪一层有条目时，它写入这一层（服务器的条目和这一行）；这一层恰好是安装程序写的内容时（只有条目，或者还有一行属于别的检出目录或启动脚本），它整个重写，保留条目的命令；你自己的文件，或者是符号链接的主目录那一层，从不改动，这一步会给出要加进去的那一行，或者用来替换它找到的那一行。dsh 在启动时读取插件，所以之后要重启它。`install --remove dsh-plugin` 从安装程序自己写的文件里去掉这一行，别的文件则给出要删的那一行。`doctor` 的 `dsh-plugin` 一行检查：主目录那一层里的这一行（profile 自己的文件关不掉它，因为 dsh 先应用那一层）、它写明的文件、两个路径是不是可执行文件、dsh 的版本和插件的 `checked.json`，以及插件的加载记录（`$DSH_HOME/agent-whisker-plugin.json`）和收集到的最新一个 dsh 主会话：没有加载时说“dsh sessions since … ran without the plugin”。文字有没有到达模型，它判断不了。没有这一行时，dsh 得不到开头那一行提示、任务视图、条目里写明的写入者以及提醒；无论有没有这一行，在 `workspace-write` 下，模型第一次用 `taskstate` 写入都会被它的沙箱拒绝，要等你批准（用 dsh 自己的 `additionalWritableRoots` 可以避免，需手动设置：见 [dsh 插件指南](../dsh-plugin/README.zh-CN.md#可写的任务状态目录)）。
 - `install --remove` 通过各个程序自己的命令移除它的那一份（见 [移除 agent-whisker](#移除-agent-whisker)）：`claude plugin marketplace remove agent-whisker`，它同时卸载插件；`codex plugin remove agent-whisker@agent-whisker`，然后 `codex plugin marketplace remove agent-whisker`；`pi remove <source>`；`agy plugin uninstall agent-whisker`。dsh 没有这样的命令，所以安装程序自己删除 `$DSH_HOME/skills/task-state` 和它自己写的主目录那一层。某个程序在 `AGENT_WHISKER_AGENTS` 里关掉时，它的这一步显示 “off”，`doctor` 会指出它仍有的那一份，并给出移除它的命令。
-- `rules-codex`、`rules-pi`、`rules-antigravity` 和 `rules-dsh` 在该客户端的模型读取的全局指令文件里加一个带标记的块：Codex 是 `AGENTS.override.md`（有内容时），否则是它的 `AGENTS.md`（在 `CODEX_HOME` 中，默认 `~/.codex`）；pi 是它的 agent 目录（`PI_CODING_AGENT_DIR`，默认 `~/.pi/agent`）里 `AGENTS.override.md`、`AGENTS.md`、`AGENTS.MD`、`CLAUDE.md`、`CLAUDE.MD` 中找到的第一个，一个都没有时新建 `AGENTS.md`；Antigravity 是 `~/.gemini/config/rules/agent-whisker.md`，这一点只来自它的文档；dsh 是 `$DSH_HOME/AGENTS.md`（默认 `~/.dsh`）。`--apply rules` 指定全部四个步骤；`--apply all` 不包括它们，因为它们会写进人写的文件。没有配置服务的客户端什么也不会得到；`rules-claude` 只做报告，因为 Claude Code 开头那一行提示来自插件；只有 `claude-plugin` 步骤找到了已启用的插件，它才会说插件给了这一行。对 Codex、pi、Antigravity 和 dsh，只要它们的那一份已安装并启用，这一步就不再提供规则块，因为那一份会给出规则块的第一、二、四、五行，并在工作目录里有以前的会话时，用开头那一行提示代替第三行（Codex 的插件要等你信任了它的钩子才会给，安装程序看不到这一点；dsh 完整显示服务的说明，它插件的那一行只给出开头那一行提示）；程序读取的文件里已经有的规则块就是第二份，这一步会指出它，并给出 `install --remove rules-<client>`；没有那一份时，仍然提供规则块，并说明原因。预览会打印规则块。`install --remove rules`（或单个规则步骤）把规则块取出来，每个文件的其余部分逐字节保持不变；文件里只有规则块时，删除整个文件。符号链接、还有其他硬链接的文件、只读文件、不是 UTF-8 的文件，以及损坏的标记行都会被拒绝，并说明原因。
+- `rules-codex`、`rules-pi`、`rules-antigravity` 和 `rules-dsh` 在该客户端的模型读取的全局指令文件里加一个带标记的块：Codex 是 `AGENTS.override.md`（有内容时），否则是它的 `AGENTS.md`（在 `CODEX_HOME` 中，默认 `~/.codex`）；pi 是它的 agent 目录（`PI_CODING_AGENT_DIR`，默认 `~/.pi/agent`）里 `AGENTS.override.md`、`AGENTS.md`、`AGENTS.MD`、`CLAUDE.md`、`CLAUDE.MD` 中找到的第一个，一个都没有时新建 `AGENTS.md`；Antigravity 是 `~/.gemini/config/rules/agent-whisker.md`，这一点只来自它的文档；dsh 是 `$DSH_HOME/AGENTS.md`（默认 `~/.dsh`）。`--apply rules` 指定全部四个步骤；`--apply all` 不包括它们，因为它们会写进人写的文件。没有配置服务的客户端什么也不会得到；`rules-claude` 只做报告，因为 Claude Code 开头那一行提示来自插件；只有 `claude-plugin` 步骤找到了已启用的插件，它才会说插件给了这一行。对 Codex、pi、Antigravity 和 dsh，只要它们的那一份已安装并启用，这一步就不再提供规则块，因为那一份会给出规则块的第一、二、四、五行，并在工作目录里有以前的会话时，用开头那一行提示代替第三行（Codex 的插件要等你信任了它的钩子才会给，安装程序看不到这一点；dsh 完整显示服务的说明，它插件的那一行只给出开头那一行提示）；程序读取的文件里已经有的规则块就是第二份，这一步会指出它，并给出 `install --remove rules-<client>`；没有那一份时，仍然提供规则块，并说明原因。预览会打印规则块。`install --remove rules`（或单个规则步骤）把规则块取出来，每个文件的其余部分逐字节保持不变；文件里只有规则块时，删除整个文件。符号链接、还有其他硬链接的文件、只读文件、不是 UTF-8 的文件，以及损坏的标记行都会被拒绝，并说明原因。 若无法确定插件或扩展包的状态，安装器会保留原文件，诊断命令会提示先核实集成状态。
 - `--apply herdr-mod` 在复制应用 mod 之前先用 `herdr-app check` 校验它，并拒绝替换无法识别的已有安装。见 [Herdr 指南](../herdr-plugin/README.zh-CN.md)。
 
 `index repair` 用于修复错误信息或 `doctor` 报告为损坏的派生文件：这时会出现一条 `error: Corrupt:`，提到 `state.db`、`index.db` 或 `sessions.db`，以及这个命令。它在维护屏障下删除 `derived/`，然后从 `truth/` 重建状态、文档索引，以及（留存了会话时）会话索引，其中会话索引通过一次普通的会话同步重建，这次同步也会像 `sessions sync` 那样收集新的会话内容；然后打印它重建了什么。它最多等待 30 秒，让后台服务、MCP 服务和其他命令做完手上对存储的操作；否则以 `BarrierTimeout` 失败，并说明后台服务是否在运行。健康的存储从来不需要它。`error: StorageFailed:` 不是损坏，这个命令也帮不上忙：存储中的某个文件无法打开、读取或写入，这一行会写出是哪个文件以及系统给出的原因（权限、磁盘已满、I/O 错误）；解决之后再运行原来的命令。
@@ -79,6 +83,7 @@
 ## 外部工具
 
 - **文档转换工具**：`PATH` 上的 Poppler `pdftotext` 提取 PDF 正文；装有 `qpdf` 时可提取 PDF 书签并为 `extract` 按页切分；导入 `.docx` 需要 Pandoc `>=2.15`。Markdown 和纯文本不需要这些工具。
+- **表格和文字识别**用 Python `>=3.8`（Unix 上的 `python3`，Windows 上的 `python`）读取表格，用 `tesseract` 识别图片，用 Poppler 的 `pdftoppm` 渲染 PDF 扫描页。运行 `agent-whisker doctor` 可检查这些程序。
 - **重排服务（可选）**：运行 `install --apply wrapper` 时设置 `AGENT_WHISKER_RERANK_URL`、`AGENT_WHISKER_RERANK_MODEL`、`AGENT_WHISKER_RERANK_KEY`，按需设置 `AGENT_WHISKER_RERANK_THRESHOLD`（或用 `AGENT_WHISKER_RERANK=off` 关闭）；见[重排](../core/README.zh-CN.md#重排)，回环层级开关也在那里。
 - **嵌入端点（可选）**：运行 `install --apply wrapper` 时设置 `AGENT_WHISKER_EMBED_URL` 和 `AGENT_WHISKER_EMBED_MODEL`，按需设置 `AGENT_WHISKER_EMBED_LOCAL`、`AGENT_WHISKER_EMBED_QUERY_TEMPLATE` 和 `AGENT_WHISKER_EMBED_PASSAGE_TEMPLATE`（模型卡要求加在被嵌入文本前后的文字），这样每个程序都用上[语义阶段](../core/README.zh-CN.md#语义检索)。然后用 `agent-whisker index embed` 生成向量，`doctor` 的 `embed` 一行会说明它是否可用。这里没有密钥要设置。
 - **Magpie 与 Herdr（可选）**：用 `install --apply mcp --via magpie` 通过 Magpie 分发 MCP 条目，用 `install --apply herdr-plugin,herdr-mod` 接入 Herdr（见 [Herdr 指南](../herdr-plugin/README.zh-CN.md)）。
@@ -176,7 +181,18 @@ agent-whisker extract --state 'Total: $12.50' --fields '{"total":{"type":"number
 
 可以给一个文档库 ID，或明确选择本地 PDF、PNG、JPEG、WebP、Markdown 或文本文件。库内文本来自已存版本；远程端点仅能接收 `open` 层级的库内文档。显式路径和 `--state` 会发送到所选端点，不经过库内分级检查。用 `--url` 或 `--model` 覆盖端点或模型，用 `--reference-date` 指定相对日期的基准日。PDF 需要 `qpdf`；每次合计最多四页或张，每项最多 4 MiB，总计最多 8 MiB。启用提取后，`doctor` 会用虚构金额探测端点，不会读取库内文档。
 
-`ingest <path>…` 添加文件，以及目录下的 Markdown、纯文本、PDF 和 docx 文件。不带 `--scope` 时，已注册项目里的文件归入那个项目，其他文件归入用户作用域。显示为 `source` 的标示，是文件相对项目根目录或家目录的路径；在家目录之外，则是它的绝对路径。每个文件在标准输出上占一行：它的状态、文档 id 和标示：
+```sh
+agent-whisker ingest inventory.xlsx sales.csv
+agent-whisker ingest receipt.png
+agent-whisker ingest ./invoices --ocr --dry-run
+agent-whisker ingest ./invoices --ocr
+```
+
+每张工作表都是一个章节，支持 `.xlsx` 和 `.xlsm`，包括隐藏的工作表。行内保留 `D2=苹果` 这样的单元格地址、原始值、已保存的公式和已有的缓存结果。常见的 Excel 日期和时间还会附上可检索的日期或时刻。在采用 1900 日期系统的工作簿里，搜 `46369` 和 `2026-12-13` 都能找到同一个日期单元格。重新导入已有工作簿即可更新。不会执行公式或宏。旧版 `.xls` 需先另存为 `.xlsx`。请将 `.csv` 和 `.tsv` 保存为 UTF-8。
+
+PNG、JPEG、WebP、TIFF 文件单独导入时会在本机识别文字。加上 `--ocr` 后也处理目录中的图片和 PDF 里没有文字或仅有页码的页面，保留原页码。用 `--ocr` 重新导入旧 PDF 即可更新。用 `tesseract --list-langs` 查看语言包。默认优先用 `chi_sim`，没有时用 `chi_tra`，并加入已安装的 `eng`。指定 `--ocr-lang chi_tra+eng` 会启用 OCR 并按所选语言重新识别。用 `--refresh` 可重跑所有转换。专用语言包放在 `~/.local/share/agent-whisker/tessdata/`，显式设置的 `TESSDATA_PREFIX` 优先。
+
+`ingest <path>…` 导入指定文件，也可以遍历目录导入 Markdown、纯文本、PDF、DOCX 和表格。不带 `--scope` 时，已注册项目里的文件归入那个项目，其他文件归入用户作用域。显示为 `source` 的标示，是文件相对项目根目录或家目录的路径；在家目录之外，则是它的绝对路径。每个文件在标准输出上占一行：它的状态、文档 id 和标示：
 
 - `added`：新文档。
 - `moved`：文档的文件被移动或改了名，是通过不变的字节、只差大小写或 Unicode 规范化的文件名，或者 `--doc` 找到的。文档保留原来的 id。
@@ -245,30 +261,33 @@ agent-whisker: the Codex session "Review the uploader's retry change" has 3 new 
 
 ## 终端界面
 
-`agent-whisker tui [--page tasks|library|sessions|agents|doctor]` 在一个终端界面里呈现任务状态、文档库、会话、各 agent 程序的接入情况和 `doctor`。它除了 Node 不依赖任何东西。它需要交互式终端：标准输入和标准输出都是 TTY，且 `TERM` 不是 `dumb`；否则以退出码 1 退出，报 `error: NotATerminal: …`，标准输出上什么也不写。
+`agent-whisker tui [--page tasks|library|sessions|agents|doctor] [query…]` 在一个终端界面里呈现任务状态、文档库、会话、各 agent 程序的接入情况和 `doctor`。它除了 Node 不依赖任何东西。它需要交互式终端：标准输入和标准输出都是 TTY，且 `TERM` 不是 `dumb`；否则以退出码 1 退出，报 `error: NotATerminal: …`，标准输出上什么也不写。
 
 ```sh
 agent-whisker tui
+agent-whisker tui upload retry
 agent-whisker tui --page library   # 从另一个页签开始
 alias awt='agent-whisker tui'      # 你自己的 shell 别名；CLI 没有内建别名
 ```
 
-它显示的内容都来自在进程内调用的 CLI 自己的命令（带 `--json`），以及 `taskstate … --json`。每次调用都是打开存储、用完即关，所以界面在等待按键时不持有 `store.lock`，`index repair` 可以同时运行。每 2 秒（5 分钟没有按键之后改为每 10 秒），它只比较存储文件的文件戳，不加锁（见 [core](../core/README.zh-CN.md) 的 `storeStamp`），有变化时才重新加载。在三项都完成之前，Agent 页和「模型与诊断」页顶部列出三项起步清单，每一项都按真实状态判断：`init`、`project add` 或 `ingest`，以及 `install`。
+按 `/` 一次搜索资料和会话。在资料页或会话页打开搜索时，默认只查本页类别。输入时启用 `--no-rerank` 和 `--no-semantic`。配置了模型后，可按 `Ctrl+R` 对当前资料查询使用模型，之后修改关键词会恢复本地检索。`Ctrl+U` 删除光标前的内容。结果按文档合并，另列已隐藏或已排除的数量（`avoided`）。
+
+它显示的内容都来自在进程内调用的 CLI 自己的命令（带 `--json`），以及 `taskstate … --json`。每次调用都是打开存储、用完即关，所以界面在等待按键时不持有 `store.lock`，`index repair` 可以同时运行。每 2 秒（5 分钟没有按键之后改为每 10 秒），它只比较存储文件的文件戳，不加锁（见 [core](../core/README.zh-CN.md) 的 `storeStamp`），有变化时才重新加载。Agent 页和「模型与诊断」页仅提示当前需要的一步，如 `init`、`ingest` 或 `install`。
 
 ### 页签
 
 - `1` Tasks：`taskstate` 记录的任务。每条期望有三列：基线、证据、结论，用形状标出：`◆` 达标或通过，`◇` 待复核或缺红灯基线，`⊘` 已失效，`✕` 未达标。已过期的结论会标出来，自审也会：写结论的会话，正是记录其所依据的运行的那个会话。声明只作为 agent 对自己工作的自述显示，从不算作证据。缺口的建议命令只以文本显示，从不运行。
-- `2` Library：顶部是文档的流向：个人与项目文档，然后是 MCP 服务的准入线（可见 N 篇、已隐藏 M 篇），然后是本机边界（`◎` `personal`，仅限本机；`◯` `open`，云端端点可用）。下方是按切面筛选的平铺文档列表：全部可见、`◎` `personal`、`◯` `open`，以及已隐藏与不收录。
+- `2` 资料。顶部显示可见与隐藏数量，以及仅本机处理的 `◎` `personal` 和允许云端处理的 `◯` `open` 数量。用左右方向键切换分类。
 - `3` Sessions：五个 agent 程序的会话，可按程序筛选，可全文检索；源文件已删除、但留存副本还在的会话带有标记；还有全屏阅读器，以及与 Tasks 之间的互相跳转。
 - `4` Agents：五个程序各自的接入状态，以及 `install --dry-run` 的预览。它只预览，从不应用。
-- `5` Models & doctor：模型路径 Decide、Extract 和 Embed，`pdftotext`、`qpdf` 和 `pandoc` 是否找得到，以及 `D`：运行一次 `doctor`。
+- `5` Models & doctor：模型路径 Decide、Extract 和 Embed，`pdftotext`、`qpdf`、`pandoc`、Python、`tesseract` 和 `pdftoppm` 是否可用，以及 `D`：运行一次 `doctor`。
 
 ### 键位
 
 | 键 | 作用 |
 | --- | --- |
 | `1`–`5` | 切换页签 |
-| `Ctrl+K` 或 `/` | 以 agent 视角试搜：输入时用 `--no-rerank` 快速检索；`Enter` 用与 MCP 服务相同的视角重新运行。底栏显示有多少篇已隐藏或已排除的文档不在这次检索的视野里（`avoided`）。 |
+| `/` 或 `Ctrl+K` | 输入时只查本地。`Tab` 切换范围，`Enter` 打开命中位置，`Esc` 返回原结果。 |
 | `j`/`k`、方向键 | 移动 |
 | `g`/`G` | 首项、末项 |
 | `Enter`、`Esc` | 进入、返回 |
@@ -279,7 +298,7 @@ alias awt='agent-whisker tui'      # 你自己的 shell 别名；CLI 没有内�
 | `Ctrl+C` | 在任何一层立即退出 |
 | `Ctrl+Z` | 挂起 |
 
-底栏按优先级显示当前屏幕的键位；放不下的收进 `?`。
+底栏只放常用键。按 `?` 查看当前页的全部操作，内容较长时用上下键翻看。
 
 ### 写操作与确认条
 
@@ -291,7 +310,7 @@ alias awt='agent-whisker tui'      # 你自己的 shell 别名；CLI 没有内�
 - Library，`x`：隐藏或恢复一篇文档，`agent-whisker document remove <doc-id> --scope user|project` 或 `agent-whisker document restore <doc-id> --scope user|project`，范围取文档自己的。
 - Library，`u`：撤销上一次写操作。
 - Library，`E`：排除一个目录，`agent-whisker exclude add <dir> [--hide-ingested]`；空格键切换是否同时隐藏其中已导入的文档。
-- Library，`A`：加入一个目录，`agent-whisker ingest <dir> --tier <tier>`，分级必须明确选择 `open` 或 `personal`。
+- 在资料页按 `A` 输入文件或目录。按 `p` 仅在本机处理（`personal`），或按 `o` 允许云端处理（`open`）。导入目录或 PDF 时，空格切换 `--ocr`，单张图片自动识别。按 `Enter` 确认 `agent-whisker ingest <path> --tier <tier>`。导入后查看写入数和失败数。
 
 界面从不运行 `taskstate run`、`conclude`、`expect` 或 `gap`。退出时，它把本次执行过的写操作连同各自的等价命令打印到标准错误，作为审计记录。
 

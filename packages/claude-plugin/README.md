@@ -21,11 +21,13 @@ background to be woken when another session has new entries or has stopped chang
 - `bin/taskstate`: the only writer, a JavaScript program with two modules beside it, `bin/task-dirs.mjs` (which
   directory a task counts as nearby) and `bin/windows-launch.mjs` (starting commands on Windows) (Node 22 or later, no
   dependencies, no build). Claude Code puts the plugin's `bin/` on the Bash tool's PATH while the plugin is enabled.
+- `playbooks/taskstate.md` is an optional pstack playbook. Copy it to `~/.agents/playbooks/taskstate.md` and run the installed `check-playbooks.mjs` after updating pstack. It links feature, bug fix, refactoring and performance checks to one task.
 - `hooks/hooks.json`: SessionStart, UserPromptSubmit and SubagentStart call `taskstate hook …` to inject the
   view. At start or on a prompt, an unattached main session adopts the sole non-parked open task active in the last
   7 days that was worked on nearby or explicitly held for handoff. With several matches, only SessionStart lists
-  up to three; none is attached. Nearby means the same directory, its ancestors or descendants, except that home
-  and the filesystem root match only themselves. A changed task or a compaction signal restores the view immediately;
+  up to three without attaching any. Nearby activity must be recent and in the same directory or an ancestor or
+  descendant within the same Git worktree. Home and root match only themselves. A check at a shared parent does
+  not claim sibling projects. Only a main session without a manual binding gets the new-work hint at startup. A changed task or a compaction signal restores the view immediately;
   otherwise it is repeated on the twentieth unchanged prompt. Subagents never auto-attach. A
   PreToolUse hook on Bash, started only for commands that run `taskstate`, puts
   `export AGENT_WHISKER_TASK_AGENT=…` before the command, so each entry records whether the main session or which
@@ -67,10 +69,7 @@ background to be woken when another session has new entries or has stopped chang
   command, so without `agent-whisker` on the PATH the start handler gives no notice there, only silence.
 - `agents/review.md`: the `agent-whisker:review` subagent ([Review](#review)); `review-perspectives.md` is its
   question list.
-- `agents/recall.md`: the `agent-whisker:recall` subagent, for a question about earlier work asked in the user's own
-  words: it searches the sessions and the library with several wordings, opens the hits, and answers with verbatim
-  quotes and where each is (session and entry, document and page), so the searching stays out of the main
-  conversation. It runs on `haiku` and can use only `ToolSearch` and the agent-whisker MCP tools (`mcp__agent-whisker__*`, `mcp__plugin_agent-whisker_agent-whisker__*`); `Write`, `Edit`, `NotebookEdit` and `Bash` are explicitly disabled.
+- `agents/recall.md` gives `agent-whisker:recall` one `query` to start with. It opens more context when needed and cites verbatim quotes with locations. It runs on `haiku` and can use only `ToolSearch` and the agent-whisker MCP tools (`mcp__agent-whisker__*`, `mcp__plugin_agent-whisker_agent-whisker__*`); `Write`, `Edit`, `NotebookEdit` and `Bash` are explicitly disabled.
 - `skills/task-state/SKILL.md`: the `agent-whisker:task-state` skill: when to open a task, how to state an
   expectation, what to report before a review, when and on which model to start the review, and how to wait for a
   review that runs in another session.
@@ -88,7 +87,9 @@ twice, under `mcp__agent-whisker__…` and `mcp__plugin_agent-whisker_agent-whis
 
 ## Commands
 
-    taskstate open "<goal>"                      new task (T…); attaches this session
+For new file changes, `taskstate open "goal" --expect "first" --expect "second"` prints a task ID and two core expectation IDs, such as `T1 E1 E2`. Blank outcomes cancel the whole request. Duplicate outcomes in the same call count once. Omit `--expect` for the original single-ID response. Reuse the current task when continuing the same work.
+
+    taskstate open "<goal>" [--expect "<outcome>"]...    new task and requested outcomes
     taskstate expect "<text>" [--core]           expectation (E…); --core = an effect the user asked for
     taskstate run --for <E> [--expect-fail] [--target <path>]... -- <command...>     run (R…)
     taskstate claim "<text>" [--for <E>]         claim (C…); never evidence

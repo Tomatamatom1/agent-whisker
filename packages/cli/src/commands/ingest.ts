@@ -1,6 +1,4 @@
-// Directory walks never follow symlinks and never enter a directory holding .agent-whisker-exclude; an argument at or
-// below such a directory fails alone. Where a file is recorded, and which document it belongs to, core decides from its
-// real path.
+// Directory walks skip symlinks and excluded subtrees.
 
 import { type Dirent, lstatSync, readdirSync, realpathSync } from "node:fs";
 import { dirname, resolve, sep } from "node:path";
@@ -8,6 +6,7 @@ import {
   checkNotExcluded,
   type DocKind,
   holdsExcludeMarker,
+  IMAGE_EXTENSIONS,
   INGEST_EXTENSIONS,
   type IngestStatus,
   isErrno,
@@ -15,6 +14,7 @@ import {
   type Store,
   StoreError,
   type Tier,
+  validOcrLang,
 } from "@agent-whisker/core";
 import {
   CliError,
@@ -57,14 +57,18 @@ const OPTIONS = {
   title: { type: "string" },
   doc: { type: "string" },
   "dry-run": { type: "boolean" },
+  ocr: { type: "boolean" },
+  "ocr-lang": { type: "string" },
+  refresh: { type: "boolean" },
 } as const;
 
 /** The `ingest` entry in the command table. */
 export const ingestCommand: Command = {
   name: "ingest",
-  summary: "Add Markdown, text, PDF and docx files, or the ones under directories, to the library",
+  summary: "Index text, Markdown, PDF, DOCX, Excel, CSV/TSV and images",
   usage:
-    "agent-whisker ingest <path>… [--scope project|user] [--tier <open|personal|sensitive>] [--kind <note|paper|web|skill>] [--title <title>] [--doc <doc-id>] [--dry-run]",
+    "agent-whisker ingest <path>… [--scope project|user] [--tier <open|personal|sensitive>] [--kind <note|paper|web|skill>] [--title <title>] [--doc <doc-id>] [--ocr] [--ocr-lang <languages>] [--refresh] [--dry-run]",
+  help: "An image path runs local Tesseract OCR. Use --ocr to include images in folders and recognize PDF pages without text. Use --ocr-lang chi_tra+eng to select languages and rerun OCR. Use --refresh to rerun all converters.",
   needsStore: true,
   checksIntegrity: true,
   run(ctx) {
@@ -78,9 +82,22 @@ export const ingestCommand: Command = {
     const docKind = docKindOption(values.kind);
     const single = values.title !== undefined ? "--title" : values.doc !== undefined ? "--doc" : null;
     if (single !== null && positionals.length > 1) throw new UsageError(`${single} can only be used with one file`);
-    const settings: Settings = { scope, tier, docKind, title: values.title, docId: values.doc };
+    const ocrLang = values["ocr-lang"];
+    if (ocrLang !== undefined && !validOcrLang(ocrLang))
+      throw new UsageError("--ocr-lang needs a language list like chi_tra+eng");
+    const ocr = values.ocr === true || ocrLang !== undefined;
+    const settings: Settings = {
+      refresh: values.refresh === true,
+      ocr,
+      ocrLang,
+      scope,
+      tier,
+      docKind,
+      title: values.title,
+      docId: values.doc,
+    };
     const expand = () => {
-      const expanded = expandPaths(ctx.cwd, positionals);
+      const expanded = expandPaths(ctx.cwd, positionals, ocr);
       if (single !== null && expanded.targets.filter((target) => target.error === undefined).length > 1) {
         throw new UsageError(`${single} can only be used with one file, and the directory holds several`);
       }
@@ -95,6 +112,9 @@ export const ingestCommand: Command = {
 };
 
 type Settings = {
+  ocr: boolean;
+  ocrLang: string | undefined;
+  refresh: boolean;
   scope: "project" | "user" | undefined;
   tier: Tier;
   docKind: DocKind | undefined;
@@ -108,7 +128,7 @@ type Skip =
   | { path: string; reason: "hidden" | "nodeModules" | "symlink" | "excluded" | "notAFile" }
   | { path: string; reason: "extension"; extension: string };
 
-type Budget = { files: number; entries: number };
+type Budget = { files: number; entries: number; extensions: ReadonlySet<string> };
 
 type FileReport =
   | {
@@ -126,11 +146,12 @@ type FileReport =
  * An argument that itself fails is added as an item carrying the error, and the other arguments proceed. On
  * TooManyFiles or TooDeep nothing has been ingested yet.
  */
-function expandPaths(cwd: string, args: readonly string[]): { targets: Target[]; skipped: Skip[] } {
+function expandPaths(cwd: string, args: readonly string[], ocr: boolean): { targets: Target[]; skipped: Skip[] } {
   const targets: Target[] = [];
   const skipped: Skip[] = [];
   const seen = new Set<string>();
-  const budget: Budget = { files: 0, entries: 0 };
+  const extensions = new Set(INGEST_EXTENSIONS.filter((ext) => ocr || !IMAGE_EXTENSIONS.includes(ext)));
+  const budget: Budget = { files: 0, entries: 0, extensions };
   const take = (path: string) => {
     if (seen.has(path)) return;
     seen.add(path);
@@ -197,7 +218,7 @@ function walk(top: string, dir: string, depth: number, found: string[], skipped:
     } else if (!entry.isFile()) skipped.push({ path, reason: "notAFile" });
     else {
       const extension = extensionOf(entry.name);
-      if (INGEST_EXTENSIONS.includes(extension)) {
+      if (budget.extensions.has(extension)) {
         found.push(path);
         if (budget.files + found.length > INGEST_MAX_FILES) throw tooManyFiles();
       } else skipped.push({ path, reason: "extension", extension });
@@ -302,6 +323,9 @@ function ingestAll(
         {
           scope,
           tier: settings.tier,
+          ocr: settings.ocr,
+          ...(settings.ocrLang === undefined ? {} : { ocrLang: settings.ocrLang }),
+          refresh: settings.refresh,
           path: real,
           ...(settings.docKind === undefined ? {} : { docKind: settings.docKind }),
           ...(settings.title === undefined ? {} : { title: settings.title }),

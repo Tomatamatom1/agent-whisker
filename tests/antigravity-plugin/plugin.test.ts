@@ -166,11 +166,9 @@ test("rules/agent-whisker.md: always on, the lines every program is told, which 
   // line of `agent-whisker hook antigravity` gives that with the count of earlier sessions.
   const lines = RULE_BLOCK.split("\n").slice(1, -2);
   assert.equal(lines.length, 5, "the rule block changed: decide which of its lines the plugin's rule carries");
-  assert.equal(
-    lines[2],
-    "Before starting work in a project, call agent-whisker's `session_search` with `cwd` set to its directory and task keywords in `queries`.",
-  );
+  assert.equal(lines[2], "Set `cwd` to the project folder for local history.");
   assert.deepEqual([lines[0], lines[1], lines[3], lines[4]], UNIT_LINES);
+  assert.doesNotMatch(UNIT_LINES.join("\n"), /The user's library|DeepSeek Harness sessions/);
   const expected = `---\ntrigger: always_on\n---\n${UNIT_LINES.join("\n")}\n`;
   assert.equal(text(PLUGIN, "rules", "agent-whisker.md"), expected, "write UNIT_LINES of install/rules.ts there");
 });
@@ -270,11 +268,21 @@ test("the start and prompt hooks exit 0 and print what their command prints, or 
     assert.equal(text(seen), input, command);
   }
 
-  // This checkout's commands, a data directory that is not initialised and a task home with no task: the start hook
-  // tells the person about the data directory, the others say nothing.
+  // First use gives the person the setup notice and the model one task hint.
   const bin = launchers(dir);
   told(`${bin}:/usr/bin:/bin`, UNINITIALISED);
-  for (const command of others) silent(command, `${bin}:/usr/bin:/bin`);
+  for (const command of others) {
+    const path = `${bin}:/usr/bin:/bin`;
+    if (!command.includes("taskstate hook session-start")) silent(command, path);
+    else {
+      const result = runHook(command, dir, path, input);
+      assert.equal(result.status, 0);
+      assert.match(
+        JSON.parse(result.stdout).injectSteps[0].systemMessage.systemMessage,
+        /taskstate open "goal" --expect/,
+      );
+    }
+  }
   assert.equal(existsSync(join(dir, "store")), false, "no hook creates the data directory");
 });
 

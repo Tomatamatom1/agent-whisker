@@ -1,8 +1,4 @@
-// The unit is the Claude Code plugin's folder, which Codex reads through its own manifest; it is installed only through
-// Codex's own commands, from this checkout's marketplace, and one from another place is never replaced.
-// Both listings start no server and reach for no connection (observed on Codex 0.172.0 in a made-up CODEX_HOME with the
-// network denied). Whether Codex trusts the hooks is not read: only `codex app-server` lists it, and that opens a
-// remote-control connection on its own, so nothing here starts it.
+// Installation and removal use Codex’s own commands. Do not start app-server to inspect hook trust.
 import { join } from "node:path";
 import { type Host, isPlainObject, sessionSource } from "@agent-whisker/core";
 import { CLAUDE_PLUGIN_DIR } from "./claude-plugin.ts";
@@ -27,6 +23,7 @@ const PLUGIN = "agent-whisker";
 const PLUGIN_ID = `${PLUGIN}@${PLUGIN}`;
 
 const LIST: readonly string[] = [PROGRAM, "plugin", "list", "--json"];
+const LOCAL_LIST: readonly string[] = [...LIST, "--marketplace", PLUGIN];
 const MARKETS: readonly string[] = [PROGRAM, "plugin", "marketplace", "list", "--json"];
 
 export const MARKET_ADD: readonly string[] = [PROGRAM, "plugin", "marketplace", "add", REPO_ROOT];
@@ -66,7 +63,17 @@ export type CodexPluginLook =
   | { kind: "elsewhere"; installs: { id: string; path: string }[] };
 
 /** Each listing runs in an empty directory so that no project's marketplace counts. */
-export function lookCodexPlugin(host: Host): CodexPluginLook | { kind: "unknown"; why: string } {
+export function lookCodexPlugin(host: Host, removing = false): CodexPluginLook | { kind: "unknown"; why: string } {
+  // A global catalogue refresh can exceed two minutes. Only a confirmed current install needs no further checks.
+  if (!removing) {
+    const local = codexJson(host, LOCAL_LIST);
+    if ("value" in local) {
+      const installed = readInstalls(local.value);
+      const plugin = installed?.length === 1 ? installed[0] : undefined;
+      if (plugin?.enabled && ours(plugin) && plugin.version === codexPluginVersion())
+        return { kind: "ours", version: plugin.version, enabled: true };
+    }
+  }
   const listed = codexJson(host, LIST);
   if ("why" in listed) return { kind: "unknown", why: listed.why };
   const installs = readInstalls(listed.value);
@@ -78,19 +85,14 @@ export function lookCodexPlugin(host: Host): CodexPluginLook | { kind: "unknown"
     const market = readMarket(markets.value);
     return market === null ? { kind: "unknown", why: unrecognised(MARKETS) } : { kind: "absent", market };
   }
-  const ours =
-    more.length === 0 &&
-    only.id === PLUGIN_ID &&
-    samePath(only.path, CLAUDE_PLUGIN_DIR) &&
-    samePath(only.marketplace, REPO_ROOT);
-  if (ours) return { kind: "ours", version: only.version, enabled: only.enabled };
+  if (!more.length && ours(only)) return { kind: "ours", version: only.version, enabled: only.enabled };
   return { kind: "elsewhere", installs: installs.map(({ id, path }) => ({ id, path })) };
 }
 
-/**
- * The first plugin list can take over a minute while Codex refreshes its catalogue, so install and doctor give that
- * command a longer deadline.
- */
+function ours(plugin: { id: string; path: string; marketplace: string }): boolean {
+  return plugin.id === PLUGIN_ID && samePath(plugin.path, CLAUDE_PLUGIN_DIR) && samePath(plugin.marketplace, REPO_ROOT);
+}
+
 function codexJson(host: Host, argv: readonly string[]): { value: unknown } | { why: string } {
   const answer = inEmptyDir(host, (cwd) =>
     ask(host, argv, argv === LIST ? COLD_CHECK_TIMEOUT_MS : CHECK_TIMEOUT_MS, cwd),

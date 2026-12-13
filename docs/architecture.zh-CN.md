@@ -52,6 +52,21 @@
 
 写入由 CLI 管理。MCP 不提供管理文档库或历史的工具，不过检索时可以在内部追平索引。文档检索使用 SQLite FTS5 和排名融合；配置了嵌入端点并且文档已嵌入时，再加一个按语义最接近查询的片段列表，在有 8,944 篇文档的资料库上，常驻进程里检索的中位耗时从 31 毫秒变为 99 毫秒。配置了可选的重排服务时，它会收到问题和候选摘录。每个工具的结果形状见 [MCP 指南](../packages/mcp/README.zh-CN.md#工具)。
 
+### 独立的检索控制项
+
+过去，调大返回条数也会加深检索，还可能向重排服务发送更多正文。下面的[设计矩阵](https://web.mit.edu/people/hlipson/papers/icad.pdf#page=4)为每项功能需求（FR）分配一个设计参数（DP）。勾号表示只调整该列时能改变的预算。实际命中仍取决于语料、筛选和排名。
+
+| 功能需求 | `limit` | `deep` | `rerank_pool` | `max_excerpt_bytes` |
+| --- | --- | --- | --- | --- |
+| 返回条数，最多 50 条 | ✓ | | | |
+| 每条词法或向量列表的候选数，50 或 200 | | ✓ | | |
+| 开启重排时送去评分的候选数，默认 20 | | | ✓ | |
+| 每条结果展示的摘录字节数 | | | | ✓ |
+
+核心包在 `search-budget.ts` 中管理预算。CLI 和 MCP 在生成查询向量前校验输入。重排请求每批发多少由传输层决定。摘录上限只管展示，要将段落留在本机请关闭重排。
+
+按[信息公理](https://web.mit.edu/pccs/pub/2003/tlee-complexity.pdf#page=48)，`node scripts/eval-design.ts` 以标注证据进入前八名的题目比例估计 `I = −log₂ P(success)`。61 道样题在两个深度下均命中 57 道，均为 0.0978 比特，首个证据的名次也没有变化。平局时默认选工作量较小的 50。本次只测了一项需求和一组语料。变更默认值前请用有代表性的数据复测。
+
 ## 平台边界
 
 集成安装程序支持 macOS 和 Windows，受管理的后台服务在 macOS 上是 LaunchAgent。Windows 上不向系统注册任何东西：`service ensure`（`nudge` 和 MCP 服务的启动都会运行它）在服务没有运行时把它启动起来，`service install` 立即启动它，`service uninstall` 用一个停止文件让它停下（见 [CLI 指南](../packages/cli/README.zh-CN.md#windows)）。在其他平台上，`service run` 和 `service status` 本身不受平台限制，但没有接入 systemd 或其他服务管理器。在这些平台上，`launchAgentState` 不运行 launchd 命令，`doctor` 给出警告，`service install` 和 `uninstall` 报告 `NotAvailable`，`service ensure` 报告同样的情况，但以退出码 0 结束。在 Linux 上安装后台服务属于[路线图](roadmap.zh-CN.md#下一步)上的标准安装。

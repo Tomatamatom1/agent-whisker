@@ -13,12 +13,17 @@ const TASKSTATE_PATH = join(CLAUDE_PLUGIN_DIR, "bin", "taskstate");
 
 export const tuiCommand: Command = {
   name: "tui",
-  summary: "Open the terminal interface: tasks, library, sessions, agents, and models and doctor",
-  usage: "agent-whisker tui [--page tasks|library|sessions|agents|doctor]",
+  summary: "Browse tasks and search documents and sessions in the terminal",
+  usage: "agent-whisker tui [--page tasks|library|sessions|agents|doctor] [query…]",
+  help: "Press / to search, Enter to read a hit, Esc to go back and ? for page shortcuts.",
   needsStore: false,
   checksIntegrity: false,
   async run(ctx) {
-    const { values } = parseCommandArgs(ctx.args, { page: { type: "string" } }, { min: 0, max: 0 });
+    const { values, positionals } = parseCommandArgs(
+      ctx.args,
+      { page: { type: "string" } },
+      { min: 0, max: Number.POSITIVE_INFINITY },
+    );
     const page = PAGES.find((name) => name === (values.page ?? "tasks"));
     if (page === undefined) throw new UsageError(`--page must be one of ${PAGES.join(", ")}`);
     const tty = ctx.host.tty;
@@ -45,6 +50,7 @@ export const tuiCommand: Command = {
       homeDir: ctx.host.homeDir,
       home: ctx.home,
       page: page as PageId,
+      query: positionals.join(" ").trim(),
       timers: {
         setTimeout: (fn, ms) => setTimeout(fn, ms),
         clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),

@@ -1,9 +1,12 @@
-// Every description and schema is text a model reads, and its bytes are pinned by the MCP tests. The bounds and enums
-// core also enforces are core's constants, so that no schema can drift from what core accepts.
+// The MCP tests pin the serialized schema, including defaults and bounds owned by core.
 import {
+  candidateDepth,
   DOC_KINDS,
   GREP_MAX_CONTEXT,
   HARNESSES,
+  RERANK_DEFAULT_POOL,
+  resultLimit,
+  SEARCH_CANDIDATES,
   SEARCH_MAX_LIMIT,
   SEARCH_MAX_QUERIES,
   SESSION_MAX_QUERIES,
@@ -26,52 +29,61 @@ const READ_ONLY = { readOnlyHint: true } as const;
 const PATTERN_PROPERTIES = {
   pattern: {
     type: "string",
-    description: "Regex pattern (spaces match any whitespace; set fixed: true for literal text).",
+    description: "Regex. Spaces match any whitespace.",
   },
   fixed: { type: "boolean", description: "Match literal text." },
   ignore_case: { type: "boolean", description: "Ignore case; default smart case." },
   word: { type: "boolean", description: "Match whole words." },
 } as const;
 
-const READ_FROM = "Pass returned 'next' cursor to continue reading.";
-const LIST_AFTER = "Pass returned 'next' cursor to list further.";
+const READ_FROM = "Resume from next.";
+const LIST_AFTER = "Continue with next.";
 
-/**
- * Library tools carry a `library_` prefix because Codex shows a tool's own name inside its server namespace and
- * clients' tool search matches on names, where a bare `search` or `read` says nothing about what is searched.
- * Each description starts with when to use the tool and how it differs from its siblings: Claude Code's tool search
- * matches only the first 4096 characters of a description, and Codex's indexes whole descriptions. Lazy clients may
- * read only schemas, so each field is described. Each rule is said once, since a client that loads every definition
- * pays for every copy on each request. No description states a rule against combining arguments: such a call runs,
- * and its note says what it ignored, so the rule costs context only when it matters. The grep tools come last, so that
- * the others keep their places. Return sizes have no maximum, and the agent decides how much its task needs; only
- * library_grep's context has one, since it multiplies every listed match. max_bytes declares no minimum because core
- * raises a smaller budget to its own and the answer says so.
- */
+const EXCERPT_BYTES = {
+  type: "integer",
+  minimum: 0,
+  description: "UTF-8 bytes per hit. Use 0 for locators only.",
+} as const;
+
+const QUERY = {
+  type: "string",
+  description: "Keywords or a question. Double-quote a phrase for adjacent words in order.",
+} as const;
+
 export const TOOL_DEFINITIONS = deepFreeze([
   {
     name: "library_search",
     description:
-      'Find library passages that answer a question, ranked and cut by a judge. List documents with group: "document". Top 3 hits include context; context.in points to hits[in].text.',
+      'Search saved documents with query. Top hits include context (context.in indexes hits). Use group "document" for a list.',
     inputSchema: {
       type: "object",
       properties: {
-        question: {
-          type: "string",
-          description: "The user's question in natural language (any language); the judge ranks hits by it.",
-        },
+        query: QUERY,
         queries: {
           type: "array",
           items: { type: "string" },
           minItems: 1,
           maxItems: SEARCH_MAX_QUERIES,
-          description: "1-8 keyword phrasings of question (query both languages in bilingual libraries; <=1024B each).",
+          description: "Alternate phrasings or translations (1024 bytes each).",
         },
-        group: { type: "string", enum: ["document"], description: "Return matching documents; judged, never cut." },
+        question: {
+          type: "string",
+          description: "Optional ranking question. Also works alone.",
+        },
+        group: { type: "string", enum: ["document"], description: "Rank documents, never cut by score." },
+        deep: {
+          type: "boolean",
+          description: `Recall ${candidateDepth(true)} candidates per list instead of ${candidateDepth(false)}.`,
+        },
+        rerank_pool: {
+          type: "integer",
+          minimum: 1,
+          maximum: SEARCH_CANDIDATES,
+          description: `Eligible passages to score; default ${RERANK_DEFAULT_POOL}.`,
+        },
         rerank: {
           type: "boolean",
-          description:
-            "Keep default. false shows keyword matches the judge cut; only after confident: false or rerank.underThreshold > 0.",
+          description: "Off for quoted phrases. Try false for more matches after confident: false.",
         },
         scope: {
           type: "string",
@@ -84,27 +96,21 @@ export const TOOL_DEFINITIONS = deepFreeze([
           description: "Kind; books/standards without Abstract+References are notes.",
         },
         folder: { type: "string", description: "Folder key from by_folder or ~/path." },
-        max_excerpt_bytes: {
-          type: "integer",
-          minimum: 0,
-          description: "UTF-8 bytes per hit; 0 for locators only, no max.",
-        },
+        max_excerpt_bytes: EXCERPT_BYTES,
         limit: {
           type: "integer",
           minimum: 1,
           maximum: SEARCH_MAX_LIMIT,
-          description: "Max hits; default 8 passages or 20 documents. Above 20, the judge reads that many.",
+          description: `Max hits; default ${resultLimit()} passages or ${resultLimit(undefined, "document")} documents.`,
         },
       },
-      required: ["question", "queries"],
       additionalProperties: false,
     },
     annotations: READ_ONLY,
   },
   {
     name: "library_read",
-    description:
-      "Open a library hit by chunk, PDF page or section; default: start at top. Read only what you need. Chunk reads give [first, last] and chunk_count.",
+    description: "Read a passage by doc and chunk, PDF page or section. Defaults to the start.",
     inputSchema: {
       type: "object",
       properties: {
@@ -140,14 +146,14 @@ export const TOOL_DEFINITIONS = deepFreeze([
   },
   {
     name: "library_catalog",
-    description: "Browse library titles or count documents without searching their text.",
+    description: "Browse titles or count documents.",
     inputSchema: {
       type: "object",
       properties: {
         kind: {
           type: "string",
           enum: [...DOC_KINDS],
-          description: "Filter by document kind.",
+          description: "Document kind.",
         },
         limit: {
           type: "integer",
@@ -183,24 +189,24 @@ export const TOOL_DEFINITIONS = deepFreeze([
   },
   {
     name: "session_search",
-    description:
-      "Find work and decisions in retained Claude Code, Codex, pi, Antigravity and DeepSeek Harness sessions. Omit queries to list recent sessions.",
+    description: "Find prior work or decisions with query. Omit search terms to list recent sessions.",
     inputSchema: {
       type: "object",
       properties: {
+        query: QUERY,
         queries: {
           type: "array",
           items: { type: "string" },
           minItems: 0,
           maxItems: SESSION_MAX_QUERIES,
-          description: "Keyword phrasings, up to 1024 bytes each.",
+          description: "Alternate phrasings or translations (1024 bytes each).",
         },
         harness: {
           type: "string",
           enum: [...HARNESSES],
-          description: "Filter by agent program.",
+          description: "Agent program.",
         },
-        cwd: { type: "string", description: "Absolute directory and descendants." },
+        cwd: { type: "string", description: "Absolute directory and subfolders." },
         since: { type: "string", description: "Start: local YYYY-MM-DD or ISO timestamp." },
         until: { type: "string", description: "End: local YYYY-MM-DD or ISO timestamp." },
         after: { type: "string", description: LIST_AFTER },
@@ -209,10 +215,12 @@ export const TOOL_DEFINITIONS = deepFreeze([
           type: "string",
           description: "One session; no 3-hit cap.",
         },
+        file: { type: "string", description: "Sessions that mention this file path." },
+        except_session: { type: "string", description: "Skip this session ID." },
         role: {
           type: "string",
           enum: ["dialogue", "user", "assistant", "tool", "all"],
-          description: "Default: user + assistant; all includes tools.",
+          description: "Defaults to dialogue. Use all for tools too.",
         },
         subagents: { type: "boolean", description: "Include child sessions; off unless parent is set." },
         group: { type: "string", enum: ["session"], description: "Collect hits under each session." },
@@ -220,7 +228,8 @@ export const TOOL_DEFINITIONS = deepFreeze([
           type: "boolean",
           description: "Registered project of the server root/cwd.",
         },
-        limit: { type: "integer", minimum: 1, description: "Hits or sessions; default 8, no max." },
+        max_excerpt_bytes: EXCERPT_BYTES,
+        limit: { type: "integer", minimum: 1, description: "Hits or sessions. Default 8." },
       },
       additionalProperties: false,
     },
@@ -228,20 +237,19 @@ export const TOOL_DEFINITIONS = deepFreeze([
   },
   {
     name: "session_read",
-    description:
-      "Read around a session hit or from the tail. Read only what you need. Check entries and bytes before a whole read.",
+    description: "Read one hit with session and at. Add before or after for context. Use tail for recent entries.",
     inputSchema: {
       type: "object",
       properties: {
         session: { type: "string", description: "Session ID, unique native ID or child alias." },
-        at: { type: "integer", minimum: 0, description: "Center entry (0-based; default 0)." },
+        at: { type: "integer", minimum: 0, description: "One entry (0-based)." },
         from: { type: "integer", minimum: 0, description: READ_FROM },
         tail: { type: "integer", minimum: 1, description: "Last N entries matching role." },
-        before: { type: "integer", minimum: 0, description: "Entries preceding at; default 2, no max." },
+        before: { type: "integer", minimum: 0, description: "Entries before at. Default 0." },
         after: {
           type: "integer",
           minimum: 0,
-          description: "Entries after at (default 8) or from (fill byte budget); no max.",
+          description: "Entries after at (default 0) or from (fill byte budget).",
         },
         role: {
           type: "string",
@@ -266,15 +274,18 @@ export const TOOL_DEFINITIONS = deepFreeze([
   },
   {
     name: "library_grep",
-    description:
-      "Locate and count exact matches for a regular expression or literal text in library documents, including PDFs.",
+    description: "Find or count exact text or regular expressions in documents and PDFs.",
     inputSchema: {
       type: "object",
       properties: {
         ...PATTERN_PROPERTIES,
         path: { type: "string", description: "Source/folder key, absolute or ~/ path." },
-        kind: { type: "string", enum: [...DOC_KINDS], description: "Filter by document kind." },
-        list: { type: "string", enum: ["lines", "documents"], description: "documents: counts only." },
+        kind: { type: "string", enum: [...DOC_KINDS], description: "Document kind." },
+        list: {
+          type: "string",
+          enum: ["lines", "documents"],
+          description: "Use documents for titles and line counts.",
+        },
         limit: { type: "integer", minimum: 0, description: "Rows to list; default 100, no max." },
         per_document: { type: "integer", minimum: 1, description: "Line limit per document." },
         context: { type: "integer", minimum: 0, maximum: GREP_MAX_CONTEXT, description: "Lines around each match." },
@@ -286,16 +297,15 @@ export const TOOL_DEFINITIONS = deepFreeze([
   },
   {
     name: "session_grep",
-    description:
-      "Locate and count exact matches for a regular expression or literal text in session history, including tools and subagents.",
+    description: "Find or count exact text or regular expressions in sessions, including tools and subagents.",
     inputSchema: {
       type: "object",
       properties: {
         ...PATTERN_PROPERTIES,
         session: { type: "string", description: "Search one session." },
         parent: { type: "string", description: "Search this parent's children." },
-        harness: { type: "string", enum: [...HARNESSES], description: "Filter by agent program." },
-        cwd: { type: "string", description: "Absolute directory and descendants." },
+        harness: { type: "string", enum: [...HARNESSES], description: "Agent program." },
+        cwd: { type: "string", description: "Absolute directory and subfolders." },
         project: { type: "boolean", description: "Use the server directory's registered project." },
         since: { type: "string", description: "Start: local YYYY-MM-DD or ISO timestamp." },
         until: { type: "string", description: "End: local YYYY-MM-DD or ISO timestamp." },

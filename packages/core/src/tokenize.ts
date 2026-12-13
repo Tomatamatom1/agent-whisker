@@ -1,4 +1,3 @@
-// Index and query tokenization share normalization and script boundaries, but use different Jieba modes.
 import { cut, cut_for_search, tag } from "jieba-wasm";
 import { invalidArgument } from "./errors.ts";
 
@@ -46,21 +45,29 @@ function hanBigrams(word: string): string[] {
   return points.slice(1).map((next, index) => points[index] + next);
 }
 
-function indexWords(run: string): string[] {
+function jiebaWords(run: string): string[] {
   if (SINGLE.test(run)) return [];
-  const words = cut_for_search(run, true).filter((word) => !SINGLE.test(word));
+  return cut_for_search(run, true).filter((word) => !SINGLE.test(word));
+}
+
+function indexWords(run: string): string[] {
+  const words = jiebaWords(run);
   const extra = new Set(words.flatMap(hanBigrams));
   for (const word of words) extra.delete(word);
   return words.concat([...extra]);
 }
 
-/** The historical `pairs` columns hold Jieba words, dictionary subwords and Han bigrams; `terms` retains unigrams. */
+function unigrams(run: string): string {
+  return ` ${[...run].join("  ")} `;
+}
+
+/** pairs holds Jieba words, subwords and Han bigrams with 0 between runs. terms retains unigrams. */
 export function tokenizeForIndex(text: string): { terms: string; pairs: string } {
   const runs: string[] = [];
   const terms = normalized(text).replace(CJK_RUN, (run) => {
     const words = indexWords(run);
     if (words.length) runs.push(words.join(" "));
-    return ` ${[...run].join("  ")} `;
+    return unigrams(run);
   });
   return { terms, pairs: runs.join(" 0 ") };
 }
@@ -138,17 +145,44 @@ function alternatives(word: string): string[] {
   return [word, ...new Set([stem, ...hanBigrams(stem)].filter((form) => !PARTICLES.has(form)))];
 }
 
+export function identifierForms(word: string): string[] {
+  if (!/^[a-zA-Z][a-zA-Z0-9]*(_[a-zA-Z0-9]+)*$/u.test(word)) return [word];
+  const parts = word.split(/_|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/u);
+  if (parts.length < 2 || parts.some((part) => part.length < 2)) return [word];
+  return [word, word.includes("_") ? parts.join("") : parts.join("_")];
+}
+
 function matchOf(word: string, cjk: boolean): string {
   const columns = cjk && !SINGLE.test(word) ? "{pairs h_pairs}" : "{terms h_terms}";
-  const forms = cjk ? alternatives(word) : [word];
+  const forms = cjk ? alternatives(word) : identifierForms(word);
   const match = forms.map((form) => `${columns} : "${form.replaceAll('"', '""')}"`).join(" OR ");
   return forms.length > 1 ? `(${match})` : match;
 }
 
 export type QueryWord = { word: string; match: string; units: number };
 
+export function quotedPhrase(query: string): string | undefined {
+  const quoted = /^(?:"([^"]+)"|“([^“”]+)”)$/u.exec(query.trim());
+  return quoted?.[1] ?? quoted?.[2];
+}
+
+export function phrasesOnly(queries: readonly string[]): boolean {
+  const present = queries.filter((q) => typeof q === "string" && q.trim());
+  return present.length > 0 && present.every((q) => quotedPhrase(q) !== undefined);
+}
+
+function phraseMatch(text: string): string | null {
+  const terms = normalized(text).replace(CJK_RUN, unigrams);
+  return CONTENT.test(terms) ? `{terms h_terms} : "${terms.replaceAll('"', '""')}"` : null;
+}
+
 export function queryWords(query: string): QueryWord[] {
   checkQuery(query);
+  const word = quotedPhrase(query);
+  if (word) {
+    const match = phraseMatch(word);
+    return match ? [{ word, match, units: 1 }] : [];
+  }
   const words = new Map<string, QueryWord>();
   for (const { cjk, text } of contentRuns(query)) {
     if (words.has(text)) continue;
@@ -159,11 +193,11 @@ export function queryWords(query: string): QueryWord[] {
 }
 
 export function buildMatch(query: string): string | null {
-  return (
-    queryWords(query)
-      .map((word) => word.match)
-      .join(" OR ") || null
-  );
+  return anyWordMatch(queryWords(query));
+}
+
+export function anyWordMatch(words: readonly QueryWord[]): string | null {
+  return words.map((word) => word.match).join(" OR ") || null;
 }
 
 export function allWordsMatch(words: readonly QueryWord[]): string | null {
@@ -171,8 +205,92 @@ export function allWordsMatch(words: readonly QueryWord[]): string | null {
   return words.map((word) => word.match).join(" AND ");
 }
 
+export function hanCompoundMatch(query: string, words: readonly QueryWord[]): string | null {
+  const quoted = quotedPhrase(query);
+  const text = quoted ?? query.trim();
+  if (!LONG_HAN.test(text)) return null;
+  const parts = quoted ? queryWords(text) : words;
+  if (
+    parts.length < 2 ||
+    parts.some(({ word }) => SINGLE.test(word)) ||
+    parts.map(({ word }) => word).join("") !== text
+  )
+    return null;
+  return `{pairs h_pairs} : "${jiebaWords(text).join(" ")}" AND ${phraseMatch(text)}`;
+}
+
+export function libraryMatches(query: string): string[] {
+  const words = queryWords(query);
+  const any = anyWordMatch(words);
+  if (!any) return [];
+  const only = words.length === 1 ? words[0]?.word : undefined;
+  const identifier = only && identifierForms(only).length > 1 ? phraseMatch(only) : null;
+  if (identifier) return [identifier, any];
+  // Keep BM25 order for scattered single characters.
+  const all = words.some(({ word }) => SINGLE.test(word)) ? null : allWordsMatch(words);
+  const compound = hanCompoundMatch(query, words);
+  if (!all) return compound ? [compound, any] : [any];
+  const phrase = /^[a-zA-Z0-9_\s]+$/u.test(query) ? phraseMatch(query) : null;
+  if (phrase) return [`(${all}) OR ${phrase}`, any];
+  return compound ? [compound, all, any] : [all, any];
+}
+
+/** A Han compound stays one topic even when the index finds individual words. */
+export function keywordCoverage(query: string, passages: readonly string[]) {
+  if (!passages.length || quotedPhrase(query) !== undefined) return null;
+  const key = normalized(query).trim();
+  if (!/[\s\p{Script=Han}]/u.test(key)) return null;
+  const terms = new Map<string, { label: string; forms: string[] }>();
+  const fold = (text: string) =>
+    text
+      .normalize("NFD")
+      .toLowerCase()
+      .replace(/(?<=\p{Script=Latin})\p{M}+/gu, "")
+      .normalize("NFC")
+      .replace(/[^\p{L}\p{N}]+/gu, " ")
+      .trim();
+  for (const [run] of key.matchAll(CJK_RUN)) {
+    const parts = cut(run, true).map((word) => (PARTICLES.has(word) ? " " : word));
+    for (const group of parts.join("").split(" ")) {
+      if (group) terms.set(group, { label: group, forms: [group] });
+    }
+  }
+  const cjk = terms.size;
+  for (const run of contentRuns(query)) {
+    if (run.cjk) continue;
+    const word = fold(run.text);
+    if (word) terms.set(word, { label: run.text, forms: identifierForms(run.text).map((form) => ` ${fold(form)} `) });
+  }
+  if (terms.size === 1 && cjk) {
+    const word = [...terms.keys()][0] ?? "";
+    if (!/^\p{Script=Han}{2,}$/u.test(word) || passages.some((text) => normalized(text).includes(word))) return null;
+    return { best: 0, total: 1, missing: [word] };
+  }
+  if (terms.size < 2 || terms.size > MAX_QUERY_UNITS) return null;
+  const covered = new Set<string>();
+  let best = 0;
+  for (const text of passages) {
+    const body = ` ${fold(normalized(text).replace(CJK_RUN, (run) => ` ${run} `))} `;
+    let count = 0;
+    for (const [word, { forms }] of terms) {
+      if (forms.some((form) => body.includes(form))) {
+        covered.add(word);
+        count++;
+      }
+    }
+    if (count === terms.size) return null;
+    best = Math.max(best, count);
+  }
+  // Parallel translations can be in different passages.
+  if (cjk && cjk < terms.size && covered.size === terms.size) return null;
+  const missing = [...terms].flatMap(([word, term]) => (covered.has(word) ? [] : [term.label]));
+  return { best, total: terms.size, missing };
+}
+
 /** Fraction of distinct CJK query words present in the hit, ignoring non-CJK terms in mixed queries. */
 export function cjkCoverage(query: string, text: string): number | null {
+  if (quotedPhrase(query) !== undefined) return null;
+  if (text && /^\p{Script=Han}+$/u.test(query) && normalized(text).includes(query)) return 1;
   const wanted = new Set(
     contentRuns(query)
       .filter((run) => run.cjk)
@@ -200,7 +318,7 @@ export function cjkCoverage(query: string, text: string): number | null {
   return (total - wanted.size) / total;
 }
 
-function checkQuery(query: unknown): asserts query is string {
+export function checkQuery(query: unknown): asserts query is string {
   if (typeof query !== "string") throw invalidArgument("a query must be a string");
   if (query.length > MAX_QUERY_BYTES || Buffer.byteLength(query, "utf8") > MAX_QUERY_BYTES) {
     throw invalidArgument(`a query must be at most ${MAX_QUERY_BYTES} bytes of UTF-8`, { maxBytes: MAX_QUERY_BYTES });

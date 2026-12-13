@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { posix, win32 } from "node:path";
+import { dirname, join, posix, win32 } from "node:path";
 
 // On Windows a path names one folder in any case and with either separator: VS Code's terminal reports
 // `c:\Users\me\api` where Git Bash and Explorer report `C:\Users\me\api`. Elsewhere paths compare exactly as resolved.
@@ -13,10 +13,7 @@ export function dirKey(dir, platform = process.platform) {
   return (normal.length > root.length ? normal.replace(/\\+$/, "") : normal).toLowerCase();
 }
 
-/**
- * Resolved through links with the platform's own spelling (on Windows the case on disk), so that it compares equal to
- * the cwd an entry recorded; a directory that no longer exists is resolved lexically.
- */
+/** Resolve links, falling back to the lexical path of a vanished directory. */
 export function resolveDir(cwd, platform = process.platform, realpath = fs.realpathSync.native) {
   const rules = rulesOf(platform);
   if (typeof cwd !== "string" || !rules.isAbsolute(cwd)) return null;
@@ -54,4 +51,17 @@ export function nearDir(dir, home, platform = process.platform) {
     if (other === key) return true;
     return !wide.has(other) && !wide.has(key) && (dirInside(dir, d, platform) || dirInside(d, dir, platform));
   };
+}
+
+/** A .git file marks a linked worktree just as a .git directory marks a checkout. */
+export function sameProject(a, b) {
+  let inner = dirInside(a, b) ? a : b;
+  const outer = dirKey(inner === a ? b : a);
+  while (dirKey(inner) !== outer) {
+    if (fs.existsSync(join(inner, ".git"))) return false;
+    const parent = dirname(inner);
+    if (parent === inner) return false;
+    inner = parent;
+  }
+  return true;
 }

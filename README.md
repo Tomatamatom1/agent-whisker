@@ -21,7 +21,7 @@ Two pointer lines tell an agent when to look. At session start, one line says th
 
 ### Your documents as evidence
 
-`agent-whisker ingest <path>` imports Markdown, plain text, PDF and DOCX files. `library_search` returns passages, and `library_read` opens the matched section or physical PDF page. `library_grep` finds literal text, PDFs included, and `library_catalog` lists titles without searching their text. Each hit is pinned to the version that was searched. Re-ingesting an edited file, or passing `--doc <id>`, writes a new version, and `read --version <hash>` still opens the version that the search returned.
+`agent-whisker ingest <path>` imports Markdown, plain text, PDF and DOCX files. This checkout also reads Excel workbooks, CSV, TSV and individual images. Add `--ocr` for images in directories and scanned pages in PDFs. `library_search` returns passages, and `library_read` opens the matched section or physical PDF page. `library_grep` finds literal text, PDFs included, and `library_catalog` lists titles without searching their text. Each hit is pinned to the version that was searched. Re-ingesting an edited file, or passing `--doc <id>`, writes a new version, and `read --version <hash>` still opens the version that the search returned.
 
 ### Work you can audit
 
@@ -61,6 +61,8 @@ agent-whisker doctor
 ```
 
 The current release is `0.3.0`, published to npm as `agent-whisker`. Runtime requires Node `>=24.22.1 <25` or `>=26.13.0 <27` (with `~/.local/bin` on `PATH` on macOS). The npm package bundles `jieba-wasm` and `yaml`, so it installs offline. Markdown and plain text import directly. PDF text import requires Poppler's `pdftotext` (`qpdf` adds PDF bookmarks and page slicing), and DOCX import requires Pandoc `>=2.15`.
+
+In this checkout, spreadsheets use Python `>=3.8` with its standard library. Local OCR uses `tesseract` with installed English or Chinese language data and, for PDF pages, Poppler’s `pdftoppm`. After adding language data, repeat the import with `--refresh`.
 
 CI runs checks on macOS, Ubuntu, and Windows. `agent-whisker install` configures launchers, background sync, and agent programs on macOS and Windows. On Linux, the CLI, stdio MCP server, and foreground `service run` work directly. See [Windows setup](packages/cli/README.md#windows).
 
@@ -116,17 +118,18 @@ Browse tasks, the library, sessions, agent setup and `doctor` in one terminal sc
 
 ```sh
 agent-whisker tui
+agent-whisker tui upload retry
 agent-whisker tui --page sessions
 ```
 
 Query the read-only MCP server (`tools/call` payloads):
 
 ```json
-{"name":"library_search","arguments":{"queries":["upload retry budget","UPLOAD_RETRY_LIMIT"]}}
+{"name":"library_search","arguments":{"query":"upload retry budget"}}
 ```
 
 ```json
-{"name":"session_search","arguments":{"queries":["upload retry budget"],"project":true}}
+{"name":"session_search","arguments":{"query":"upload retry budget","project":true}}
 ```
 
 Optional endpoints act at read time. With `AGENT_WHISKER_RERANK_URL` and `AGENT_WHISKER_RERANK_MODEL` set, search scores the `open`-tier library candidates with a rerank server (a URL ending in `/rerank`) or a Chat Completions endpoint (a URL ending in `/chat/completions`); see [reranking](packages/core/README.md#reranking). When the judge returns `confident: false`, `hits` is `[]` and weak candidates appear only as locators in `more`. With `AGENT_WHISKER_EXTRACT_URL` set, `agent-whisker extract` and MCP `library_extract` return typed fields from 1–4 selected PDF pages or images. A remote extraction endpoint receives only `open` documents, and a loopback one may also receive `personal` documents. With `AGENT_WHISKER_EMBED_URL` and `AGENT_WHISKER_EMBED_MODEL` set, an embedding endpoint embeds your documents once (`agent-whisker index embed`) and each query, and search adds the nearest passages as one more list, which finds a passage in other words than the query's ([semantic search](packages/core/README.md#semantic-search)). A model that wants fixed text around what it embeds takes it from `AGENT_WHISKER_EMBED_QUERY_TEMPLATE` and `AGENT_WHISKER_EMBED_PASSAGE_TEMPLATE`, which the guide gives for EmbeddingGemma-2. The commands below use a local rerank server for filtering and `Clairic-Flash` for extraction:

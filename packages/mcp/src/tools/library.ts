@@ -1,8 +1,8 @@
-// library_search ends its reads on the handle before reranking, and embeds its queries before the handle opens, so
-// that no lock is held across either request.
+// library_search keeps no store lock during embedding or reranking.
 import { isAbsolute, join } from "node:path";
 import {
   CJK_WEAK_COVERAGE,
+  canEmbedLibraryQuery,
   cjkCoverage,
   type DocKind,
   type DocumentAt,
@@ -10,15 +10,17 @@ import {
   GREP_DEFAULT_LIMIT,
   type GrepResult,
   type HitLocation,
+  keywordCoverage,
   type LibraryHit,
   type LibrarySearchResult,
   markSource,
   onDiskPath,
   type PendingLibrarySearch,
+  passagePreview,
   prepareSemantic,
   type QuerySemantic,
   type ResolvedProject,
-  SEARCH_MAX_QUERIES,
+  SEARCH_CANDIDATES,
   type SourceMark,
   type Store,
   StoreError,
@@ -36,7 +38,7 @@ import {
   raisedNote,
   takenLimit,
 } from "./arguments.ts";
-import { MCP_MAX_TIER, type ToolContext } from "./context.ts";
+import { callingSession, MCP_MAX_TIER, type ToolContext } from "./context.ts";
 import type { ToolName } from "./definitions.ts";
 import { namedIn } from "./document-sessions.ts";
 import { GREP_DEADLINE_MS, grepCutNote, stoppedNote } from "./grep.ts";
@@ -81,22 +83,55 @@ function shortScore(score: number): number {
   return Math.round(score * scale) / scale;
 }
 
-/** A truncated body cannot establish weak coverage, so a query one of whose hits was cut is left out. */
-function weakCjkQueries(
+function searchUsage(
   queries: string[],
-  hits: { text: string; matchedQueries: number[]; textTruncated?: boolean }[],
-): number[] {
-  return queries.flatMap((query, index) => {
-    if (cjkCoverage(query, "") === null) return [];
-    let best = 0;
-    let truncated = false;
-    for (const hit of hits) {
-      if (!hit.matchedQueries.includes(index)) continue;
-      if (hit.textTruncated) truncated = true;
-      best = Math.max(best, cjkCoverage(query, hit.text) ?? 0);
-    }
-    return best < CJK_WEAK_COVERAGE && !truncated ? [index] : [];
+  hits: LibraryHit[],
+  pending: PendingLibrarySearch,
+  explicit: boolean,
+): string[] {
+  const originals = hits.map((hit) => {
+    const source = hit.textTruncated
+      ? pending.found.hits.find(
+          (candidate) =>
+            candidate.scope === hit.scope && candidate.docId === hit.docId && candidate.ordinal === hit.ordinal,
+        )
+      : hit;
+    return { matches: hit.matchedQueries, text: [...hit.headings, source?.text ?? hit.text].join("\n\n") };
   });
+  const weak: number[] = [];
+  const details: string[] = [];
+  for (const [i, query] of queries.entries()) {
+    const texts = originals.filter((item) => item.matches.includes(i)).map((item) => item.text);
+    if (
+      cjkCoverage(query, "") !== null &&
+      !texts.some((text) => (cjkCoverage(query, text) ?? 0) >= CJK_WEAK_COVERAGE)
+    ) {
+      weak.push(i);
+      continue;
+    }
+    const gap = keywordCoverage(query, texts);
+    if (!gap) continue;
+    const examples = gap.missing
+      .slice(0, 3)
+      .map((word) => JSON.stringify(word.length <= 64 ? word : `${Array.from(word).slice(0, 60).join("")}…`));
+    if (gap.total === 1) {
+      details.push(`Query ${i} matched parts of ${examples[0]}. No returned passage contains that full phrase.`);
+    } else {
+      details.push(
+        `For query ${i}, the best single passage covers ${gap.best} of ${gap.total} keywords, including headings.` +
+          (examples.length ? ` Missing from the returned passages: ${examples.join(", ")}.` : ""),
+      );
+    }
+  }
+  if (weak.length) {
+    const advice = explicit
+      ? "add keyword queries in that language and put the original question in question, not queries."
+      : "add keyword queries in that language in queries.";
+    details.unshift(
+      `queries [${weak.join(", ")}] matched few of their CJK words in these results; if the library is mostly in another language, ${advice}`,
+    );
+  }
+  return details;
 }
 
 export type LaterSearch = { pending: PendingLibrarySearch; shape(found: LibrarySearchResult): unknown };
@@ -114,7 +149,18 @@ export function runTool(
 ): { value: unknown } | { later: LaterSearch } {
   if (name === "session_search" || name === "session_read") {
     const off = context.agents?.ok ? context.agents.off : [];
-    return { value: runSessionTool(store, name, args, context.cwd, context.host.now(), context.host.homeDir, off) };
+    return {
+      value: runSessionTool(
+        store,
+        name,
+        args,
+        context.cwd,
+        context.host.now(),
+        context.host.homeDir,
+        off,
+        callingSession(context.host.env),
+      ),
+    };
   }
   if (name === "session_grep") return { value: runSessionGrep(store, args, context.cwd) };
   const { cwd } = context;
@@ -148,6 +194,8 @@ export function runTool(
         ...(args.kind === undefined ? {} : { docKinds: [args.kind as DocKind] }),
         ...(args.folder === undefined ? {} : { folder: args.folder as string }),
         ...(args.max_excerpt_bytes === undefined ? {} : { maxExcerptBytes: args.max_excerpt_bytes as number }),
+        ...(args.deep === undefined ? {} : { deep: args.deep as boolean }),
+        ...(args.rerank_pool === undefined ? {} : { rerankPool: args.rerank_pool as number }),
         ...(args.rerank === undefined ? {} : { rerank: args.rerank as boolean }),
         ...(semantic === undefined ? {} : { semantic }),
         widen: true,
@@ -168,20 +216,13 @@ export function runTool(
       .filter((registered) => !searchScopes.includes(registered.scope)).length;
     // The call's last access to the store: a maintenance request the lookup meets yields the handle, and nothing of
     // this search reads it afterwards.
-    const sessions = sessionLine(store, queries);
+    const sessions = sessionLine(store, queries, callingSession(context.host.env));
     const shape = (found: LibrarySearchResult): unknown => {
       const passages = "documents" in found ? [] : [...found.hits, ...(found.more ?? [])];
-      // usage holds only what concerns this call: a sentence the tool definitions already give would come back the same
-      // on most answers.
-      const weak = "documents" in found || found.confident === false ? [] : weakCjkQueries(queries, found.hits);
       const usage =
-        weak.length === 0
+        "documents" in found || found.confident === false
           ? []
-          : [
-              args.queries === undefined
-                ? `queries [${weak.join(", ")}] matched few of their CJK words in these results; if the library is mostly in another language, add keyword queries in that language in queries.`
-                : `queries [${weak.join(", ")}] matched few of their CJK words in these results; if the library is mostly in another language, add keyword queries in that language and put the original question in question, not queries.`,
-            ];
+          : searchUsage(queries, found.hits, pending, args.queries !== undefined);
       const single = queries.length === 1;
       const empty = found.confident !== false && ("documents" in found ? found.documents : found.hits).length === 0;
       const coverageNote = emptyNote(found, empty, pending.limit, {
@@ -197,23 +238,35 @@ export function runTool(
           ? null
           : `${counted(found.dropped, "matching passage", "matching passages")} could not be read and ${found.dropped === 1 ? "was" : "were"} left out.`;
       const standIn =
-        args.queries === undefined
-          ? queries[0] === args.question
-            ? QUERIES_FROM_QUESTION
-            : longQuestionNote(found.rerank.applied)
-          : !questioned && found.rerank.applied
+        args.queries === undefined && queries[0] !== args.question
+          ? longQuestionNote(found.rerank.applied)
+          : !single && !questioned && found.rerank.applied
             ? questionFromQueries(Math.max(0, queries.indexOf(pending.query)))
             : null;
-      const note = joinNotes(adjusted, standIn, coverageNote, unreadable, found.stale ? STALE_INDEX_NOTE : null);
-      return {
+      const count = "documents" in found ? found.documents.length : passages.length;
+      const partial = pending.found.moreCandidates && count < pending.limit && found.confident !== false;
+      const extra = partial
+        ? "More indexed passages matched than this search examined. " +
+          (args.deep === true
+            ? "Narrow by folder or use library_grep for literal matches."
+            : "Retry library_search with deep: true to check more passages.")
+        : null;
+      const note = joinNotes(adjusted, standIn, coverageNote, extra, unreadable, found.stale ? STALE_INDEX_NOTE : null);
+      const result = {
         project: view,
         ...(view === null ? { hint: NO_PROJECT_HINT } : {}),
         ...(usage.length === 0 ? {} : { usage }),
+        ...(partial ? { complete: false } : {}),
         ...(found.stale ? { stale: true } : {}),
         rerank: found.rerank,
         ...(found.semantic === undefined ? {} : { semantic: found.semantic }),
         ...(found.confident === false ? { confident: false } : {}),
         ...noteField(note),
+        ...(found.titles
+          ? {
+              titles: found.titles.map(({ docId, version, title, source }) => ({ doc: docId, version, title, source })),
+            }
+          : {}),
         ...("documents" in found
           ? {
               documents: found.documents.map((item) => ({
@@ -222,6 +275,7 @@ export function runTool(
                 scope: item.scope,
                 score: shortScore(item.score),
                 matched_queries: item.matchedQueries,
+                ...semanticOnly(item),
                 title: item.title,
                 source: item.source,
                 chunks: item.chunks,
@@ -232,7 +286,7 @@ export function runTool(
                 start: item.start,
                 end: item.end,
                 ...(item.pages === undefined ? {} : { pages: item.pages }),
-                relevance: item.relevance,
+                ...(item.relevance == null ? {} : { relevance: item.relevance }),
                 excerpt: item.excerpt,
                 ...(item.titleMatch ? { titleMatch: true } : {}),
                 ...markFields(marks(item)),
@@ -245,6 +299,9 @@ export function runTool(
             }),
         session_search: sessions,
       };
+      if (args.max_excerpt_bytes !== undefined || pending.limit > 8 || !("hits" in result) || "documents" in found)
+        return result;
+      return compactPassages(result, found, queries);
     };
     return { later: { pending, shape } };
   }
@@ -379,7 +436,7 @@ export function runTool(
         : `${counted(found.unreadable, "document was", "documents were")} not searched: the text could not be read.`,
       project === null ? NO_PROJECT_HINT : null,
     );
-    return { value: shapeLibraryGrep(found, note) };
+    return { value: shapeLibraryGrep(found, note, listDocuments) };
   }
 
   const countBy = args.count_by as "kind" | "folder" | "both" | undefined;
@@ -505,32 +562,25 @@ function emptyNote(found: LibrarySearchResult, empty: boolean, limit: number, co
   const unit = passages ? "passage" : "document";
   const searched = `${where}${filters.length === 0 ? "" : ` (${filters.join(", ")})`}`;
   const project = `${coverage.project ? "other " : ""}registered project`;
-  const unsearched = [
-    ...(coverage.unsearched === 0 ? [] : [counted(coverage.unsearched, project, `${project}s`)]),
-    ...(coverage.sessions
-      ? ["anything outside the library and the sessions"]
-      : ["the sessions", "anything else outside the library"]),
-  ];
+  const outside = coverage.unsearched ? ` ${counted(coverage.unsearched, project, `${project}s`)} outside scope.` : "";
+  const sessions = coverage.sessions ? "" : " Sessions unchecked.";
   const unread = empty && found.dropped > 0;
-  const ways = [
-    // Unreadable passages keep their places; only a larger limit gives the next ones a place.
-    ...(unread && passages && found.dropped >= limit ? ["a larger limit"] : []),
-    // The judge read the pool only: a limit past it has the judge read the candidates it did not.
-    ...(found.rerank.applied && (found.rerank.unsent ?? 0) > 0
-      ? [
-          `limit up to 50 (the judge has not read ${counted(found.rerank.unsent ?? 0, "more candidate", "more candidates")})`,
-        ]
-      : []),
-    "other words and languages (whole words match, without stemming)",
-    ...(passages && found.rerank.applied ? ["rerank: false"] : []),
-    ...(passages ? ['group: "document"'] : []),
-    ...(coverage.sessions ? [] : ["session_search"]),
-  ];
-  const notSearched = `${listed(unsearched, "and")} ${unsearched.length === 1 ? "is" : "are"} not searched`;
-  const widen = `widen with ${listed(ways, "or")}.`;
-  if (unread)
-    return `${counted(found.dropped, "matching passage", "matching passages")} of ${searched} could not be read, and no other ${unit} could be shown; ${notSearched}: ${widen}`;
-  return `${empty ? `No ${unit} of ${searched} holds any of these words` : `The judge rated no ${unit} of ${searched} a strong match`}; ${notSearched}, and ${empty ? "a miss" : "the rating"} does not prove absence: ${widen}`;
+  const status = unread
+    ? `${counted(found.dropped, "unreadable match", "unreadable matches")}`
+    : empty
+      ? `No indexed ${unit} matched`
+      : `No high-confidence ${unit}`;
+  const unsent = found.rerank.applied ? (found.rerank.unsent ?? 0) : 0;
+  const next = found.titles
+    ? "Title matches only. Open a doc with library_read."
+    : unread && passages && found.dropped >= limit
+      ? "Raise limit to read past unreadable matches."
+      : unsent > 0
+        ? `Try rerank_pool: ${SEARCH_CANDIDATES} to rank ${counted(unsent, "more candidate", "more candidates")}.`
+        : passages && found.rerank.applied
+          ? "Try rerank: false to see keyword matches."
+          : "Try alternate terms or translations.";
+  return `${status} in ${searched}.${outside}${sessions} ${next}`;
 }
 
 /** Removed or replaced documents are never in an answer, even from a stale index. */
@@ -565,45 +615,19 @@ function queriesOf(args: Record<string, unknown>): string[] {
   return (args.queries as string[] | undefined) ?? [standInQuery(args.question as string)];
 }
 
-/** core's QUESTION_MAX_BYTES in rerank.ts. */
-const QUESTION_MAX_BYTES = 4096;
-
-/** So that a search core will refuse sends nothing to the embedding endpoint. */
-function embeddable(args: Record<string, unknown>): boolean {
-  const { question, queries } = args;
-  if (
-    question !== undefined &&
-    (typeof question !== "string" || !question.isWellFormed() || Buffer.byteLength(question) > QUESTION_MAX_BYTES)
-  )
-    return false;
-  if (queries === undefined) return typeof question === "string" && question.trim() !== "";
-  return (
-    Array.isArray(queries) &&
-    queries.length > 0 &&
-    queries.length <= SEARCH_MAX_QUERIES &&
-    queries.every(
-      (query) => typeof query === "string" && query.isWellFormed() && Buffer.byteLength(query) <= QUERY_MAX_BYTES,
-    ) &&
-    queries.some((query) => query.trim() !== "")
-  );
-}
-
-/** Never rejects; reads nothing of the store. */
 export function prepareLibrarySemantic(
   args: Record<string, unknown>,
   host: ToolContext["host"],
 ): Promise<QuerySemantic | undefined> {
-  if (!embeddable(args)) return Promise.resolve(undefined);
   const queries = queriesOf(args);
-  // Core's prepareSemantic leaves blank queries out of what it embeds, so one query with text is enough.
-  if (!queries.some((query) => query.trim() !== "")) return Promise.resolve(undefined);
-  return prepareSemantic(host, {
+  const terms = {
     queries,
     ...(typeof args.question === "string" ? { question: args.question } : {}),
-  });
+    ...(typeof args.folder === "string" ? { folder: args.folder } : {}),
+  };
+  if (!canEmbedLibraryQuery(terms) || !queries.some((query) => query.trim())) return Promise.resolve(undefined);
+  return prepareSemantic(host, terms);
 }
-
-const QUERIES_FROM_QUESTION = "queries was not given, so question was searched as the one query.";
 
 /** Without a judge nothing read the rest of the question. */
 function longQuestionNote(judged: boolean): string {
@@ -616,7 +640,10 @@ function questionFromQueries(index: number): string {
   return `No question was given, so the judge ranked by queries[${index}].`;
 }
 
-/** matched_queries is left out for a single query, since it could only restate that query's index. */
+function semanticOnly(hit: HitLocation | LibraryHit) {
+  return hit.semantic && !hit.matchedQueries.length ? { semantic_only: true } : {};
+}
+
 function shapeLocator(item: HitLocation | LibraryHit, single: boolean): Record<string, unknown> {
   return {
     doc: item.docId,
@@ -627,6 +654,7 @@ function shapeLocator(item: HitLocation | LibraryHit, single: boolean): Record<s
     ...(item.pages === undefined ? {} : { pages: item.pages }),
     score: shortScore(item.score),
     ...(single ? {} : { matched_queries: item.matchedQueries }),
+    ...semanticOnly(item),
     ...("relevance" in item && item.relevance !== undefined ? { relevance: item.relevance } : {}),
   };
 }
@@ -669,6 +697,55 @@ function shapePassage(hit: LibraryHit, single: boolean): Record<string, unknown>
   };
 }
 
+/** Antigravity sends replies of 10,000 bytes to a file. Locators take priority over this soft target. */
+function compactPassages(
+  answer: { hits: Record<string, unknown>[]; more?: Record<string, unknown>[] },
+  found: Extract<LibrarySearchResult, { hits: unknown }>,
+  queries: string[],
+) {
+  const budget = 10_000;
+  const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+  if (bytes(answer) < budget) return answer;
+  const single = queries.length === 1;
+  const chunks = found.hits.map(({ context: _, ...hit }) => shapePassage(hit, single));
+  const chosen = new Set<number>();
+  const included = (hit: HitLocation | LibraryHit, i: number) =>
+    chosen.has(hit.context && "in" in hit.context ? hit.context.in : i);
+  const render = () => ({
+    ...answer,
+    hits: found.hits.map((hit, i) => (included(hit, i) ? answer.hits[i] : chunks[i])),
+    ...(found.more
+      ? { more: found.more.map((hit, i) => (included(hit, -1) ? answer.more?.[i] : shapeLocator(hit, single))) }
+      : {}),
+  });
+  const originals = chunks.slice();
+  for (let i = chunks.length - 1; i >= 0; i--) {
+    if (i < 3 && bytes(render()) < budget) break;
+    const hit = found.hits[i];
+    if (hit) chunks[i] = shapePassage(passagePreview(hit, queries), single);
+  }
+  // Restore a window and every pointer to it together. Prefer windows shared by several hits.
+  const groups = found.hits.flatMap((hit, index) => {
+    if (!hit.context || "in" in hit.context) return [];
+    const shared = found.hits.filter((h) => h.context && "in" in h.context && h.context.in === index).length;
+    chosen.add(index);
+    const cost = bytes(render());
+    chosen.delete(index);
+    return [{ index, shared, cost }];
+  });
+  for (const { index } of groups.sort((a, b) => b.shared - a.shared || a.cost - b.cost)) {
+    chosen.add(index);
+    if (bytes(render()) >= budget) chosen.delete(index);
+  }
+  for (const [i, original] of originals.entries()) {
+    const preview = chunks[i];
+    if (!preview?.text_truncated) continue;
+    chunks[i] = original;
+    if (bytes(render()) >= budget) chunks[i] = preview;
+  }
+  return render();
+}
+
 function emptyPathNote(path: string, kind: string | undefined): string {
   const what = kind === undefined ? "document" : `document of kind ${kind}`;
   return `No ${what} is at or under ${shown(path)}; without path the whole view is searched.`;
@@ -688,7 +765,7 @@ function grepPlace(
   };
 }
 
-function shapeLibraryGrep(found: GrepResult, note: string | undefined): unknown {
+function shapeLibraryGrep(found: GrepResult, note: string | undefined, listDocuments: boolean): unknown {
   return {
     searched: found.searched,
     matched: found.matched,
@@ -697,6 +774,7 @@ function shapeLibraryGrep(found: GrepResult, note: string | undefined): unknown 
     ...noteField(note),
     documents: found.documents.map((doc) => ({
       doc: doc.docId,
+      ...(listDocuments && { title: doc.title }),
       source: doc.source,
       kind: doc.docKind,
       lines: doc.lines,

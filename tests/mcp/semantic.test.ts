@@ -27,6 +27,7 @@ import {
   embedRequests,
   TEST_EMBED_ENV,
 } from "../helpers/fake-embed.ts";
+import { rankFetch, TEST_RANK_ENV } from "../helpers/fake-gateway.ts";
 import { type FakeHost, type FakeHostOptions, fakeHost } from "../helpers/fake-host.ts";
 import { startServer, type ToolOutcome, withStore } from "./mcp-helpers.ts";
 
@@ -84,7 +85,6 @@ async function semanticLibrary(t: TestContext, options: { embedded?: boolean } =
   return { homeDir, home, docs, ingest, host };
 }
 
-/** A tools/call answer that succeeded, as its JSON. */
 function answer<T>(outcome: ToolOutcome): T {
   assert.equal(outcome.isError, false, outcome.text);
   return outcome.value as T;
@@ -109,11 +109,22 @@ test("a library_search with the stage on says it applied, and finds by meaning a
     assert.deepEqual(hit.matched_queries, [], "a hit only the vectors found matched no query's words");
     assert.equal(typeof hit.text, "string");
     assert.ok((hit.text ?? "").length > 0, `the hit of ${hit.doc} has its text`);
-    assert.equal("semantic" in hit, false, "no hit says which list found it");
+    assert.ok("semantic_only" in hit && hit.semantic_only === true);
     assert.deepEqual(
       Object.keys(hit).filter(
         (key) =>
-          !["doc", "chunk", "section", "headings", "start", "end", "score", "matched_queries", "text"].includes(key),
+          ![
+            "doc",
+            "chunk",
+            "section",
+            "headings",
+            "start",
+            "end",
+            "score",
+            "matched_queries",
+            "semantic_only",
+            "text",
+          ].includes(key),
       ),
       [],
       `the hit keeps the shape it always had: ${Object.keys(hit).join(", ")}`,
@@ -136,6 +147,7 @@ test("the vectors fuse with the words: a hit both found names its query, and the
   );
   assert.equal(found.semantic?.applied, true);
   const bicycle = found.hits.find((hit) => hit.doc === lib.docs.bicycle);
+  assert.ok(bicycle && !("semantic_only" in bicycle));
   assert.deepEqual(bicycle?.matched_queries, [0], "the words of the first query are in the bicycle note");
   assert.equal(found.hits[0]?.doc, lib.docs.bicycle);
   const others = found.hits.filter((hit) => hit.doc !== lib.docs.bicycle);
@@ -153,6 +165,38 @@ test("the vectors fuse with the words: a hit both found names its query, and the
   );
 });
 
+test("a single-query answer keeps vector-only provenance on ranked hits, more and documents", async (t) => {
+  const lib = await semanticLibrary(t);
+  const embed = embedFetch({ concepts: CONCEPTS });
+  const rank = rankFetch(({ documents }) => documents.map(() => 1));
+  const host = lib.host({
+    env: { ...TEST_EMBED_ENV, ...TEST_RANK_ENV },
+    fetch: (url, init) => (url === TEST_EMBED_ENV.AGENT_WHISKER_EMBED_URL ? embed : rank)(url, init),
+  });
+  const server = startServer(t, host);
+  await server.initialize();
+  const search = (args: Record<string, unknown>) => server.call("library_search", { query: "bicycle", ...args });
+  for (const invalid of [{ deep: 1 }, { rerank_pool: 0 }, { rerank_pool: 51 }, { folder: "/" }]) {
+    assert.equal((await search(invalid)).isError, true);
+  }
+  assert.equal(host.fetches.length, 0);
+
+  type Row = { doc: string; semantic_only?: true; matched_queries?: number[] };
+  const { hits, more } = answer<{ hits: Row[]; more: Row[] }>(await search({ deep: true, rerank_pool: 4 }));
+  assert.equal(more.length, 1);
+  assert.ok([...hits, ...more].every((item) => !("matched_queries" in item)));
+  const { documents } = answer<{ documents: Row[] }>(await search({ group: "document" }));
+  for (const rows of [[...hits, ...more], documents]) {
+    assert.equal(rows.length, 4);
+    assert.equal(rows[0]?.doc, lib.docs.bicycle);
+    for (const row of rows) {
+      if (row.doc === lib.docs.bicycle) assert.ok(!("semantic_only" in row));
+      else assert.equal(row.semantic_only, true);
+    }
+  }
+  assert.equal(host.fetches.length, 4);
+});
+
 test("a document-mode answer gives a hit only the vectors found an excerpt from its start", async (t) => {
   const lib = await semanticLibrary(t);
   const server = startServer(t, lib.host());
@@ -164,6 +208,7 @@ test("a document-mode answer gives a hit only the vectors found an excerpt from 
   const bicycle = found.documents.find((item) => item.doc === lib.docs.bicycle);
   assert.ok(bicycle !== undefined);
   assert.deepEqual(bicycle.matched_queries, []);
+  assert.ok("semantic_only" in bicycle && bicycle.semantic_only === true);
   assert.ok(bicycle.excerpt.startsWith("# Bicycle care"), bicycle.excerpt);
   assert.equal("titleMatch" in bicycle, false);
   for (const item of found.documents) assert.ok(item.excerpt.length > 0, `${item.title} has an excerpt`);
@@ -369,7 +414,6 @@ test("MCP server: queries and questions core refuses never reach the embedding e
   send(2, "tools/call", { name: "library_search", arguments: { queries: ["x".repeat(2100)] } });
   send(3, "tools/call", { name: "library_search", arguments: { queries: ["lantern"], question: "q".repeat(5000) } });
   send(4, "tools/call", { name: "library_read", arguments: { doc: separated.docId } });
-  // The control: a search core accepts does reach the endpoint, once.
   send(5, "tools/call", {
     name: "library_search",
     arguments: { queries: ["lantern"], question: "Which note is about the lantern?", rerank: false },

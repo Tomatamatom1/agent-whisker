@@ -375,7 +375,18 @@ const STATES: State[] = [
   { name: "fresh-no-herdr-app-home", make: fresh({ ...ALL, appHome: false }) },
   {
     name: "fresh-no-converters",
-    make: fresh({ ...ALL, converters: { pdftotext: false, qpdf: false, pandoc: false } }),
+    make: fresh({
+      ...ALL,
+      converters: {
+        pdftotext: false,
+        qpdf: false,
+        pandoc: false,
+        python: false,
+        python3: false,
+        tesseract: false,
+        pdftoppm: false,
+      },
+    }),
   },
   { name: "fresh-no-login-node", manual: ["node"], fail: ["pi"], make: fresh({ ...ALL, loginNode: null }) },
   { name: "fresh-login-node-24", manual: ["node"], make: fresh({ ...ALL, loginNode: "24" }) },
@@ -451,7 +462,7 @@ const STATES: State[] = [
   {
     name: "unit-codex-plugin-older",
     pending: ["codex-plugin", "rules-codex"],
-    warn: ["codex-plugin"],
+    warn: ["codex-plugin", "rules"],
     apply: true,
     make: changed(({ machine }) => {
       for (const plugin of machine.state.codexPlugins) plugin.version = "0.0.1";
@@ -481,7 +492,7 @@ const STATES: State[] = [
   {
     name: "unit-codex-plugin-other-checkout",
     pending: ["codex-plugin", "rules-codex"],
-    warn: ["codex-plugin"],
+    warn: ["codex-plugin", "rules"],
     refused: "codex-plugin",
     apply: true,
     make: changed(({ machine }) => {
@@ -500,7 +511,7 @@ const STATES: State[] = [
   {
     name: "unit-codex-plugin-other-marketplace",
     pending: ["codex-plugin", "rules-codex"],
-    warn: ["codex-plugin"],
+    warn: ["codex-plugin", "rules"],
     refused: "codex-plugin",
     apply: true,
     make: changed(({ machine }) => {
@@ -519,14 +530,14 @@ const STATES: State[] = [
   {
     name: "unit-antigravity-plugin-older",
     pending: ["antigravity-plugin", "rules-antigravity"],
-    warn: ["antigravity-plugin"],
+    warn: ["antigravity-plugin", "rules"],
     apply: true,
     make: changed(({ machine }) => agyCopy(machine, "0.0.1", false)),
   },
   {
     name: "unit-antigravity-plugin-edited",
     pending: ["antigravity-plugin", "rules-antigravity"],
-    warn: ["antigravity-plugin"],
+    warn: ["antigravity-plugin", "rules"],
     refused: "antigravity-plugin",
     apply: true,
     make: changed(({ machine }) => agyCopy(machine, PLUGIN_VERSION, true)),
@@ -534,7 +545,7 @@ const STATES: State[] = [
   {
     name: "unit-antigravity-plugin-converted",
     pending: ["antigravity-plugin", "rules-antigravity"],
-    warn: ["antigravity-plugin"],
+    warn: ["antigravity-plugin", "rules"],
     refused: "antigravity-plugin",
     apply: true,
     make: changed(({ machine }) => agyCopy(machine, PLUGIN_VERSION, false, "claude-code")),
@@ -581,7 +592,7 @@ const STATES: State[] = [
   {
     name: "unit-pi-package-older-git-copy",
     pending: ["pi-package", "rules-pi"],
-    warn: ["pi-package"],
+    warn: ["pi-package", "rules"],
     refused: "pi-package",
     apply: true,
     make: changed(({ machine }) => {

@@ -1,5 +1,4 @@
-// Argument checks and the folder and title rules every library read shares. The folder rule's SQL condition and its
-// check on a source already read are one rule, so a filter applied in SQL and rechecked after the read never disagree.
+import type { DatabaseSync } from "node:sqlite";
 import type { CallContext } from "./context.ts";
 import { invalidArgument } from "./errors.ts";
 import { checkScope } from "./ids.ts";
@@ -112,3 +111,7 @@ export function normalizeTitle(title: string): string {
 }
 
 export const TITLE_KEY_SQL = "agent_whisker_title_key";
+
+export function registerTitleKey(db: DatabaseSync): void {
+  db.function(TITLE_KEY_SQL, { deterministic: true }, (title) => normalizeTitle(String(title)));
+}

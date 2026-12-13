@@ -95,7 +95,7 @@ test("a prepared world has the quayside project and the start line for it", {
   const text = JSON.parse(world.line).hookSpecificOutput.additionalContext;
   assert.equal(
     text,
-    'agent-whisker has 1 earlier main session recorded in this project, active on 2026-10-14; mcp__agent-whisker__session_search {"project":true} lists it, and adding queries searches it.',
+    'agent-whisker has 1 earlier main session recorded in this project, active on 2026-10-14; mcp__agent-whisker__session_search {"project":true} lists it. Add query to search.',
   );
   assert.equal(readFileSync(join(world.root, "subagent-reply.json"), "utf8"), `${world.line}\n`);
   assert.equal(world.args.includes("Agent"), true);

@@ -21,7 +21,7 @@
 
 ### 以个人文档为证据
 
-`agent-whisker ingest <path>` 导入 Markdown、纯文本、PDF 和 DOCX 文件。`library_search` 返回相关段落，`library_read` 打开命中的章节或物理 PDF 页。`library_grep` 查找字面文本，PDF 也包括在内，`library_catalog` 只列标题，不搜索正文。每条命中都对应被搜索的那个版本。重新导入修改过的文件或传入 `--doc <id>` 会写入新版本，而 `read --version <hash>` 仍能打开搜索当时返回的版本。
+`agent-whisker ingest <path>` 导入 Markdown、纯文本、PDF 和 DOCX 文件。当前源码还支持 Excel 工作簿、CSV、TSV 和单张图片。加上 `--ocr` 可识别目录中的图片和 PDF 中没有文字层的页面。`library_search` 返回相关段落，`library_read` 打开命中的章节或物理 PDF 页。`library_grep` 查找字面文本，PDF 也包括在内，`library_catalog` 只列标题，不搜索正文。每条命中都对应被搜索的那个版本。重新导入修改过的文件或传入 `--doc <id>` 会写入新版本，而 `read --version <hash>` 仍能打开搜索当时返回的版本。
 
 ### 可审计的工作记录
 
@@ -61,6 +61,8 @@ agent-whisker doctor
 ```
 
 当前版本为 `0.3.0`，已以 `agent-whisker` 为包名发布到 npm。运行需要 Node `>=24.22.1 <25` 或 `>=26.13.0 <27`（macOS 上需将 `~/.local/bin` 加入 `PATH`）。npm 包内置 `jieba-wasm` 和 `yaml`，可以离线安装。Markdown 和纯文本直接导入；导入 PDF 文本需要 Poppler 的 `pdftotext`（装有 `qpdf` 时同时支持书签读取与页面切分），导入 DOCX 需要 Pandoc `>=2.15`。
+
+当前源码用 Python `>=3.8` 的标准库读取表格。本地文字识别使用 `tesseract` 和已安装的中文或英文语言包，扫描 PDF 还需要 Poppler 的 `pdftoppm`。添加语言包后，重新导入时加上 `--refresh` 即可。
 
 CI 在 macOS、Ubuntu 与 Windows 上运行检查。`agent-whisker install` 在 macOS 和 Windows 上配置启动器、后台同步及已安装的 agent 程序。在 Linux 上可直接使用 CLI、stdio MCP 服务与前台 `service run`。详见 [Windows 安装指南](packages/cli/README.zh-CN.md#windows)。
 
@@ -116,17 +118,18 @@ agent-whisker sessions search "upload retry budget" --project --group session
 
 ```sh
 agent-whisker tui
+agent-whisker tui upload retry
 agent-whisker tui --page sessions
 ```
 
 调用只读 MCP 服务（`tools/call` 请求参数）：
 
 ```json
-{"name":"library_search","arguments":{"queries":["upload retry budget","UPLOAD_RETRY_LIMIT"]}}
+{"name":"library_search","arguments":{"query":"upload retry budget"}}
 ```
 
 ```json
-{"name":"session_search","arguments":{"queries":["upload retry budget"],"project":true}}
+{"name":"session_search","arguments":{"query":"upload retry budget","project":true}}
 ```
 
 可选端点在读取时起作用。设置 `AGENT_WHISKER_RERANK_URL` 与 `AGENT_WHISKER_RERANK_MODEL` 后，搜索会用重排服务（以 `/rerank` 结尾的地址）或 Chat Completions 端点（以 `/chat/completions` 结尾的地址）为 `open` 级文档库候选打分；见[重排](packages/core/README.zh-CN.md#重排)。判定 `confident: false` 时，`hits` 为 `[]`，弱候选仅作为定位信息出现在 `more` 中。设置 `AGENT_WHISKER_EXTRACT_URL` 后，`agent-whisker extract` 与 MCP `library_extract` 可从 1–4 个指定 PDF 页或图片中提取带类型的字段。远程提取端点只接收 `open` 文档，本机回环端点还可以接收 `personal` 文档。设置 `AGENT_WHISKER_EMBED_URL` 与 `AGENT_WHISKER_EMBED_MODEL` 后，嵌入端点会把你的文档嵌入一次（`agent-whisker index embed`），也嵌入每一次查询，检索再把最近的段落作为又一个列表加入，这样措辞和查询不同的段落也能找到（[语义检索](packages/core/README.zh-CN.md#语义检索)）。需要在被嵌入的文本前后加固定文字的模型，从 `AGENT_WHISKER_EMBED_QUERY_TEMPLATE` 和 `AGENT_WHISKER_EMBED_PASSAGE_TEMPLATE` 取得，指南里给出了 EmbeddingGemma-2 的写法。下面的命令用本地重排服务做筛选，用 `Clairic-Flash` 做提取：

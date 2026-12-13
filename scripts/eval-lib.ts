@@ -15,7 +15,8 @@ import { lstatSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CHUNK_MAX_BYTES, CHUNKER_REV } from "../packages/core/src/chunk.ts";
-import { BM25_WEIGHTS, RRF_K, SEARCH_PER_QUERY } from "../packages/core/src/search.ts";
+import { BM25_WEIGHTS, RRF_K } from "../packages/core/src/search.ts";
+import { candidateDepth } from "../packages/core/src/search-budget.ts";
 import { initStore, openStore, type Store } from "../packages/core/src/store.ts";
 import { TOKENIZER_REV } from "../packages/core/src/tokenize.ts";
 
@@ -104,7 +105,6 @@ export type EvalRevs = { tokenizerRev: string; chunkerRev: string };
 export type EvalParams = {
   /** Chunk byte limit from chunk.ts CHUNK_MAX_BYTES. */
   chunkMaxBytes: number;
-  /** Index candidates per subquery from search.ts SEARCH_PER_QUERY. */
   searchPerQuery: number;
   /** Fusion constant from search.ts RRF_K. */
   rrfK: number;
@@ -173,6 +173,7 @@ export type Baseline = {
 
 /** Optional runLibraryEval settings; the CLI uses defaults. */
 export type EvalOptions = {
+  deep?: boolean;
   /** Parent for the disposable work directory, default os.tmpdir(). Tests provide an empty directory and assert cleanup. */
   tmpRoot?: string;
   /** Override questions.jsonl inputs; tests inject invalid questions to check error-path cleanup. */
@@ -189,10 +190,10 @@ export function currentRevs(): EvalRevs {
 }
 
 /** Current core parameters plus evaluation limit. Return a fresh object, copying arrays. */
-export function currentParams(): EvalParams {
+export function currentParams(deep = false): EvalParams {
   return {
     chunkMaxBytes: CHUNK_MAX_BYTES,
-    searchPerQuery: SEARCH_PER_QUERY,
+    searchPerQuery: candidateDepth(deep),
     rrfK: RRF_K,
     bm25Weights: [...BM25_WEIGHTS],
     limit: EVAL_LIMIT,
@@ -443,7 +444,13 @@ export function runLibraryEval(options: EvalOptions = {}): EvalReport {
     const outcomes: QuestionOutcome[] = [];
     for (const q of questions) {
       const ranges = q.evidence.map((e) => evidenceRange(q.id, e, texts));
-      const result = store.search({ scopes: [scope], maxTier: SEARCH_MAX_TIER, queries: q.queries, limit: EVAL_LIMIT });
+      const result = store.search({
+        scopes: [scope],
+        maxTier: SEARCH_MAX_TIER,
+        queries: q.queries,
+        limit: EVAL_LIMIT,
+        deep: options.deep ?? false,
+      });
       if (result.stale || result.dropped !== 0) {
         throw new Error(
           `${q.id}: search returned stale=${result.stale} dropped=${result.dropped}; the evaluation index must be caught up and complete`,
@@ -465,7 +472,7 @@ export function runLibraryEval(options: EvalOptions = {}): EvalReport {
 
     return {
       revs: currentRevs(),
-      params: currentParams(),
+      params: currentParams(options.deep),
       corpus: { files: files.length, chunks: status.chunks },
       questions: questions.length,
       groups: scoreGroups(outcomes),

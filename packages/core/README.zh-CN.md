@@ -15,21 +15,23 @@ core 负责本地存储：存储的身份标识、日志、blob、reducer、作�
 - **文档向量**（`derived/vectors.db`，只有存储做过嵌入后才存在）：和 `derived/index.db` 一样按版本检查，较旧的重建，较新的以 `StoreTooNew` 拒绝，但它的行是对照索引检查的，向量则对照模型、段落模板和代码的版本检查，不随索引一起重建：见[语义检索](#语义检索)。检索从不创建它，发现它不可用时也会不用它继续。`index repair` 在它完好时保留它；它损坏时，或 `index repair --vectors` 要求时，它随 `derived/` 的其余部分一起删除。
 - **只追加历史**：重新分类或更新元数据时追加新的 `doc.put` 事件，不改写既有日志行；`truth/blobs/` 下的不可变文件始终以 SHA-256 命名。
 
-入库时把原始字节的 SHA-256 记在 `sourceHash` 中，用于确定版本和识别文件移动；只有提取的文本和大纲需要存成 blob。对于未变的 PDF 和 Word 文档，同一作用域和提取器会复用经过校验的 blob，不再运行转换器。`pruneBlobs({ home })` 在独占维护锁下删除未引用的 blob，包括旧版软件留下的冗余原件；日志中每个版本的文本和大纲都会保留，包括已移除的文档。
+入库时把原始字节的 SHA-256 记在 `sourceHash` 中，用于确定版本和识别文件移动；只有提取的文本和大纲需要存成 blob。转换过的文件未变时，同一作用域和提取器会复用经过校验的 blob。设置 `refresh: true` 可重新提取。`pruneBlobs({ home })` 在独占维护锁下删除未引用的 blob，包括旧版软件留下的冗余原件；日志中每个版本的文本和大纲都会保留，包括已移除的文档。
 
-转换得到的文档（PDF 等）经一个只增词的视图建立索引，使正确拼写的词能搜到被转换器弄坏的文本：TeX 连字字形、词内的软连字符或零宽空格，以及 `pdftotext` 把小型大写词写成的 `W ILD G UARD T EST`（文档含三处这样的字母对时，也会把它们连起来索引：`WILD`、`WILDGUARD`、`WILDGUARDTEST`）。存储文本、字节偏移和命中显示的内容都不变；Markdown 和纯文本按原样索引。该视图有独立的修订号 `INDEX_VIEW_REV`：其规则变更时 `derived/index.db` 重建一次，会话索引不受影响。
+转换得到的文档（PDF 等）经一个只增词的视图建立索引，使正确拼写的词能搜到被转换器弄坏的文本：TeX 连字字形、词内的软连字符或零宽空格、`inter-\nnational` 这样的行末断词，以及 `pdftotext` 把小型大写词写成的 `W ILD G UARD T EST`（文档含三处这样的字母对时，也会把它们连起来索引：`WILD`、`WILDGUARD`、`WILDGUARDTEST`）。存储文本、字节偏移和命中显示的内容都不变；Markdown 和纯文本按原样索引。该视图有独立的修订号 `INDEX_VIEW_REV`：其规则变更时 `derived/index.db` 重建一次，会话索引不受影响。
+
+文档检索先取包含全部关键词的段落，再用部分匹配补足。含单字词的查询保留 BM25 排序。整条查询加双引号时，按归一化后的连续词序匹配。 对「缓存失效」这类不含空格的中文复合词，文档与会话检索会在截取候选前优先选取词序连续的命中，再用分散命中补足同一份额度。只要连续命中时请加双引号。
 
 ## 重排
 
 检索用两种请求格式之一重排，由 `AGENT_WHISKER_RERANK_URL` 决定：忽略结尾斜杠后，地址路径的最后一段是 `rerank` 时用重排服务；路径以 `/chat/completions` 结尾时用 [Chat Completions](#chat-completions) 端点。其他地址什么也不发送：检索保持词法顺序并给出原因，`doctor` 的 `rerank` 一行也一样。这一行还会指出环境里已不再读取的设置：`AGENT_WHISKER_RERANK_CHOICE_URL`、`AGENT_WHISKER_RERANK_CHOICE_MODEL`，或地址上的 `#choice`、`#parallel` 片段。
 
-检索发送前 20 个 `open` 层级候选；检索的 limit 大于 20 时按 limit 取（最多 50 个）。limit 大于 20 的检索在融合前还会把每个查询的候选读到四倍深。重排服务自己逐段对照问题打分，所以整个候选池都放在一个 `POST` 请求里：`{"model":"<model>","query":"<question>","documents":["<title>\n<section>\n<text>"]}`，限时 10 秒；它的得分没有阈值，除非 `AGENT_WHISKER_RERANK_THRESHOLD` 设了一个。Chat Completions 端点每 20 个候选收到一个请求：回环地址逐个发送，其他地址同时发送，判官太慢时只会丢掉后面的请求。设置密钥时，请求带 `authorization: Bearer <key>`。问题取显式给定的问题；未给时取第一个非空查询，但若它只是不带句子标点的纯 ASCII 关键词，而后面有自然语言的查询（含 CJK 字符或 `?` 等句子标点），就改用后者：`["lantern wick", "灯芯怎么修剪"]` 按 `灯芯怎么修剪` 评判。
+`limit` 只限制返回条数。`deep: true` 把融合前每个列表的召回上限从 50 提高到 200。`rerankPool` 控制送去打分的 `open` 层级候选条数（1–50，默认 20）。重排服务自己逐段对照问题打分，所以整个候选池都放在一个 `POST` 请求里：`{"model":"<model>","query":"<question>","documents":["<title>\n<section>\n<text>"]}`，限时 10 秒；它的得分没有阈值，除非 `AGENT_WHISKER_RERANK_THRESHOLD` 设了一个。Chat Completions 端点每 20 个候选收到一个请求：回环地址逐个发送，其他地址同时发送，判官太慢时只会丢掉后面的请求。设置密钥时，请求带 `authorization: Bearer <key>`。问题取显式给定的问题；未给时取第一个非空查询，但若它只是不带句子标点的纯 ASCII 关键词，而后面有自然语言的查询（含 CJK 字符或 `?` 等句子标点），就改用后者：`["lantern wick", "灯芯怎么修剪"]` 按 `灯芯怎么修剪` 评判。
 
 默认只发送 `open` 段落，发往回环地址也一样，所以本机的云端模型代理拿不到更多内容。`AGENT_WHISKER_RERANK_LOCAL` 设为 `1`、`true`、`yes` 或 `on` 时，`personal` 段落也可以发送，但前提是地址是回环地址（`localhost`、`127.0.0.0/8`、`[::1]`）；`sensitive` 段落从不发送。这个开关打开而地址不是回环地址，或者它的值既不是开也不是关时，检索什么也不发送，直接退回，`doctor` 说明原因。
 
 ## Chat Completions
 
-路径以 `/chat/completions` 结尾的重排地址，例如 `https://api.deepseek.com/chat/completions`，选用 Chat Completions 格式：检索把问题和候选段落放进一次 Chat Completions 请求（limit 大于 20 时每 20 个候选一次），发给 `AGENT_WHISKER_RERANK_MODEL` 指定的模型（DeepSeek 用 `deepseek-flash`），密钥作为 bearer token 发送，再从 JSON 回答里读出得分。请求不带 `user_id`，所以本机的每次检索共享服务商的前缀缓存；它把固定的说明和段落放在问题之前，所以对同一批候选追问时会复用已缓存的前缀。地址的片段设定推理强度，默认 `#high`：`#none` 关闭推理以求最快回答，`#low`、`#high` 和 `#max` 选择一个档位；片段在发送前去掉。`doctor` 的 `rerank` 一行用同样的说明探测这个端点，顺带预热缓存，并显示模型、延迟和服务商从缓存里提供的提示 token 数（`deepseek-flash (chat): 812 ms, cached 1408 tokens`）；模型名为 DeepSeek 已停用的 `deepseek-chat` 或 `deepseek-reasoner` 时，它会给出警告。其他片段一律不发送，`doctor` 会说明原因。不推理（`#none`）时每次请求限时 8 秒、一次检索总共 9 秒；推理时分别是 30 秒和 35 秒。云端地址不是回环地址，所以只发送 `open` 段落。
+路径以 `/chat/completions` 结尾的重排地址，例如 `https://api.deepseek.com/chat/completions`，选用 Chat Completions 格式：检索把问题和候选段落放进一次 Chat Completions 请求（每批最多 20 个候选），发给 `AGENT_WHISKER_RERANK_MODEL` 指定的模型（DeepSeek 用 `deepseek-flash`），密钥作为 bearer token 发送，再从 JSON 回答里读出得分。请求不带 `user_id`，所以本机的每次检索共享服务商的前缀缓存；它把固定的说明和段落放在问题之前，所以对同一批候选追问时会复用已缓存的前缀。地址的片段设定推理强度，默认 `#high`：`#none` 关闭推理以求最快回答，`#low`、`#high` 和 `#max` 选择一个档位；片段在发送前去掉。`doctor` 的 `rerank` 一行用同样的说明探测这个端点，顺带预热缓存，并显示模型、延迟和服务商从缓存里提供的提示 token 数（`deepseek-flash (chat): 812 ms, cached 1408 tokens`）；模型名为 DeepSeek 已停用的 `deepseek-chat` 或 `deepseek-reasoner` 时，它会给出警告。其他片段一律不发送，`doctor` 会说明原因。不推理（`#none`）时每次请求限时 8 秒、一次检索总共 9 秒；推理时分别是 30 秒和 35 秒。云端地址不是回环地址，所以只发送 `open` 段落。
 
 从本地服务迁移过来时，在同一次安装里清掉这个端点不用的设置：之后的 `install --apply wrapper` 会保留环境里没有设置的每个携带值，空值则写成空值，读取时视为未设置。密钥存进密钥库，从不写进启动脚本：
 

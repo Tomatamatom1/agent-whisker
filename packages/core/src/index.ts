@@ -21,7 +21,7 @@ export type { EmbedOn, EmbedProbe, EmbedSettings, QuerySemantic } from "./embed.
 export { DEFAULT_PASSAGE_TEMPLATE, EMBED_ENV, embedSettings, prepareSemantic, probeEmbed } from "./embed.ts";
 export { StoreError } from "./errors.ts";
 export { checkNotExcluded, holdsExcludeMarker } from "./exclude.ts";
-export { EXTRACTOR_PROGRAMS, INGEST_EXTENSIONS } from "./extractors.ts";
+export { EXTRACTOR_PROGRAMS, IMAGE_EXTENSIONS, INGEST_EXTENSIONS } from "./extractors.ts";
 export { isoTime, oneLine } from "./format.ts";
 export type { GrepQuery, GrepResult } from "./grep.ts";
 export { GREP_DEFAULT_LIMIT, GREP_MAX_CONTEXT } from "./grep.ts";
@@ -30,7 +30,7 @@ export { envValue, findProgram, resolveHome, systemHost } from "./host.ts";
 export type { Tier } from "./ids.ts";
 export { tierOfId } from "./ids.ts";
 export type { IndexStatus, SyncIndexResult } from "./index-db.ts";
-export type { IngestStatus } from "./ingest-file.ts";
+export { type IngestStatus, validOcrLang } from "./ingest-file.ts";
 export type { ReadSectionResult } from "./library-read.ts";
 export { nudgePath, nudgeStore, storeStamp } from "./nudge.ts";
 export type { IndexSnapshot } from "./observers.ts";
@@ -44,9 +44,24 @@ export type {
   LibrarySearchResult,
   PendingLibrarySearch,
 } from "./rerank.ts";
-export { finishLibrarySearch, probeRerank, RERANK_ENV, startLibrarySearch } from "./rerank.ts";
+export {
+  canEmbedLibraryQuery,
+  finishLibrarySearch,
+  passagePreview,
+  probeRerank,
+  RERANK_ENV,
+  startLibrarySearch,
+} from "./rerank.ts";
 export type { HitContext, SearchQuery, SearchResult, SemanticReport } from "./search.ts";
-export { SEARCH_MAX_LIMIT, SEARCH_MAX_QUERIES } from "./search.ts";
+export { SEARCH_MAX_QUERIES } from "./search.ts";
+export {
+  candidateDepth,
+  RERANK_DEFAULT_POOL,
+  resultLimit,
+  SEARCH_CANDIDATES,
+  SEARCH_MAX_LIMIT,
+  scoringLimit,
+} from "./search-budget.ts";
 export type { EntryOrigin, Harness, SessionRoots } from "./session-files.ts";
 export {
   AGENTS_ENV,
@@ -87,7 +102,7 @@ export type {
 export { markSource, onDiskPath, sourceMarks } from "./sources.ts";
 export type { OpenStoreOptions, Store, StoreIdentity } from "./store.ts";
 export { initCreatesStore, initStore, openStore } from "./store.ts";
-export { CJK_WEAK_COVERAGE, cjkCoverage, queryRuns, queryWords } from "./tokenize.ts";
+export { CJK_WEAK_COVERAGE, cjkCoverage, keywordCoverage, queryRuns, queryWords } from "./tokenize.ts";
 export { isPlainObject } from "./validation.ts";
 export type { VectorSyncResult } from "./vector-sync.ts";
 export { syncVectors } from "./vector-sync.ts";

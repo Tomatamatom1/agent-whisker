@@ -34,6 +34,7 @@ function answerOf(outcome: ToolOutcome): Answer {
 const noteOf = (answer: Answer): string | undefined => answer.note as string | undefined;
 
 type LibraryDoc = {
+  title?: string;
   doc: string;
   source: string;
   kind: string;
@@ -247,6 +248,7 @@ test("library_grep: list, limit, per_document, kind and path", async (t) => {
       [lib.alpha.docs.notes, 1, 0],
     ].sort(),
   );
+  assert.deepEqual(documents.documents.map((d) => d.title).sort(), ["Alpha guide", "Alpha notes"]);
   assert.equal(documents.returned, 0);
   assert.equal(documents.lines, 3);
   assert.equal(documents.matched, 2);

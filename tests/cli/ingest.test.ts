@@ -590,12 +590,12 @@ function recordedConverters(
     }
     if (call.command === "qpdf") return recorded("qpdf.json");
     if (call.command === "pandoc") return recorded("pandoc.md");
+    if (call.command === "python3" || call.command === "python") return { stdout: "Table\nA1=test\n" };
     return undefined;
   };
 }
 
-// Guards the ingest command: directory expansion takes .pdf and .docx just like
-// .md, .markdown and .txt (extensions case-insensitive); other extensions are skipped rather than failed, and stderr
+// Unsupported extensions are skipped, and stderr
 // ends with per-extension skip counts (skippedByExtension in --json); the last line gives the added, updated,
 // unchanged and failed counts; a file whose conversion fails (NoTextLayer, NotAvailable) fails alone, and files
 // after it in the same batch are ingested as usual.
@@ -622,10 +622,12 @@ test("a folder of PDF, docx and other files goes in, other extensions are counte
   assertExit(first, 1, "one PDF has no text layer");
   const docs = sourcesIn(home, "user");
   const sources = [
+    "content/a.csv",
     "content/garden-plan.docx",
     "content/notes.md",
     "content/orchard-handbook.pdf",
     "content/sub/River-Survey.PDF",
+    "content/sub/b.CSV",
   ];
   assert.deepEqual([...docs.keys()].sort(), sources);
   assert.equal(first.stdout, sources.map((source) => `added ${docs.get(source)} ${source}\n`).join(""));
@@ -634,8 +636,8 @@ test("a folder of PDF, docx and other files goes in, other extensions are counte
     first.stderr,
     new RegExp(
       `^error: NoTextLayer: ${RegExp.escape(scanned)}: [^\\n]*OCR[^\\n]*\\n` +
-        "ingest: skipped by extension: \\(none\\) 1, \\.csv 2, \\.json 1\\n" +
-        "ingest: 4 added, 0 moved, 0 updated, 0 unchanged, 1 failed\\n$",
+        "ingest: skipped by extension: \\(none\\) 1, \\.json 1\\n" +
+        "ingest: 6 added, 0 moved, 0 updated, 0 unchanged, 1 failed\\n$",
     ),
   );
 
@@ -649,19 +651,21 @@ test("a folder of PDF, docx and other files goes in, other extensions are counte
   assert.deepEqual(
     report.files.map((file) => [file.path.slice(content.length + 1), file.status, file.error?.code]),
     [
+      ["a.csv", "unchanged", undefined],
       ["garden-plan.docx", "unchanged", undefined],
       ["notes.md", "unchanged", undefined],
       ["orchard-handbook.pdf", "unchanged", undefined],
       ["scanned-page.pdf", "failed", "NotAvailable"],
       [join("sub", "River-Survey.PDF"), "unchanged", undefined],
+      [join("sub", "b.CSV"), "unchanged", undefined],
     ],
   );
-  assert.deepEqual(report.skippedByExtension, { "": 1, ".csv": 2, ".json": 1 });
-  assert.match(second.stderr, /\ningest: 0 added, 0 moved, 0 updated, 4 unchanged, 1 failed\n$/);
+  assert.deepEqual(report.skippedByExtension, { "": 1, ".json": 1 });
+  assert.match(second.stderr, /\ningest: 0 added, 0 moved, 0 updated, 6 unchanged, 1 failed\n$/);
   assert.match(second.stderr, /NotAvailable: [^\n]*pdftotext/);
 
-  assertConfined(host, root, { allowedCommands: ["pdftotext", "qpdf", "pandoc"] });
-  assertConfined(noPdftotext, root, { allowedCommands: ["pdftotext", "qpdf", "pandoc"] });
+  assertConfined(host, root, { allowedCommands: ["pdftotext", "qpdf", "pandoc", "python", "python3"] });
+  assertConfined(noPdftotext, root, { allowedCommands: ["pdftotext", "qpdf", "pandoc", "python", "python3"] });
 });
 
 // Guards --dry-run: it reports, from ingest's own walk and without a store, every file a real ingest then takes, and
@@ -717,5 +721,29 @@ test("ingest --dry-run lists what ingest would take and what it skips, without a
     real.files.map((file) => file.path),
     value.files.filter((file) => file.status === "ready").map((file) => file.path),
   );
+  assertConfined(host, root);
+});
+
+test("directory ingestion takes tables by default and images with --ocr, respecting exclusions", async (t) => {
+  const root = tempRoot(t);
+  const homeDir = dirAt(root, "home");
+  const host = fakeHost({ homeDir });
+  const docs = dirAt(homeDir, "docs");
+  const names = ["a.CSV", "b.tsv", "c.XLSM", "d.xlsx", "e.JpEg", "f.png", "g.WebP", "h.TIFF"];
+  for (const name of names) fileAt(join(docs, name), "");
+  fileAt(join(docs, "private", ".agent-whisker-exclude"), "");
+  fileAt(join(docs, "private", "scan.jpg"), "");
+  const planned = async (...args: string[]) => {
+    const report = await cli(host, ["ingest", "--dry-run", "--json", ...args]);
+    assertExit(report, 0, "preview");
+    const { files } = jsonOf(report) as { files: { path: string }[] };
+    return files.map(({ path }) => basename(path));
+  };
+  assert.deepEqual(await planned("docs"), names.slice(0, 4));
+  assert.deepEqual(await planned("--ocr", "--refresh", "docs"), names);
+  assert.deepEqual(await planned("--ocr-lang", "chi_tra+eng", "docs"), names);
+  const invalid = await cli(host, ["ingest", "--dry-run", "--ocr-lang", "../model", "docs"]);
+  assert.notEqual(invalid.code, 0);
+  assert.deepEqual(await planned(join(docs, "f.png")), ["f.png"]);
   assertConfined(host, root);
 });

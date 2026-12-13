@@ -1,16 +1,18 @@
-// The extract functions of the rows that convert with external programs: pdf-poppler@1 and docx-pandoc@1.
-// Core's only runtime dependency is jieba-wasm, so no JavaScript PDF library. Excess output, timeout, or nonzero exit
-// fails the file, never truncates it: truncated text would look complete when it is not.
-
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { StoreError } from "./errors.ts";
 import {
   type Extracted,
   type ExtractorSpec,
+  MAX_OUTLINE_SECTIONS,
   MAX_SOURCE_FILE_BYTES,
   normalizeText,
   type SourceFile,
 } from "./extract.ts";
-import { RUN_NOT_STARTED_CODE } from "./host.ts";
+import { RUN_NOT_STARTED_CODE, SYSTEM_PLATFORM } from "./host.ts";
+import { pageBreaks, pageCount } from "./pages.ts";
 import { bookmarkSections } from "./pdf-bookmarks.ts";
 import { isPlainObject as isRecord } from "./validation.ts";
 
@@ -48,11 +50,13 @@ export function extractPdf(file: SourceFile, spec: ExtractorSpec): Extracted {
   if (version.code !== RUN_NOT_STARTED_CODE && pdftotextMaker(`${version.stdout}\n${version.stderr}`) !== "poppler") {
     throw new StoreError("NotAvailable", POPPLER_NEEDED, { details: { program: "pdftotext" } });
   }
-  const text = normalizeText(runConverter(file, spec, "pdftotext", ["-enc", "UTF-8", file.path, "-"]));
+  let text = normalizeText(runConverter(file, spec, "pdftotext", ["-enc", "UTF-8", file.path, "-"]));
+  const ocr = spec.programs.some(({ program }) => program === "pdftoppm");
+  if (ocr) text = recognizeScanPages(file, spec, text);
   if (!/\S/u.test(text)) {
     throw new StoreError(
       "NoTextLayer",
-      "the PDF has no text layer (it is probably a scan); it needs OCR before it can be ingested",
+      ocr ? "OCR found no text in the PDF" : "the PDF has no text layer. Retry ingest with --ocr for local OCR",
     );
   }
   return { text, sections: bookmarkSections(text, outlinesOf(file)) };
@@ -81,7 +85,7 @@ function runConverter(file: SourceFile, spec: ExtractorSpec, program: string, ar
     const kind = spec.extensions.join(", ");
     throw new StoreError(
       "NotAvailable",
-      `${program} is not installed (or could not be started), so ${kind} files cannot be ingested; install ${program === "pdftotext" ? "Poppler (poppler on Homebrew, poppler-utils on Debian/Ubuntu)" : "pandoc"} and ingest again`,
+      `${program} is not installed (or could not be started), so ${kind} files cannot be ingested; install ${program === "pdftotext" ? "Poppler (poppler on Homebrew, poppler-utils on Debian/Ubuntu)" : program} and ingest again`,
       { details: { program } },
     );
   }
@@ -122,4 +126,124 @@ function outlinesOf(file: SourceFile): unknown[] {
     return [];
   }
   return isRecord(parsed) && Array.isArray(parsed.outlines) ? parsed.outlines : [];
+}
+
+export const PYTHON = SYSTEM_PLATFORM === "win32" ? "python" : "python3";
+
+export function extractSpreadsheet(file: SourceFile, spec: ExtractorSpec): Extracted {
+  const script = fileURLToPath(new URL("./spreadsheet.py", import.meta.url));
+  const output = normalizeText(runConverter(file, spec, PYTHON, ["-I", "-S", "-X", "utf8", script, file.path]));
+  const sheets = output.split("\f", MAX_OUTLINE_SECTIONS + 1);
+  if (sheets.length > MAX_OUTLINE_SECTIONS) throw new StoreError("ConvertFailed", "too many worksheets");
+  let start = 0;
+  const sections = sheets.map((sheet) => {
+    const newline = sheet.indexOf("\n");
+    if (newline <= 0) throw new StoreError("ConvertFailed", "missing worksheet name");
+    const section = { level: 1, title: sheet.slice(0, newline), start };
+    start += Buffer.byteLength(sheet);
+    return section;
+  });
+  return { text: sheets.join(""), sections };
+}
+
+function recognize(file: SourceFile, spec: ExtractorSpec, path: string): string {
+  const available = file.once(
+    "tesseract --list-langs",
+    () => new Set(runConverter(file, spec, "tesseract", ["--list-langs"]).split(/\s+/u)),
+  );
+  const chinese = available.has("chi_sim") ? "chi_sim" : "chi_tra";
+  const languages = file.ocrLang ?? [chinese, "eng"].filter((name) => available.has(name)).join("+");
+  if (!languages) throw new StoreError("NotAvailable", "install eng, chi_sim or chi_tra language data for Tesseract");
+  for (const language of languages.split("+")) {
+    if (!available.has(language) || language === "osd")
+      throw new StoreError("NotAvailable", `Tesseract has no OCR language ${language}. Check its language data.`);
+  }
+  const text = runConverter(file, spec, "tesseract", [path, "stdout", "-l", languages]);
+  return normalizeText(text)
+    .replaceAll("\f", "\n")
+    .replace(/(?<=\p{Script=Han})[ \t]+(?=\p{Script=Han})/gu, "")
+    .trim();
+}
+
+function withImage<T>(convert: (base: string) => T): T {
+  const dir = mkdtempSync(join(tmpdir(), "agent-whisker-ocr-"));
+  try {
+    return convert(join(dir, "page"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+export function extractImage(file: SourceFile, spec: ExtractorSpec): Extracted {
+  // Tesseract also accepts a text file listing other paths. Only pass a snapshot with a raster signature.
+  const head = Buffer.from(file.raw.subarray(0, 12)).toString("hex");
+  if (!/^(?:89504e470d0a1a0a|ffd8ff|49492a00|4d4d002a|52494646.{8}57454250)/u.test(head))
+    throw new StoreError("ConvertFailed", "expected a PNG, JPEG, TIFF or WebP image");
+  const text = withImage((path) => {
+    writeFileSync(path, file.raw, { mode: 0o600 });
+    return recognize(file, spec, path);
+  });
+  if (!text) throw new StoreError("NoTextLayer", "OCR found no text in the image");
+  return { text, sections: [] };
+}
+
+// Bare numbers must match the physical page. Don't OCR a page containing just a year, price or short title.
+function isFolio(text: string, page: number, total: number) {
+  if (text.length > 48) return false;
+  const value = text.normalize("NFKC").replace(/\s+/gu, "");
+  const fraction = /^(\d{1,6})\/(\d{1,6})$/u.exec(value);
+  if (fraction) return Number(fraction[1]) === page && Number(fraction[2]) === total;
+  const number = /^[-–—]?(\d{1,6})[-–—]?$/u.exec(value);
+  if (number) return Number(number[1]) === page;
+  return /^(?:page\d{1,6}(?:of\d{1,6})?|第\d{1,6}[页頁](?:共\d{1,6}[页頁])?)$/iu.test(value);
+}
+
+export function* scanPages(bytes: Uint8Array) {
+  const breaks = pageBreaks(bytes);
+  const count = pageCount(bytes, breaks);
+  const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (let i = 0; i < count; i++) {
+    const start = (breaks[i - 1] ?? -1) + 1;
+    const end = breaks[i] ?? bytes.length;
+    const marker = buffer.toString("utf8", start, end).trim();
+    if (!marker || isFolio(marker, i + 1, count)) yield { start, end, page: i + 1, marker };
+  }
+}
+
+function recognizeScanPages(file: SourceFile, spec: ExtractorSpec, text: string): string {
+  const bytes = Buffer.from(text);
+  let size = bytes.length;
+  const parts: string[] = [];
+  let from = 0;
+  for (const { start, end, page, marker } of scanPages(bytes)) {
+    const n = String(page);
+    let layer = withImage((base) => {
+      runConverter(file, spec, "pdftoppm", [
+        "-f",
+        n,
+        "-l",
+        n,
+        "-singlefile",
+        "-scale-to",
+        "2000",
+        "-gray",
+        "-png",
+        file.path,
+        base,
+      ]);
+      return recognize(file, spec, `${base}.png`);
+    });
+    if (marker) {
+      if (layer.startsWith(`${marker}\n`)) layer = layer.slice(marker.length).trim();
+      if (layer.endsWith(`\n${marker}`)) layer = layer.slice(0, -marker.length).trim();
+      if (!layer || layer === marker) continue;
+      layer += `\n${marker}`;
+    }
+    if (!layer) continue;
+    size += Buffer.byteLength(layer) + 1 - (end - start);
+    if (size > CONVERTER_OUTPUT_MAX_BYTES) throw new StoreError("ConvertFailed", "OCR text exceeds 64 MiB");
+    parts.push(bytes.toString("utf8", from, start), layer, "\n");
+    from = end;
+  }
+  return parts.length ? parts.join("") + bytes.toString("utf8", from) : text;
 }

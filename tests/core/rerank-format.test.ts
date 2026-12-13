@@ -201,7 +201,7 @@ test("without a threshold the server's scores order every sent candidate, negati
 
 // A rerank server scores (query, passage) pairs on its own, so a deeper pool is one request, not batches of 20;
 // candidates past the pool keep out of the result and are counted in unsent.
-test("a limit past 20 sends the rerank server one request of that many", async (t) => {
+test("rerankPool alone determines how many eligible passages go to the server", async (t) => {
   const { dir, store } = setupSearch(t);
   ingestLamps(store, dir, 50);
   const before = baseline(store).map((hit) => markerIn(hit.text));
@@ -211,7 +211,34 @@ test("a limit past 20 sends the rerank server one request of that many", async (
   });
 
   const host = rankHost(dir, scores);
-  const deeper = await passages(store, host, { limit: 25 });
+  const deeper = await passages(store, host, { limit: 25, rerankPool: 25 });
+  const wide = rankHost(dir, scores);
+  const wideResult = await passages(store, wide, { limit: 50 });
+  assert.deepEqual(
+    rankRequests(wide).map((request) => request.documents.length),
+    [20],
+  );
+  assert.equal(wideResult.hits.length + (wideResult.more?.length ?? 0), 50);
+  const small = rankHost(dir, scores);
+  const first = await passages(store, small, { limit: 1, rerankPool: 25 });
+  assert.deepEqual(rankRequests(small), rankRequests(host));
+  assert.equal(first.hits[0]?.docId, deeper.hits[0]?.docId);
+  for (const rerankPool of [0, 51, NaN, 1.2, null]) {
+    assert.throws(
+      () =>
+        startLibrarySearch(
+          store,
+          {
+            scopes: ["user"],
+            maxTier: "open",
+            queries: ["x"],
+            rerankPool: rerankPool as number,
+          },
+          {},
+        ),
+      /rerankPool/,
+    );
+  }
   assert.deepEqual(
     rankRequests(host).map((request) => request.documents.map(markerIn)),
     [before.slice(0, 25)],
@@ -241,10 +268,8 @@ test("a limit past 20 sends the rerank server one request of that many", async (
   });
 });
 
-// The note that holds both words once is 56th for each subquery among notes that repeat one of them (the deep search
-// test of search.test.ts). A search that asks for more than the pool of 20 reads the candidates deep and finds it,
-// with or without the judge; a search at the default limit reads fifty deep as before.
-test("a limit past 20 also reads each subquery's candidates deeper", async (t) => {
+// The shared hit is 56th on both lists.
+test("deep changes lexical recall independently of display and scoring budgets", async (t) => {
   const { dir, store } = setupSearch(t);
   for (let i = 0; i < 55; i++) {
     ingestScoped(store, dir, `deepone-${i}`, `deepone deepone deepone unique${i}\n`);
@@ -255,10 +280,18 @@ test("a limit past 20 also reads each subquery's candidates deeper", async (t) =
   const off = fakeHost({ homeDir: dir, env: {} });
   const usual = await passages(store, off, { queries });
   assert.ok(usual.hits.every((hit) => hit.docId !== both));
-  const asked = await passages(store, off, { queries, limit: 21 });
-  assert.equal(asked.hits[0]?.docId, both);
+  const asked = await passages(store, off, { queries, limit: 50 });
+  assert.deepEqual(asked.hits.slice(0, usual.hits.length), usual.hits);
+  assert.ok(asked.hits.every((hit) => hit.docId !== both));
+  const deep = await passages(store, off, { queries, deep: true, limit: 1 });
+  assert.equal(deep.hits[0]?.docId, both);
 
-  const judged = await passages(store, rankHost(dir, { marker77: 0.9 }), { queries, limit: 21 });
+  const judged = await passages(store, rankHost(dir, { marker77: 0.9 }), {
+    queries,
+    deep: true,
+    limit: 1,
+    rerankPool: 21,
+  });
   assert.equal(judged.hits[0]?.docId, both);
   assert.equal(judged.rerank.applied && judged.rerank.candidates, 21);
   assert.equal(judged.rerank.applied && judged.rerank.unsent, 29);

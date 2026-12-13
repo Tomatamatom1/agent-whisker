@@ -1,10 +1,4 @@
-// What the agent programs write besides the conversation, kept as entries: a program's
-// own summary is an assistant entry of origin summary, found
-// by the dialogue search; the title the user gave wins over the one the program generated, which wins over the first
-// user sentence; failed results and web-lookup results are kept as tool entries at their own place, found only with
-// every role or role tool, read from the source in place of the kept excerpt with results; known token shapes are
-// redacted in every text retained or read, in all five programs. A resumed parse equals a full parse, and a store
-// collected at the earlier revision is collected again once without losing an entry. Made-up session files only.
+// Synthetic sessions from all five programs.
 import assert from "node:assert/strict";
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -286,6 +280,29 @@ test("a program's own summary is an assistant entry of origin summary that the d
   assert.deepEqual(hits(env.store, ["summaryword"]).length, 1);
   const users = env.store.searchSessions({ queries: ["summaryword"], role: "user" });
   assert.deepEqual(users.mode === "hits" ? users.hits : null, []);
+});
+
+test("collapsed summaries leave room for partial hits without displacing a complete match", (t) => {
+  const env = setUp(t);
+  writeLines(join(env.roots.claude, CLAUDE_FILE), [
+    claudeLine(0, "user", "Review the orchard"),
+    claudeLine(1, "user", "orchard irrigation first", { isCompactSummary: true }),
+    claudeLine(2, "user", "orchard irrigation second", { isCompactSummary: true }),
+    claudeLine(3, "user", "orchard only", { isCompactSummary: true }),
+    claudeLine(4, "assistant", [{ type: "text", text: "orchard irrigation" }]),
+  ]);
+  env.store.syncSessions(env.roots);
+  for (const limit of [2, 3, 8]) {
+    const result = env.store.searchSessions({ queries: ["orchard irrigation"], limit });
+    assert.equal(result.mode, "hits");
+    if (result.mode !== "hits") return;
+    assert.equal(result.hits.length, Math.min(limit, 3));
+    const summary = result.hits.find((hit) => hit.origin === "summary");
+    assert.equal(summary?.at, 2);
+    assert.equal(summary?.matched, undefined);
+    assert.equal(summary?.earlierSummaries, 1);
+    if (limit > 2) assert.deepEqual(result.hits.at(-1)?.matched, ["orchard"]);
+  }
 });
 
 test("a summary is retained up to 64 KB, other dialogue up to 32 KB", (t) => {

@@ -1,5 +1,4 @@
-// The library catalog: lists, counts, the MCP overview, and hiding a document. A list or count opens no blob: a listed
-// size is the one the version declared.
+// Catalog sizes come from versions, without reading blobs.
 import type { DatabaseSync } from "node:sqlite";
 import { appendInTx, withStoreWriteTx } from "./append.ts";
 import type { CallContext } from "./context.ts";
@@ -14,6 +13,7 @@ import {
   folderPrefix,
   normalizeTitle,
   onWindows,
+  registerTitleKey,
   sourceFolder,
   TITLE_KEY_SQL,
 } from "./library-filters.ts";
@@ -165,8 +165,7 @@ type CheckedCatalogQuery = {
  */
 export function storeCatalog(ctx: CallContext, query: CatalogQuery): CatalogResult {
   const checked = asArgumentCheck(() => checkCatalogQuery(query));
-  if (checked.title !== undefined)
-    ctx.state.function(TITLE_KEY_SQL, { deterministic: true }, (title) => normalizeTitle(String(title)));
+  if (checked.title !== undefined) registerTitleKey(ctx.state);
   return readState(ctx, (db) => {
     if (checked.countBy !== undefined) {
       const counts = catalogCounts(db, checked, onWindows(ctx));

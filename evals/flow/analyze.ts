@@ -269,7 +269,7 @@ export function measure(transcript: Transcript, scenario: Scenario | undefined, 
     if (call.tool === "library_read" && isObject(named)) {
       lines.namedIn.shown++;
       const wanted = Array.isArray(named.queries) ? named.queries : [];
-      const asked = Array.isArray(next?.input.queries) ? next.input.queries : [];
+      const asked = [next?.input.query, next?.input.queries].flat();
       if (next?.tool === "session_search" && wanted.every((query) => asked.includes(query))) lines.namedIn.followed++;
     }
     const docs = Array.isArray(answer?.library_read) ? answer.library_read : undefined;

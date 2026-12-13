@@ -120,13 +120,13 @@ function facts(line: string): { count: number; words: string[]; date: string; to
       line,
     );
   assert.ok(m, `the line has the documented form: ${line}`);
-  const args = JSON.parse(m[6] as string) as { queries: string[] };
+  const args = JSON.parse(m[6] as string) as { query: string };
   return {
     count: Number(m[1]),
     words: [m[2] as string, m[3] as string],
     date: m[4] as string,
     tool: m[5] as string,
-    queries: args.queries,
+    queries: [args.query],
   };
 }
 
@@ -340,7 +340,7 @@ test("prompt: the call searches with the pair and then the prompt's other rare w
   const line = says(ask(w, "Which segment temperature and cone should the glaze firing in the kiln use"), "pair first");
   assert.equal(
     line,
-    'agent-whisker has 1 earlier session that contains "segment" and "temperature" together (latest match: 2026-10-21). Search: mcp__agent-whisker__session_search {"queries":["segment temperature cone firing glaze kiln"]}',
+    'agent-whisker has 1 earlier session that contains "segment" and "temperature" together (latest match: 2026-10-21). Search: mcp__agent-whisker__session_search {"query":"segment temperature cone firing glaze kiln"}',
   );
   // Two sessions holding the pair, and the other words in three each, so that the pair is still the rarest: the plural.
   const two = seed(t, [
@@ -354,7 +354,7 @@ test("prompt: the call searches with the pair and then the prompt's other rare w
   ]);
   assert.match(
     says(ask(two, "Which segment temperature and cone should the glaze firing in the kiln use"), "plural"),
-    /^agent-whisker has 2 earlier sessions that contain "segment" and "temperature" together \(latest match: .*\)\. Search: \S+ \{"queries":\["segment temperature cone firing glaze kiln"\]\}$/,
+    /^agent-whisker has 2 earlier sessions that contain "segment" and "temperature" together \(latest match: .*\)\. Search: \S+ \{"query":"segment temperature cone firing glaze kiln"\}$/,
   );
 });
 
@@ -374,7 +374,7 @@ test("prompt: the call's query holds at most eight words, the pair and the rares
   // Only the pair is rare: the line as it was, with the pair alone.
   assert.match(
     says(ask(w, "quillet zephyrine greenhouse", { session: sid(0x8001) }), "the pair alone"),
-    /Search: mcp__agent-whisker__session_search \{"queries":\["quillet zephyrine"\]\}$/,
+    /Search: mcp__agent-whisker__session_search \{"query":"quillet zephyrine"\}$/,
   );
 });
 
@@ -388,7 +388,7 @@ test("prompt: a Chinese prompt without spaces needs two content words, not two s
   assert.deepEqual([f.count, f.words, f.queries], [2, ["轮胎", "气压"], ["轮胎 气压"]]);
   assert.equal(
     says(ask(w, "检查轮胎的气压应该打多少", { session: sid(0x5001) }), "again"),
-    'agent-whisker has 2 earlier sessions that contain "轮胎" and "气压" together (latest match: 2026-10-20). Search: mcp__agent-whisker__session_search {"queries":["轮胎 气压"]}',
+    'agent-whisker has 2 earlier sessions that contain "轮胎" and "气压" together (latest match: 2026-10-20). Search: mcp__agent-whisker__session_search {"query":"轮胎 气压"}',
   );
   silent(ask(w, "轮胎", { session: sid(0x5002) }), "one word");
   silent(ask(w, "轮胎 气压", { session: sid(0x5003) }), "two words");

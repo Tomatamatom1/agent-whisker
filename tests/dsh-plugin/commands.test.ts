@@ -5,7 +5,7 @@
 // taskstate write from a subagent's shell records the root session and the child as its writer. Runs on the CLI's Node.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -114,16 +114,20 @@ test("the start line from hook dsh and the view from taskstate reach the context
   assert.ok(shell);
   const inRoot = shell.resolve({ name: "bash", agent: root });
   const inChild = shell.resolve({ name: "bash", agent: child });
-  assert.equal(taskstate(["open", "prune the roses"], inRoot).trim(), "T1");
   const [preStep] = listeners.get("agent/pre-step") ?? [];
   assert.ok(preStep);
   await preStep({ agent: root, messages: [{}] }, async () => "next");
 
   const text = (name: string, of: unknown) => contexts.find((c) => c.name === name)?.text({ agent: of }) ?? "";
+  assert.match(text("agent-whisker:task", root), /taskstate open "goal" --expect/);
+  assert.equal(text("agent-whisker:task", child), "");
+  assert.ok(!existsSync(join(taskHome, "state.jsonl")));
+  assert.equal(taskstate(["open", "prune the roses"], inRoot).trim(), "T1");
+  await preStep({ agent: root, messages: [{}] }, async () => "next");
   const start = text("agent-whisker:start", root);
   assert.equal(
     start,
-    `agent-whisker has 1 earlier main session recorded in this directory, active on 2026-11-20; mcp__agent-whisker__session_search ${JSON.stringify({ cwd: garden })} lists it, and adding queries searches it.`,
+    `agent-whisker has 1 earlier main session recorded in this directory, active on 2026-11-20; mcp__agent-whisker__session_search ${JSON.stringify({ cwd: garden })} lists it. Add query to search.`,
   );
   const view = text("agent-whisker:task", root);
   assert.match(view, /^Task T1: "prune the roses"\n/);
@@ -170,7 +174,7 @@ test("the start line from hook dsh and the view from taskstate reach the context
   emit("agent/created", { agent: fresh, source: "startup" });
   const freshStep = () => preStep({ agent: fresh, messages: [{}] }, async () => "next");
   await freshStep();
-  assert.match(text("agent-whisker:task", fresh), /^Open task T3 in taskstate:/);
+  assert.match(text("agent-whisker:task", fresh), /^Open tasks here .*\nT3 "/);
   taskstate(["park", "T1"]);
   taskstate(["park", "T3"]);
   await freshStep();

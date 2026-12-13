@@ -1,7 +1,6 @@
 // Document ingestion. A document id is fixed at creation and the file's place lives in doc.locate / doc.unlocate.
 // Candidates' locations are checked on disk outside any transaction, because a slow volume must not hold the write
-// lock; the write transaction repeats from the state read when the journal moved in between. Encoding and hash rules
-// must not change.
+// lock. Retry from the state read if the journal moved.
 
 import { closeSync, fstatSync, openSync, readSync, realpathSync, type Stats, statSync } from "node:fs";
 import { dirname, parse, relative, resolve, sep } from "node:path";
@@ -24,7 +23,7 @@ import {
   parseOutline,
   sourceStem,
 } from "./extract.ts";
-import { extractFile, extractorFor } from "./extractors.ts";
+import { extractFile, extractorFor, reuseConversion } from "./extractors.ts";
 import type { Host } from "./host.ts";
 import {
   checkActor,
@@ -55,12 +54,19 @@ import { type Here, locationHere, type PathStat, projectRoots, statPath } from "
 import { readState, readStateInWriteTx } from "./state.ts";
 import { checkKnownFields, isPlainObject } from "./validation.ts";
 
+export function validOcrLang(value: unknown): value is string {
+  return typeof value === "string" && /^[a-zA-Z][a-zA-Z0-9_]{0,31}(?:\+[a-zA-Z][a-zA-Z0-9_]{0,31}){0,7}$/u.test(value);
+}
+
 export type IngestFileInput = {
   scope: string;
   tier: Tier;
   /** Its real path gives the location the document is recorded at. */
   path: string;
   docKind?: DocKind;
+  ocr?: boolean;
+  ocrLang?: string;
+  refresh?: boolean;
   /** An empty string counts as given. */
   title?: string;
   /** `ingest --doc`: it must exist in this scope and tier and have no file here other than this one. */
@@ -85,7 +91,7 @@ export type IngestFileResult = {
   label: string;
 };
 
-export type IngestHost = Partial<Pick<Host, "run" | "homeDir">>;
+export type IngestHost = Partial<Pick<Host, "run" | "homeDir" | "env">>;
 
 /**
  * Every check is done before anything is written, so a refused file leaves the journal and blob store unchanged.
@@ -98,6 +104,9 @@ export function storeIngestFile(ctx: CallContext, input: IngestFileInput, host?:
     scope,
     tier,
     path: givenPath,
+    ocr,
+    ocrLang,
+    refresh,
     docKind: givenKind,
     title: givenTitle,
     docId: given,
@@ -110,7 +119,7 @@ export function storeIngestFile(ctx: CallContext, input: IngestFileInput, host?:
   const path = resolve(givenPath);
   // The extension needs no file system, so an unsupported name is UnsupportedFormat even when the file is absent; the
   // exclusion marker is checked before anything opens the file.
-  const spec = extractorFor(path);
+  const spec = extractorFor(path, ocr);
   checkNotExcluded(path);
   const device = readDeviceId(ctx.journal);
   const file = locateFile(ctx, scope, path, host?.homeDir, device);
@@ -119,9 +128,12 @@ export function storeIngestFile(ctx: CallContext, input: IngestFileInput, host?:
   const raw = readSourceFile(path, limits);
   const sourceHash = toHex(sha256(raw));
   const run = host?.run;
+  const languageOverride = ocrLang !== undefined && spec.programs.some(({ program }) => program === "tesseract");
   const cached =
-    spec.programs.length > 0 && run !== undefined ? cachedConversion(ctx, scope, sourceHash, spec.name) : null;
-  const extraction = cached ?? extractFile(spec, path, raw, run === undefined ? undefined : { run });
+    !refresh && !languageOverride && spec.programs.length > 0 && run !== undefined
+      ? reuseConversion(spec, (names) => cachedConversion(ctx, scope, sourceHash, names))
+      : null;
+  const extraction = cached ?? extractFile(spec, path, raw, host, ocrLang);
   const title =
     spec.title === "file-stem" && givenTitle === undefined
       ? sourceStem(file.label)
@@ -192,14 +204,14 @@ export function storeIngestFile(ctx: CallContext, input: IngestFileInput, host?:
   });
 }
 
-function cachedConversion(ctx: CallContext, scope: string, sourceHash: string, extractor: string) {
+function cachedConversion(ctx: CallContext, scope: string, sourceHash: string, names: readonly string[]) {
   const row = readState(ctx, (db) =>
     db
       .prepare(
-        `SELECT text_hash, outline_hash FROM versions
-         WHERE max_tier = 'sensitive' AND scope = ? AND source_hash = ? AND extractor = ? ORDER BY seq DESC LIMIT 1`,
+        `SELECT extractor, text_hash, outline_hash FROM versions
+         WHERE max_tier = 'sensitive' AND scope = ? AND source_hash = ? AND extractor IN (${names.map(() => "?").join(",")}) ORDER BY seq DESC LIMIT 1`,
       )
-      .get(scope, sourceHash, extractor),
+      .get(scope, sourceHash, ...names),
   );
   if (!row) return null;
   const dir = ctx.paths.blobs;
@@ -210,7 +222,7 @@ function cachedConversion(ctx: CallContext, scope: string, sourceHash: string, e
   const outlineBytes = getBlob(dir, outlineHash);
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   return {
-    extractor,
+    extractor: String(row.extractor),
     textBytes,
     outlineBytes,
     text: decoder.decode(textBytes),
@@ -227,6 +239,9 @@ type CheckedIngestInput = {
   tier: Tier;
   path: string;
   docKind: DocKind | undefined;
+  ocr: boolean;
+  ocrLang: string | undefined;
+  refresh: boolean;
   title: string | undefined;
   docId: string | undefined;
   actor: string;
@@ -238,6 +253,9 @@ const INGEST_FIELDS: ReadonlySet<string> = new Set([
   "tier",
   "path",
   "docKind",
+  "ocr",
+  "ocrLang",
+  "refresh",
   "title",
   "docId",
   "actor",
@@ -260,6 +278,13 @@ function checkIngestInput(input: unknown): CheckedIngestInput {
   if (typeof path !== "string" || path === "" || path.includes("\u0000")) {
     throw invalidEvent("path must be a non-empty string without U+0000");
   }
+  const ocr = fields.ocr;
+  if (ocr !== undefined && typeof ocr !== "boolean") throw invalidEvent("ocr must be a boolean");
+  const ocrLang = fields.ocrLang;
+  if (ocrLang !== undefined && !validOcrLang(ocrLang))
+    throw invalidEvent("ocrLang must be a language list like chi_tra+eng");
+  const refresh = fields.refresh;
+  if (refresh !== undefined && typeof refresh !== "boolean") throw invalidEvent("refresh must be a boolean");
   const docKind = fields.docKind;
   if (docKind !== undefined && (typeof docKind !== "string" || !(DOC_KINDS as readonly string[]).includes(docKind))) {
     throw invalidEvent(`docKind must be one of ${DOC_KINDS.join(", ")}`);
@@ -272,6 +297,9 @@ function checkIngestInput(input: unknown): CheckedIngestInput {
     scope,
     tier,
     path,
+    ocr: ocr === true || ocrLang !== undefined,
+    ocrLang,
+    refresh: refresh === true,
     docKind: docKind as DocKind | undefined,
     title,
     docId: fields.docId === undefined ? undefined : checkDocId(fields.docId),

@@ -26,6 +26,7 @@ import {
   MCP_STEPS,
   machineCli,
   onlyPrograms,
+  PYTHON,
   piMcpFile,
   treeState,
   windowsHost,
@@ -606,21 +607,24 @@ test("a missing command is not a missing shell, including dash's exit 127", () =
   }
 });
 
-// Guards doctor's converter check: an extra convert line reports whether pdftotext, qpdf and
-// pandoc are present and their versions (asked directly via PATH, the same way ingest runs them); missing pdftotext
-// or pandoc is warn (that format cannot be ingested), missing qpdf is warn (PDFs get no sections). Output is tested
-// once with each of the three missing while the other two still report versions; none of them is fail, exit code 0.
+const extraConverters = `; ${PYTHON} 3.12.0; tesseract 5.5.3; pdftoppm 26.03.0`;
+
 test("doctor reports the converters, and each missing one is a warning", async (t: TestContext) => {
   guardRealEnvironment(t);
   const all = fakeMachine(t);
-  assert.equal(expect(await doctor(all.host()), "convert", "ok"), "pdftotext 26.03.0; qpdf 12.4.0; pandoc 3.10.2");
+  assert.equal(
+    expect(await doctor(all.host()), "convert", "ok"),
+    `pdftotext 26.03.0; qpdf 12.4.0; pandoc 3.10.2${extraConverters}`,
+  );
   assertKnownCommandsOnly(all);
   const says: Record<Converter, RegExp> = {
-    pdftotext:
-      /^pdftotext not found, so \.pdf files cannot be ingested; install Poppler \(poppler on Homebrew, poppler-utils on Debian\/Ubuntu\); qpdf 12\.4\.0; pandoc 3\.10\.2$/,
-    qpdf: /^pdftotext 26\.03\.0; qpdf not found, so PDF files are ingested without sections; install qpdf; pandoc 3\.10\.2$/,
-    pandoc:
-      /^pdftotext 26\.03\.0; qpdf 12\.4\.0; pandoc not found, so \.docx files cannot be ingested; install pandoc$/,
+    pdftotext: /pdftotext not found, so \.pdf files cannot be ingested; install Poppler/,
+    qpdf: /qpdf not found, so PDF files are ingested without sections; install qpdf/,
+    pandoc: /pandoc not found, so \.docx files cannot be ingested; install pandoc/,
+    python: /python not found, so spreadsheet ingestion is unavailable; install python/,
+    python3: /python3 not found, so spreadsheet ingestion is unavailable; install python3/,
+    tesseract: /tesseract not found, so image and PDF OCR are unavailable; install tesseract/,
+    pdftoppm: /pdftoppm not found, so scanned PDF pages cannot be recognized; install Poppler/,
   };
   for (const name of CONVERTERS) {
     const machine = fakeMachine(t, { converters: { [name]: false } });
@@ -660,7 +664,9 @@ test("doctor warns about a pandoc older than 2.15 and reports a version it canno
   const machine = fakeMachine(t);
   const convert = async (version: string, status: string): Promise<string> => {
     machine.state.converters.pandoc = version;
-    return expect(await doctor(machine.host()), "convert", status);
+    const detail = expect(await doctor(machine.host()), "convert", status);
+    assert.ok(detail.endsWith(extraConverters));
+    return detail.slice(0, -extraConverters.length);
   };
   assert.equal(
     await convert("2.9.2.1", "warn"),

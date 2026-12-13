@@ -11,7 +11,7 @@ The items are in order.
 - **Proof that retrieval changes outcomes.** Run real tasks with and without the store, and report cost beside success. This result decides whether the project is right, and every retrieval optimization made so far depends on it for its worth. A tool that does not raise the outcome leaves the MCP tool list.
 - **A prompt line that agents follow.** The line now comes only when a person typed the prompt and an earlier session covers its topic. Task notifications, worker briefs and other turns that no person typed get no line. Next is to count, from real sessions, how often an agent follows the line.
 - **A warning when a later session replaced a project file.** An agent that reads the file learns at the read that a later session changed what the file says. Today an agent that opens the file with its own tools gets no sign of it (0 of 9 runs). The design is not written yet.
-- **The semantic stage counted against words alone.** No run has compared a search with the stage on against the same search with words alone. Read that comparison from real MCP searches, not from one more synthetic evaluation. How real searches will show the difference is not designed yet. An answer reports that the stage ran and how many candidates it gave (`semantic`), not which hits came from it alone. A stage that adds no answers leaves.
+- **Measure what vectors add.** Compare real MCP answers to keyword retrieval. `semantic` counts vector candidates and `semantic_only: true` marks hits outside the lexical lists. Measure whether those hits answer the question before changing defaults.
 - **The `taskstate` review measured as a checker.** Seed known-bad changes, count how many of them the review flags, and record infrastructure failures apart from failed checks.
 
 ## Next
@@ -25,7 +25,6 @@ The items are in order.
 ## Horizon
 
 - Which session touched which file, kept when the file moves. The warning about replaced project files builds on it.
-- More kinds of file, starting with images.
 - Read-only sharing between devices, which needs its own design.
 - Optional and off by default: incremental scans of registered folders.
 

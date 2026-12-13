@@ -42,7 +42,7 @@ export function pointer(store: Store, ask: PointerAsk): string[] {
   const where = ask.scope === "directory" || noProject ? "in this directory" : "in this project";
   const one = sessions === 1;
   return [
-    `agent-whisker has ${counted(sessions, "earlier main session")} recorded ${where}, ${one ? "" : "the latest "}active on ${localDate(lastMs)}; ${ask.call} lists ${one ? "it" : "them"}, and adding queries searches ${one ? "it" : "them"}.`,
+    `agent-whisker has ${counted(sessions, "earlier main session")} recorded ${where}, ${one ? "" : "the latest "}active on ${localDate(lastMs)}; ${ask.call} lists ${one ? "it" : "them"}. Add query to search.`,
   ];
 }
 
@@ -177,7 +177,7 @@ function pairPointer(
       rare.map((c) => c.word),
     );
     const [firstWord, secondWord] = pair.map(displayField);
-    const call = `${ask.call} ${JSON.stringify({ queries: [words.join(" ")] })}`;
+    const call = `${ask.call} ${JSON.stringify({ query: words.join(" ") })}`;
     return {
       line: `agent-whisker has ${counted(found.sessions, "earlier session")} that ${found.sessions === 1 ? "contains" : "contain"} "${firstWord}" and "${secondWord}" together (latest match: ${localDate(found.lastMs)}). Search: ${call}`,
       pair,
@@ -233,7 +233,7 @@ function filePointer(
   }
   if (best === null) return null;
   const call = `${ask.call} ${JSON.stringify({
-    queries: [best.path],
+    query: best.path,
     file: best.path,
     role: "all",
     ...(ask.nativeId === "" ? {} : { except_session: ask.nativeId }),

@@ -1,8 +1,6 @@
-// Closes the store handle before waiting on the gateway and sends only open documents. --widen is opt-in here, though
-// MCP always widens, so the default output, which eval tools parse, keeps its bytes. With the semantic stage the
-// queries are embedded before the store opens, so no handle is held across that request, after a check that the data
-// directory is a store, so no request precedes NotAStore.
+// Validate budgets and probe before embedding. Keep store handles closed across network requests.
 import {
+  canEmbedLibraryQuery,
   type DocKind,
   type DocumentRef,
   embedSettings,
@@ -13,9 +11,11 @@ import {
   prepareSemantic,
   probeStore,
   type ResolvedProject,
+  resultLimit,
   SEARCH_MAX_QUERIES,
   type SourceMark,
   type Store,
+  scoringLimit,
   sourceMarks,
   startLibrarySearch,
 } from "@agent-whisker/core";
@@ -35,6 +35,8 @@ import { docKindOption } from "./catalog.ts";
 
 const OPTIONS = {
   limit: { type: "string" },
+  deep: { type: "boolean" },
+  "rerank-pool": { type: "string" },
   kind: { type: "string" },
   folder: { type: "string" },
   question: { type: "string" },
@@ -57,8 +59,8 @@ export const searchCommand: Command = {
   name: "search",
   summary: "Search the documents of the current project and the user's notes",
   usage:
-    "agent-whisker search <query>… [--limit <n>] [--kind <kind>] [--folder <folder>] [--question <text>] [--no-rerank] [--no-semantic] [--group document] [--max-excerpt-bytes <n>] [--widen]",
-  help: "Supply up to 8 queries, at most 1024 UTF-8 bytes each; quote a multi-word query.",
+    "agent-whisker search <query>… [--limit <n>] [--deep] [--rerank-pool <n>] [--kind <kind>] [--folder <folder>] [--question <text>] [--no-rerank] [--no-semantic] [--group document] [--max-excerpt-bytes <n>] [--widen]",
+  help: "Supply up to 8 queries of 1024 UTF-8 bytes each. Use “exact phrase” for adjacent tokens in order.",
   needsStore: true,
   checksIntegrity: false,
   async run(ctx) {
@@ -67,33 +69,34 @@ export const searchCommand: Command = {
     if (positionals.length > SEARCH_MAX_QUERIES)
       throw new UsageError(`search takes at most ${SEARCH_MAX_QUERIES} queries, got ${positionals.length}`);
     const kind = docKindOption(values.kind);
-    const limit = integerOption(values.limit, "limit");
+    const limit = resultLimit(integerOption(values.limit, "limit"), values.group);
+    const rerankPool = scoringLimit(integerOption(values["rerank-pool"], "rerank-pool"));
     const maxExcerptBytes = integerOption(values["max-excerpt-bytes"], "max-excerpt-bytes");
     const evalReservePerQuery = integerOption(values["eval-reserve-per-query"], "eval-reserve-per-query");
-    const asked = values["no-semantic"] !== true;
-    if (asked && embedSettings(ctx.host.env).state === "on") probeStore({ home: ctx.home });
-    const semantic = await prepareSemantic(ctx.host, {
+    const terms = {
       queries: positionals,
       ...(values.question === undefined ? {} : { question: values.question }),
-      semantic: asked,
-    });
+      ...(values.folder === undefined ? {} : { folder: values.folder }),
+      ...(values.group === undefined ? {} : { group: values.group as "document" }),
+      ...(evalReservePerQuery === undefined ? {} : { evalReservePerQuery }),
+    };
+    const asked = values["no-semantic"] !== true;
+    if (asked && embedSettings(ctx.host.env).state === "on") probeStore({ home: ctx.home });
+    const semantic = asked && canEmbedLibraryQuery(terms) ? await prepareSemantic(ctx.host, terms) : undefined;
     const { pending, project, sources, hidden, resolved } = withStore(ctx, (store) => {
       const view = currentView(store, ctx.cwd);
       const docKinds: DocKind[] | undefined = kind === undefined ? undefined : [kind];
-      // `group` is validated at core's query boundary so the CLI and MCP do not each keep a copy of the rule.
       const pending = startLibrarySearch(
         store,
         {
           scopes: view.scopes,
           maxTier: view.maxTier,
-          queries: positionals,
-          ...(limit === undefined ? {} : { limit }),
+          ...terms,
+          limit,
+          ...(values.deep ? { deep: true } : {}),
+          rerankPool,
           ...(docKinds === undefined ? {} : { docKinds }),
-          ...(values.folder === undefined ? {} : { folder: values.folder }),
-          ...(values.question === undefined ? {} : { question: values.question }),
-          ...(values.group === undefined ? {} : { group: values.group as "document" }),
           ...(maxExcerptBytes === undefined ? {} : { maxExcerptBytes }),
-          ...(evalReservePerQuery === undefined ? {} : { evalReservePerQuery }),
           ...(values["no-rerank"] === true || evalReservePerQuery !== undefined ? { rerank: false } : {}),
           ...(values.widen === true ? { widen: true } : {}),
           ...(semantic === undefined ? {} : { semantic }),
@@ -194,7 +197,17 @@ function searchText(
             ...(item.context === undefined ? {} : { context: item.context }),
           })),
         ];
-  const lines: string[] = items.length === 0 ? ["no results"] : [];
+  const lines: string[] = result.titles
+    ? [
+        "Title matches only",
+        ...result.titles.flatMap((doc) => [
+          displayField(doc.title),
+          `    agent-whisker read ${doc.docId} --version ${doc.version}`,
+        ]),
+      ]
+    : items.length === 0
+      ? ["no results"]
+      : [];
   for (const [index, item] of items.entries()) {
     if (index > 0) lines.push("");
     lines.push(...locationLines(item.location, index + 1, mark(item.location)));

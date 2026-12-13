@@ -149,13 +149,13 @@ test("a miss says what was searched, how many registered projects and what else 
   const outside = await search(t, lib, lib.elsewhere, { queries: ["quokka"] });
   assert.equal(
     outside.answer.note,
-    'No passage of the user library holds any of these words; 2 registered projects, the sessions and anything else outside the library are not searched, and a miss does not prove absence: widen with other words and languages (whole words match, without stemming), group: "document" or session_search.',
+    "No indexed passage matched in the user library. 2 registered projects outside scope. Sessions unchecked. Try alternate terms or translations.",
   );
   withStore(lib.home, (store) => store.syncSessions(sessionRoots({}, lib.homeDir)));
   const inside = await search(t, lib, lib.alpha.dir, { queries: ["quokka"], group: "document", kind: "note" });
   assert.equal(
     inside.answer.note,
-    "No document of the current project and the user library (kind note) holds any of these words; 1 other registered project and anything outside the library and the sessions are not searched, and a miss does not prove absence: widen with other words and languages (whole words match, without stemming).",
+    "No indexed document matched in the current project and the user library (kind note). 1 other registered project outside scope. Try alternate terms or translations.",
   );
 });
 
@@ -165,10 +165,7 @@ function damage(lib: Library, docId: string): void {
   rmSync(blobFile(lib.home, String(row?.text_hash)));
 }
 
-const UNSEARCHED =
-  "2 registered projects, the sessions and anything else outside the library are not searched: widen with";
-const WAYS = 'other words and languages (whole words match, without stemming), group: "document" or session_search.';
-
+const UNREADABLE = "1 unreadable match in the user library. 2 registered projects outside scope. Sessions unchecked.";
 // A passage the index matched and whose text cannot be read takes its place and is not replaced. The answer counts
 // it, so "nothing there" never stands for "something there that could not be shown"; when such passages took every
 // place, a larger limit reads past them.
@@ -191,22 +188,13 @@ test("a matched passage that could not be read is counted, never told as words t
 
   const alone = await ask({ queries: ["wombat"] });
   assert.deepEqual(alone.hits, []);
-  assert.equal(
-    alone.note,
-    `1 matching passage of the user library could not be read, and no other passage could be shown; ${UNSEARCHED} ${WAYS}`,
-  );
+  assert.equal(alone.note, `${UNREADABLE} Try alternate terms or translations.`);
   const grouped = await ask({ queries: ["wombat"], group: "document" });
   assert.deepEqual(grouped.documents, []);
-  assert.equal(
-    grouped.note,
-    `1 matching passage of the user library could not be read, and no other document could be shown; ${UNSEARCHED} other words and languages (whole words match, without stemming) or session_search.`,
-  );
+  assert.equal(grouped.note, `${UNREADABLE} Try alternate terms or translations.`);
   const full = await ask({ queries: ["quokka"], limit: 1 });
   assert.deepEqual(full.hits, []);
-  assert.equal(
-    full.note,
-    `1 matching passage of the user library could not be read, and no other passage could be shown; ${UNSEARCHED} a larger limit, ${WAYS}`,
-  );
+  assert.equal(full.note, `${UNREADABLE} Raise limit to read past unreadable matches.`);
   const found = await ask({ queries: ["quokka"] });
   assert.deepEqual(
     found.hits?.map((hit) => hit.doc),
