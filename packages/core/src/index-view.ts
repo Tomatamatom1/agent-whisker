@@ -1,8 +1,7 @@
 // The view only inserts, never inside a stored token, so every query that matched the stored chunk still matches its
 // view. Every scan is linear, because a converted document can hold megabytes of adversarial text.
 
-/** Stored as index_meta's view_rev. Bump it whenever an operator, a guard, a threshold or the driver changes. */
-export const INDEX_VIEW_REV = "v4";
+export const INDEX_VIEW_REV = "v5";
 
 type ViewOperator = "spaced-han" | "line-hyphens" | "tex-ligatures" | "invisible-breaks" | "small-caps";
 

@@ -262,8 +262,7 @@ function adrOf(text: string): Extracted | undefined {
   return { start: Buffer.byteLength(text.slice(0, title.index)), end: Buffer.byteLength(text), fact };
 }
 
-// Rows are offsets into the retained original. Never derive a byte position from normalized text.
-export function harvest(text: string): Extracted[] {
+export function harvest(text: string, source: "note" | "reference" | "session" = "session"): Extracted[] {
   const task = taskSnapshot(text);
   if (task) return task;
   if (text.length <= 16384) {
@@ -338,7 +337,18 @@ export function harvest(text: string): Extracted[] {
     }
     if (line.includes("|")) {
       const row = cells(line);
-      if (row.some((s) => decisionColumn.test(s))) {
+      if (
+        source === "session"
+          ? row.some((s) => decisionColumn.test(s))
+          : !table.length &&
+            (row.length === 2 ||
+              row.some((s) =>
+                /^(?:理由|原因|依据|rationale|why|reason|status|状态|重审条件|reconsider when|revisit when)$/iu.test(s),
+              )) &&
+            row.filter((s) => decisionColumn.test(s)).length === 1 &&
+            !row.some((s) => /^outcome$/iu.test(s)) &&
+            /^\s*\|?\s*:?-+:?\s*\|/u.test(text.slice(match.index + raw.length, match.index + raw.length + 128))
+      ) {
         table = row;
         continue;
       }
@@ -389,11 +399,14 @@ export function harvest(text: string): Extracted[] {
     }
     const m = marker.exec(line);
     const label = (m?.[1] ?? m?.[2] ?? (line.startsWith(">") ? callout : "")).toLowerCase();
+    const quoted = line.startsWith(">") && !callout && !m?.[1];
     callout = "";
     if (m?.[1] && m[0] === line) {
       callout = label;
       continue;
     }
+    if (source !== "session" && quoted) continue;
+    if (source === "reference" && labels[label] === "decision" && !line.startsWith(">")) continue;
     const body = (
       m && Object.hasOwn(labels, label) ? line.slice(m[0].length) : line.replace(/^(?:>\s*|[-*+]\s+)/u, "")
     ).trim();
@@ -417,7 +430,22 @@ export function harvest(text: string): Extracted[] {
       cursor = mark.index + mark[0].length;
       if (!part) continue;
       const tag = at === 0 ? label : "";
-      const fact = part.length <= 4096 ? factOf(part, tag) : undefined;
+      let fact = part.length <= 4096 ? factOf(part, tag) : undefined;
+      if (source !== "session" && fact && !Object.hasOwn(labels, tag)) {
+        const owner = /^(?:(?:we|i|the team|the project)\s|我们|团队|项目|我)/iu.test(part);
+        if (source !== "note" || !owner || !(fact.rationale || fact.relation)) fact = undefined;
+      }
+      if (
+        source === "note" &&
+        fact?.kind === "decision" &&
+        !fact.proposed &&
+        !fact.rationale &&
+        !fact.relation &&
+        !/^(?:>|[-*+] |\[!)/u.test(line) &&
+        !verb.test(part) &&
+        !zhVerb.test(part)
+      )
+        fact = undefined;
       const end = at + part.length;
       if (fact || /[?？]/u.test(part) || (candidate && end - candidate.at > 4096)) flush();
       if (fact) candidate = { at, end, label: tag, fact };

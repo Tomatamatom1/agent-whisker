@@ -267,9 +267,9 @@ export function storeSyncIndex(ctx: CallContext, options?: SyncIndexOptions): Sy
   try {
     for (const task of planDocuments(read.desired, registered.existing)) {
       let prepared: Prepared | null = null;
-      if (task.action === "replace") {
+      if (task.action !== "delete") {
         try {
-          prepared = prepareDocument(ctx.paths.blobs, task.want);
+          prepared = prepareDocument(ctx.paths.blobs, task.want, task.action === "kind");
         } catch (error) {
           // Finished documents stay: apply what was prepared before this one, then report its error. A batch the
           // newer sync superseded is not applied, and the error still propagates.
@@ -428,26 +428,16 @@ function readHead(state: DatabaseSync): StateHead {
   return { cursor: { seq: row.seq }, reducers: row.reducers, journalId: row.journalId };
 }
 
-/**
- * source is the document's label: it gives the file name in every chunk's heading text, so a moved file rebuilds its
- * chunks. extractor only decides whether chunk bodies go through the index view; it is not compared, because it enters
- * the version id.
- */
-type Version = { version: string; textHash: string; seq: number; atMs: number };
-type DesiredDoc = {
+type Version = { extractor: string; version: string; textHash: string; seq: number; atMs: number };
+type DesiredDoc = Version & {
   history: Version[];
-  seq: number;
-  atMs: number;
   scope: string;
   docId: string;
   tier: string;
   docKind: string;
-  version: string;
-  textHash: string;
   outlineHash: string;
   title: string;
   source: string;
-  extractor: string;
 };
 
 type StateRead = StateHead & { desired: DesiredDoc[] };
@@ -461,7 +451,7 @@ function readDesired(ctx: CallContext): StateRead {
     const head = readHead(state);
     const history = new Map<string, Version[]>();
     for (const old of state
-      .prepare(`SELECT v.scope,v.doc_id,v.version,v.text_hash,v.seq,v.at_ms
+      .prepare(`SELECT v.scope,v.doc_id,v.version,v.text_hash,v.seq,v.at_ms,v.extractor
       FROM versions v JOIN documents d USING(max_tier,scope,doc_id)
       WHERE v.max_tier='sensitive' AND d.deleted=0 AND v.version<>d.current_version`)
       .iterate()) {
@@ -469,6 +459,7 @@ function readDesired(ctx: CallContext): StateRead {
       const rows = history.get(key) ?? [];
       rows.push({
         version: String(old.version),
+        extractor: String(old.extractor),
         textHash: String(old.text_hash),
         seq: Number(old.seq),
         atMs: Number(old.at_ms),
@@ -632,32 +623,30 @@ export function headingText(title: string, source: string, headings: readonly st
   return [...names, ...headings].map(clipTitle).join("\n");
 }
 
-/**
- * Runs outside any transaction, so no lock is held while reading blobs. Converted documents tokenize chunk bodies
- * through the index view: their text layer may hold extraction defects a correctly spelled search should get past.
- * A StoreError other than StorageFailed records the document as failed and it is not retried for the same content.
- * StorageFailed (EACCES, EIO) is not a content problem, so it propagates and the next sync retries.
- * The heading path is computed once per section with chunks: computing it for every section of a 100,000-section
- * document took about 4 seconds (measured).
- */
-function prepareDocument(blobs: string, want: DesiredDoc): Prepared {
+function prepareDocument(blobs: string, want: DesiredDoc, unitsOnly: boolean): Prepared {
   try {
     const text = getBlob(blobs, want.textHash);
     const outline = parseOutline(decodeStrict(getBlob(blobs, want.outlineHash)));
     const headings = new Map<number, { terms: string; pairs: string }>();
-    const parts = chunkDocument(text, outline);
+    const parts = unitsOnly ? [] : chunkDocument(text, outline);
     const raw = decodeStrict(text);
-    const units = harvest(raw).map((row) => ({ ...row, version: want as Version }));
+    const collect = (body: string, version: Version) =>
+      harvest(body, want.docKind === "note" && !isConverted(version.extractor) ? "note" : "reference").map((row) => ({
+        ...row,
+        version,
+      }));
+    const units = collect(raw, want);
     let historyFailed = 0;
     for (const version of want.history) {
       try {
         const previous = decodeStrict(getBlob(blobs, version.textHash));
-        for (const row of harvest(previous)) units.push({ ...row, version });
+        for (const row of collect(previous, version)) units.push(row);
       } catch (error) {
         if (!(error instanceof StoreError) || error.code === "StorageFailed") throw error;
         historyFailed++;
       }
     }
+    if (unitsOnly) return { status: "indexed", chunks: [], units, historyFailed };
     const profile = isConverted(want.extractor) ? profileText(raw) : null;
     const chunks = parts.map((chunk): PreparedChunk => {
       let heading = headings.get(chunk.section);
@@ -705,12 +694,18 @@ function applyDocument(s: Statements, registration: IndexRegistration, task: Tas
   }
   const want = task.want;
   if (have !== undefined && sameContent(want, have) && have.docKind === want.docKind) return "skipped";
+  if (prepared === null) throw new InternalError("a document to update was not prepared");
+  if (task.action === "kind") s.units.remove(task.scope, task.docId);
+  else deleteChunks(s, task.scope, task.docId);
+  if (prepared.status === "indexed")
+    for (const unit of prepared.units) {
+      const v = unit.version;
+      s.units.add(unit, v.atMs, task.scope, task.docId, v.version, v.textHash, v.seq);
+    }
   if (task.action === "kind") {
     s.setKind.run(want.docKind, task.scope, task.docId);
     return "kind";
   }
-  if (prepared === null) throw new InternalError("a document to replace was not prepared");
-  deleteChunks(s, task.scope, task.docId);
   const chunks = prepared.status === "indexed" ? prepared.chunks : [];
   for (const chunk of chunks) {
     const inserted = s.insertChunk.run(
@@ -724,11 +719,6 @@ function applyDocument(s: Statements, registration: IndexRegistration, task: Tas
     );
     s.insertFts.run(Number(inserted.lastInsertRowid), chunk.terms, chunk.pairs, chunk.hTerms, chunk.hPairs);
   }
-  if (prepared.status === "indexed")
-    for (const unit of prepared.units) {
-      const v = unit.version;
-      s.units.add(unit, v.atMs, task.scope, task.docId, v.version, v.textHash, v.seq);
-    }
   s.upsertDoc.run(
     task.scope,
     task.docId,

@@ -176,3 +176,36 @@ test("re-indexing retained entries needs no source and forget leaves no session 
   assert.deepEqual(next.searchSessions(query).evidence?.chain, []);
   readJournal(home, (db) => assert.equal(db.prepare("SELECT count(*) n FROM events").get()?.n, 0));
 });
+
+test("only attributed choices in notes survive beside quoted and published methods", (t) => {
+  const { dir, store } = setupSearch(t);
+  const sentence = "We chose bronze fittings because they resist corrosion.";
+  ingestScoped(store, dir, "reference", sentence, { docKind: "paper" });
+  ingestScoped(
+    store,
+    dir,
+    "gloss",
+    [
+      "Deferred maintenance",
+      "Selected readings",
+      "采用分层抽样，因为各组大小不同。",
+      "> We rejected glass because it shatters.",
+      "| Term | Translation |",
+      "| --- | --- |",
+      "| Decision | 决定 |",
+      "| Sample | 示例 |",
+    ].join("\n"),
+  );
+  const put = (docKind: "note" | "paper") => ingestScoped(store, dir, "workshop", sentence, { docKind });
+  const choices = () =>
+    store
+      .inspectEvidence(view)
+      .filter((row) => row.kind === "decision")
+      .map((r) => r.quote);
+  put("note");
+  assert.deepEqual(choices(), [sentence]);
+  put("paper");
+  assert.deepEqual(choices(), []);
+  put("note");
+  assert.deepEqual(choices(), [sentence]);
+});
