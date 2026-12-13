@@ -68,7 +68,7 @@ export const ingestCommand: Command = {
   summary: "Index text, Markdown, PDF, DOCX, Excel, CSV/TSV and images",
   usage:
     "agent-whisker ingest <path>… [--scope project|user] [--tier <open|personal|sensitive>] [--kind <note|paper|web|skill>] [--title <title>] [--doc <doc-id>] [--ocr] [--ocr-lang <languages>] [--refresh] [--dry-run]",
-  help: "An image path runs local Tesseract OCR. Use --ocr to include images in folders and recognize PDF pages without text. Use --ocr-lang chi_tra+eng to select languages and rerun OCR. Use --refresh to rerun all converters.",
+  help: "Image files use local OCR (Vision on macOS, Tesseract elsewhere). Use --ocr to include images in folders and recognize PDF pages without text. Use --ocr-lang chi_tra+eng to select languages and rerun OCR. Use --refresh to rerun all converters.",
   needsStore: true,
   checksIntegrity: true,
   run(ctx) {

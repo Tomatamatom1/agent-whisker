@@ -91,7 +91,7 @@ export type IngestFileResult = {
   label: string;
 };
 
-export type IngestHost = Partial<Pick<Host, "run" | "homeDir" | "env">>;
+export type IngestHost = Partial<Pick<Host, "run" | "homeDir" | "env" | "platform">>;
 
 /**
  * Every check is done before anything is written, so a refused file leaves the journal and blob store unchanged.
@@ -117,9 +117,7 @@ export function storeIngestFile(ctx: CallContext, input: IngestFileInput, host?:
   // the operating system physically, so checking one string and opening another could read a file the check never
   // cleared.
   const path = resolve(givenPath);
-  // The extension needs no file system, so an unsupported name is UnsupportedFormat even when the file is absent; the
-  // exclusion marker is checked before anything opens the file.
-  const spec = extractorFor(path, ocr);
+  const spec = extractorFor(path, ocr, host?.platform === "darwin" && ocrLang === undefined);
   checkNotExcluded(path);
   const device = readDeviceId(ctx.journal);
   const file = locateFile(ctx, scope, path, host?.homeDir, device);

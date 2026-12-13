@@ -83,7 +83,7 @@
 ## 外部工具
 
 - **文档转换工具**：`PATH` 上的 Poppler `pdftotext` 提取 PDF 正文；装有 `qpdf` 时可提取 PDF 书签并为 `extract` 按页切分；导入 `.docx` 需要 Pandoc `>=2.15`。Markdown 和纯文本不需要这些工具。
-- **表格和文字识别**用 Python `>=3.8`（Unix 上的 `python3`，Windows 上的 `python`）读取表格，用 `tesseract` 识别图片，用 Poppler 的 `pdftoppm` 渲染 PDF 扫描页。运行 `agent-whisker doctor` 可检查这些程序。
+- **表格和文字识别**用 Python `>=3.8`（Unix 上的 `python3`，Windows 上的 `python`）读取表格，macOS 用 Apple Vision 识别图片，其他系统和扫描 PDF 用 `tesseract`，用 Poppler 的 `pdftoppm` 渲染 PDF 扫描页。运行 `agent-whisker doctor` 可检查这些程序。
 - **重排服务（可选）**：运行 `install --apply wrapper` 时设置 `AGENT_WHISKER_RERANK_URL`、`AGENT_WHISKER_RERANK_MODEL`、`AGENT_WHISKER_RERANK_KEY`，按需设置 `AGENT_WHISKER_RERANK_THRESHOLD`（或用 `AGENT_WHISKER_RERANK=off` 关闭）；见[重排](../core/README.zh-CN.md#重排)，回环层级开关也在那里。
 - **嵌入端点（可选）**：运行 `install --apply wrapper` 时设置 `AGENT_WHISKER_EMBED_URL` 和 `AGENT_WHISKER_EMBED_MODEL`，按需设置 `AGENT_WHISKER_EMBED_LOCAL`、`AGENT_WHISKER_EMBED_QUERY_TEMPLATE` 和 `AGENT_WHISKER_EMBED_PASSAGE_TEMPLATE`（模型卡要求加在被嵌入文本前后的文字），这样每个程序都用上[语义阶段](../core/README.zh-CN.md#语义检索)。然后用 `agent-whisker index embed` 生成向量，`doctor` 的 `embed` 一行会说明它是否可用。这里没有密钥要设置。
 - **Magpie 与 Herdr（可选）**：用 `install --apply mcp --via magpie` 通过 Magpie 分发 MCP 条目，用 `install --apply herdr-plugin,herdr-mod` 接入 Herdr（见 [Herdr 指南](../herdr-plugin/README.zh-CN.md)）。
@@ -190,7 +190,7 @@ agent-whisker ingest ./invoices --ocr
 
 每张工作表都是一个章节，支持 `.xlsx` 和 `.xlsm`，包括隐藏的工作表。行内保留 `D2=苹果` 这样的单元格地址、原始值、已保存的公式和已有的缓存结果。常见的 Excel 日期和时间还会附上可检索的日期或时刻。在采用 1900 日期系统的工作簿里，搜 `46369` 和 `2026-12-13` 都能找到同一个日期单元格。重新导入已有工作簿即可更新。不会执行公式或宏。旧版 `.xls` 需先另存为 `.xlsx`。请将 `.csv` 和 `.tsv` 保存为 UTF-8。
 
-PNG、JPEG、WebP、TIFF 文件单独导入时会在本机识别文字。加上 `--ocr` 后也处理目录中的图片和 PDF 里没有文字或仅有页码的页面，保留原页码。用 `--ocr` 重新导入旧 PDF 即可更新。用 `tesseract --list-langs` 查看语言包。默认优先用 `chi_sim`，没有时用 `chi_tra`，并加入已安装的 `eng`。指定 `--ocr-lang chi_tra+eng` 会启用 OCR 并按所选语言重新识别。用 `--refresh` 可重跑所有转换。专用语言包放在 `~/.local/share/agent-whisker/tessdata/`，显式设置的 `TESSDATA_PREFIX` 优先。
+PNG、JPEG、WebP、TIFF 文件单独导入时会在本机识别文字。加上 `--ocr` 后也处理目录中的图片和 PDF 里没有文字或仅有页码的页面，保留原页码。用 `--ocr` 重新导入旧 PDF 即可更新。macOS 默认通过 Apple Vision 识别图片里的简体中文和英文。引用前请核对原图。其他系统、扫描 PDF 和指定语言时使用 Tesseract。用 `tesseract --list-langs` 查看语言包。Tesseract 默认优先用 `chi_sim`，没有时用 `chi_tra`，并加入已安装的 `eng`。指定 `--ocr-lang chi_tra+eng` 会启用 OCR 并按所选语言重新识别。用 `--refresh` 可重跑所有转换。专用语言包放在 `~/.local/share/agent-whisker/tessdata/`，显式设置的 `TESSDATA_PREFIX` 优先。
 
 `ingest <path>…` 导入指定文件，也可以遍历目录导入 Markdown、纯文本、PDF、DOCX 和表格。不带 `--scope` 时，已注册项目里的文件归入那个项目，其他文件归入用户作用域。显示为 `source` 的标示，是文件相对项目根目录或家目录的路径；在家目录之外，则是它的绝对路径。每个文件在标准输出上占一行：它的状态、文档 id 和标示：
 

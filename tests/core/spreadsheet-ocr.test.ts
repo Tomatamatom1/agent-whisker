@@ -441,3 +441,29 @@ test("previous PDF OCR remains readable and reusable until an OCR upgrade", () =
   assert.equal(reuseConversion(extractorFor("x.pdf"), lookup), old);
   assert.equal(reuseConversion(extractorFor("x.pdf", true), lookup), null);
 });
+
+test("macOS reads the image snapshot with Vision and explicit languages select Tesseract", (t) => {
+  const { dir, store } = setupSearch(t);
+  const path = join(dir, "ink.png");
+  writeFileSync(path, png);
+  const calls: string[] = [];
+  const run: Host["run"] = (program, args) => {
+    calls.push(program);
+    if (program === "tesseract") return ok(args[0] === "--list-langs" ? "eng" : "ink");
+    assert.equal(program, "/usr/bin/osascript");
+    assert.deepEqual(args.slice(0, 3), ["-l", "JavaScript", "-e"]);
+    const snapshot = String(args.at(-1));
+    assert.notEqual(snapshot, path);
+    assert.deepEqual(readFileSync(snapshot), png);
+    return ok("蓝黑墨水\n");
+  };
+  const input = { ...target, path };
+  const host = { run, homeDir: dir, platform: "darwin" as const };
+  const original = store.ingestFile(input, host);
+  assert.equal(store.readSection({ ...view, docId: original.docId }).text, "蓝黑墨水");
+  assert.equal(store.ingestFile(input, host).status, "unchanged");
+  const other = store.ingestFile({ ...input, ocrLang: "eng" }, host);
+  assert.notEqual(other.version, original.version);
+  assert.equal(store.ingestFile(input, host).version, original.version);
+  assert.deepEqual(calls, ["/usr/bin/osascript", "tesseract", "tesseract"]);
+});

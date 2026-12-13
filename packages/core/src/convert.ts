@@ -174,13 +174,33 @@ function withImage<T>(convert: (base: string) => T): T {
   }
 }
 
+const vision = `
+ObjC.import("Vision");
+ObjC.import("AppKit");
+function run(argv) {
+  const request = $.VNRecognizeTextRequest.alloc.init;
+  request.recognitionLevel = 0;
+  request.recognitionLanguages = $(["zh-Hans", "en-US"]);
+  const image = $.VNImageRequestHandler.alloc.initWithURLOptions($.NSURL.fileURLWithPath(argv[0]), $());
+  if (!image.performRequestsError($([request]), null)) throw Error("Vision could not read the image");
+  const lines = [];
+  for (let i = 0; i < request.results.count; i++) {
+    const candidates = request.results.objectAtIndex(i).topCandidates(1);
+    if (candidates.count) lines.push(ObjC.unwrap(candidates.objectAtIndex(0).string));
+  }
+  return lines.join("\\n");
+}`;
+
 export function extractImage(file: SourceFile, spec: ExtractorSpec): Extracted {
-  // Tesseract also accepts a text file listing other paths. Only pass a snapshot with a raster signature.
   const head = Buffer.from(file.raw.subarray(0, 12)).toString("hex");
   if (!/^(?:89504e470d0a1a0a|ffd8ff|49492a00|4d4d002a|52494646.{8}57454250)/u.test(head))
     throw new StoreError("ConvertFailed", "expected a PNG, JPEG, TIFF or WebP image");
   const text = withImage((path) => {
     writeFileSync(path, file.raw, { mode: 0o600 });
+    if (spec.programs[0]?.program === "/usr/bin/osascript")
+      return normalizeText(
+        runConverter(file, spec, "/usr/bin/osascript", ["-l", "JavaScript", "-e", vision, path]),
+      ).trim();
     return recognize(file, spec, path);
   });
   if (!text) throw new StoreError("NoTextLayer", "OCR found no text in the image");

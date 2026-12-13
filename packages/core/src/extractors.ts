@@ -31,6 +31,12 @@ const IMAGE: ExtractorSpec = {
   extract: extractImage,
 };
 
+const VISION: ExtractorSpec = {
+  ...IMAGE,
+  name: "image-vision@1",
+  programs: [{ program: "/usr/bin/osascript", versionFlag: "-h" }],
+};
+
 const SHEETS = Object.entries({ xlsx: 2, xlsm: 2, csv: 1, tsv: 1 }).map(
   ([format, revision]): ExtractorSpec => ({
     name: `${format}-python@${revision}`,
@@ -100,7 +106,7 @@ export const EXTRACTORS: readonly ExtractorSpec[] = [
 ];
 
 const BY_EXTENSION = new Map(EXTRACTORS.flatMap((spec) => spec.extensions.map((extension) => [extension, spec])));
-const BY_NAME = new Map([...EXTRACTORS, PDF_OCR].map((spec) => [spec.name, spec]));
+const BY_NAME = new Map([...EXTRACTORS, PDF_OCR, VISION].map((spec) => [spec.name, spec]));
 BY_NAME.set(PREVIOUS_PDF_OCR, PDF_OCR);
 for (const spec of SHEETS) BY_NAME.set(spec.name.replace(/@\d+$/u, "@1"), spec);
 
@@ -127,12 +133,13 @@ const SUPPORTED = `${INGEST_EXTENSIONS.slice(0, -1).join(", ")} and ${INGEST_EXT
  * A local path, not a source: both `/` and `\` separate. The extension rule matches Node's path.extname (a dotfile
  * has none). Only ASCII A-Z fold: toLowerCase maps U+212A KELVIN SIGN to k, letting `.mar\u212Adown` impersonate .markdown.
  */
-export function extractorFor(path: unknown, ocr = false): ExtractorSpec {
+export function extractorFor(path: unknown, ocr = false, vision = false): ExtractorSpec {
   if (typeof path !== "string") throw new StoreError("InvalidEvent", "path must be a string");
   const name = path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
   const dot = name.lastIndexOf(".");
   const extension = dot > 0 ? name.slice(dot).replace(/[A-Z]/g, (c) => c.toLowerCase()) : "";
   const spec = BY_EXTENSION.get(extension);
+  if (vision && spec === IMAGE) return VISION;
   if (spec !== undefined) return ocr && spec === PDF ? PDF_OCR : spec;
   throw new StoreError("UnsupportedFormat", `only ${SUPPORTED} files can be ingested`, { details: { extension } });
 }
@@ -152,7 +159,6 @@ export function reuseConversion<T extends Pick<Extraction, "extractor" | "textBy
 /** What `SourceFile.once` kept, per Host. */
 const ASKED = new WeakMap<object, Map<string, unknown>>();
 
-/** `host` may be omitted for rows without programs. */
 export function extractFile(
   spec: ExtractorSpec,
   path: string,
