@@ -53,9 +53,10 @@ background to be woken when another session has new entries or has stopped chang
   minimum threshold of one) and a second specific word (at most 20%, minimum two). The line gives the two words,
   the session count, the latest matching date and a `mcp__agent-whisker__session_search` call that can include other
   rare topic words from the prompt. A pair is said once in a session and a
-  session gets at most three such lines; the pairs said are kept in a small file of the session's under
+  session gets at most three such lines, and three more for prompts that point at earlier work themselves ("last
+  time", 上次, 之前说的), so a long session has not spent its lines by then; the pairs said are kept in a small file of the session's under
   `<home>/run/hook/`, removed after a week. A prompt that begins with `/`, a hook that has not decided within its budget
-  (300 ms from its process's start, or the whole number of milliseconds from 50 to 5000 that
+  (1000 ms from its process's start, or the whole number of milliseconds from 50 to 5000 that
   `AGENT_WHISKER_PROMPT_POINTER` gives), and every case in which the start line says nothing get nothing, and no
   notice.
 - `.codex-plugin/plugin.json` and `hooks/codex.json`: the same folder as a Codex plugin, with the same name and

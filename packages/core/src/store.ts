@@ -95,7 +95,7 @@ import {
   storeSessionStatus,
 } from "./sessions.ts";
 import { type ForgetResult, storeForgetSession, storeReadSession } from "./sessions-read.ts";
-import { storeCountSessions, storeSearchSessions } from "./sessions-search.ts";
+import { storeCountSessions, storeCountSessionsUpTo, storeSearchSessions } from "./sessions-search.ts";
 import { eraseFromSessionIndex, storeSyncSessions } from "./sessions-sync.ts";
 import {
   type DocumentAt,
@@ -284,6 +284,8 @@ export type Store = {
   searchSessions(query: SessionSearchQuery): SessionSearchResult;
   /** Read-only, as searchSessions. */
   countSessions(query: SessionCountQuery): SessionCount;
+  /** Main sessions that hold each query, counted no further than atMost + 1; null without a session index. */
+  countSessionsUpTo(queries: readonly string[], limit: { atMost: number; exceptSession?: string }): number[] | null;
   mainSessionSummary(scope?: MainSessionScope): MainSessionSummary;
   /** Reads truth/sessions.db, never the session index. Read-only. */
   grepSessions(query: SessionGrepQuery): SessionGrepResult;
@@ -643,6 +645,10 @@ class StoreHandle implements Store {
 
   countSessions(query: SessionCountQuery): SessionCount {
     return this.run((ctx) => storeCountSessions(ctx, query));
+  }
+
+  countSessionsUpTo(queries: readonly string[], limit: { atMost: number; exceptSession?: string }): number[] | null {
+    return this.run((ctx) => storeCountSessionsUpTo(ctx, queries, limit));
   }
 
   mainSessionSummary(scope: MainSessionScope = {}): MainSessionSummary {

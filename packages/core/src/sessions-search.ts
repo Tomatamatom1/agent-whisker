@@ -309,6 +309,56 @@ export function storeCountSessions(ctx: CallContext, query: SessionCountQuery): 
   return noProject ? { ...found, noProject: true } : found;
 }
 
+/**
+ * For each query the number of main sessions countSessions would give, except that counting stops at atMost + 1: the
+ * caller asks only whether a word is rare. A common word matches tens of thousands of entries, so this reads the index's
+ * row ids alone and takes a session from the range its entries lie in, and an entry's text only once or so a session.
+ * null without a usable index.
+ */
+export function storeCountSessionsUpTo(
+  ctx: CallContext,
+  queries: readonly string[],
+  { atMost, exceptSession }: { atMost: number; exceptSession?: string },
+): number[] | null {
+  const q = {
+    ...asArgumentCheck(() => checkSearch({ queries, subagents: false, exceptSession })),
+    off: offSources(ctx),
+  };
+  return withReader(ctx, (db) => {
+    if (db === null || usableSyncedMs(db) === null) return null;
+    const filter = scopeFilter(db, q, null);
+    const ranges = db
+      .prepare(
+        `SELECT i.first_entry AS first, i.last_entry AS last FROM indexed_sessions i
+           JOIN kept.sessions s ON s.session_key = i.session_key
+          WHERE 1${filter.sql} ORDER BY i.first_entry`,
+      )
+      .all(...filter.params)
+      .map((row) => ({ first: Number(row.first), last: Number(row.last) }));
+    const matching = db.prepare("SELECT rowid AS id FROM entry_fts WHERE entry_fts MATCH ? ORDER BY rowid");
+    const shown = db.prepare(
+      `SELECT 1 FROM kept.entries e JOIN kept.sessions s ON s.session_key = e.session_key
+        WHERE e.entry_id = ? AND ${SHOWN_ENTRY}`,
+    );
+    return q.matches.map((match, index) => {
+      const complete = q.allMatches[index] ?? match;
+      if (complete === null) return 0;
+      let sessions = 0;
+      let at = 0;
+      for (const row of matching.iterate(complete)) {
+        const id = Number(row.id);
+        while (at < ranges.length && (ranges[at]?.last ?? 0) < id) at++;
+        const range = ranges[at];
+        if (range === undefined) break;
+        if (id < range.first || shown.get(BigInt(id)) === undefined) continue;
+        at++;
+        if (++sessions > atMost) break;
+      }
+      return sessions;
+    });
+  });
+}
+
 function namedSession(
   db: DatabaseSync,
   name: string,

@@ -65,7 +65,24 @@ const CALL_WORDS = 8;
 /** A shorter word of another script than CJK is no candidate. */
 const WORD_MIN_CHARS = 3;
 
-export const PROMPT_LINES = 3;
+const PROMPT_LINES = 3;
+
+/**
+ * A long session spends its lines on its first prompts, so one that points at earlier work ("the lantern bug from last
+ * time") has this many of its own.
+ */
+const RECALL_LINES = 3;
+
+/**
+ * 之前 and 以前 also mean "before" a coming step (合并之前先测试), so they count only at the start of a clause, after a
+ * person, or before what was said or done.
+ */
+const RECALL =
+  /上次|上回|上一次|那次|记得|昨天|前天|前几天|前阵子|(?:^|[\s\p{P}]|[我你们咱])(?:之前|以前)|(?:之前|以前)(?:的|那|说|做|写|聊|讨论|决定|用|改|修|提)|(?:另一个|另外的|别的|其他|历史)(?:会话|对话|\s*session)|\b(?:last time|previously|yesterday|earlier (?:session|conversation|chat)|(?:other|another|previous) (?:session|conversation|chat)|remember (?:when|the|that|how|our)|we (?:discussed|talked|decided|agreed))\b/iu;
+
+export function promptLines(prompt: string): number {
+  return PROMPT_LINES + (RECALL.test(visiblePrefix(prompt)) ? RECALL_LINES : 0);
+}
 
 const STOPWORDS = new Set(
   (
@@ -145,11 +162,15 @@ function pairPointer(
   };
   const specific: (Candidate & { sessions: number })[] = [];
   for (let start = 0; start < candidates.length; start += SESSION_MAX_QUERIES) {
+    if (memory.overdue()) return null;
     const batch = candidates.slice(start, start + SESSION_MAX_QUERIES);
-    const held = countEach(batch.map((c) => c.word));
+    const held = store.countSessionsUpTo(
+      batch.map((c) => c.word),
+      { atMost: specificMax, exceptSession: ask.nativeId },
+    );
     if (held === null) return null;
     batch.forEach((candidate, i) => {
-      const sessions = held[i]?.sessions ?? 0;
+      const sessions = held[i] ?? 0;
       if (sessions >= 1 && sessions <= specificMax) specific.push({ ...candidate, sessions });
     });
   }

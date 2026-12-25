@@ -1,7 +1,8 @@
 // Tests store.countSessions: the sessions, main and subagent (main only with subagents false), with
 // a shown entry of any role holding every word of one of the queries as session search reads them, the latest such
 // entry's time, the project filter, and what an unusable index and a malformed query give. Sessions are made-up files
-// under a temporary directory; no real store or session is read.
+// under a temporary directory; no real store or session is read. countSessionsUpTo gives countSessions' numbers for main
+// sessions, counted no further than its limit.
 import assert from "node:assert/strict";
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
@@ -221,4 +222,38 @@ test("countSessions refuses a malformed query", (t) => {
     () => store.countSessions({ queries: [SPEC], role: "user" } as unknown as { queries: string[] }),
     "InvalidArgument",
   );
+});
+
+test("countSessionsUpTo agrees with countSessions on main sessions up to its limit, a session that grew included", (t) => {
+  const { store, roots, other } = setUp(t);
+  const words = ["retention", "read", "tighten", "and", "鹭", "absentword", SPEC];
+  const agree = (exceptSession?: string) => {
+    const exact = store.countSessions({ queries: words, subagents: false, each: true, exceptSession }).each;
+    assert.ok(exact);
+    for (const atMost of [0, 1, 2, 50]) {
+      const limit = exceptSession === undefined ? { atMost } : { atMost, exceptSession };
+      assert.deepEqual(
+        store.countSessionsUpTo(words, limit),
+        exact.map(({ sessions }) => Math.min(sessions, atMost + 1)),
+        `at most ${atMost}`,
+      );
+    }
+    return exact.map(({ sessions }) => sessions);
+  };
+  assert.equal(store.countSessionsUpTo(words, { atMost: 5 }), null, "no index yet");
+  store.syncSessions(roots);
+  const before = agree();
+  assert.ok((before[0] ?? 0) >= 2 && before[5] === 0, JSON.stringify(before));
+  assert.equal(agree("1a000000-0000-4000-8000-000000000003")[0], (before[0] ?? 0) - 1);
+  // The session whose only mention is hidden grows an entry that shows it.
+  writeClaude(roots, {
+    id: "1a000000-0000-4000-8000-000000000002",
+    cwd: other,
+    steps: [
+      { time: "2026-03-03T09:00:00.000Z", say: "user", text: `<command-name>/open</command-name> ${SPEC}` },
+      { time: "2026-03-03T09:01:00.000Z", say: "assistant", text: `Opened ${SPEC}` },
+    ],
+  });
+  store.syncSessions(roots);
+  assert.equal(agree()[0], (before[0] ?? 0) + 1);
 });

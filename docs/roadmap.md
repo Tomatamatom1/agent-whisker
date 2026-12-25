@@ -9,7 +9,7 @@ agent-whisker keeps three things outside any one agent program: one verbatim rec
 The items are in order.
 
 - **Proof that retrieval changes outcomes.** Run real tasks with and without the store, and report cost beside success. This result decides whether the project is right, and every retrieval optimization made so far depends on it for its worth. A tool that does not raise the outcome leaves the MCP tool list.
-- **A prompt line that agents follow.** The line now comes only when a person typed the prompt and an earlier session covers its topic. Task notifications, worker briefs and other turns that no person typed get no line. Next is to count, from real sessions, how often an agent follows the line.
+- **A prompt line that agents follow.** The line now comes only when a person typed the prompt and an earlier session covers its topic. Task notifications, worker briefs and other turns that no person typed get no line. Next is to count again, from real sessions, how often the line now appears and how often an agent follows it.
 - **A warning when a later session replaced a project file.** An agent that reads the file learns at the read that a later session changed what the file says. Today an agent that opens the file with its own tools gets no sign of it (0 of 9 runs). The design is not written yet.
 - **Measure what vectors add.** Compare real MCP answers to keyword retrieval. `semantic` counts vector candidates and `semantic_only: true` marks hits outside the lexical lists. Measure whether those hits answer the question before changing defaults.
 - **The `taskstate` review measured as a checker.** Seed known-bad changes, count how many of them the review flags, and record infrastructure failures apart from failed checks.
@@ -58,6 +58,12 @@ Measured on the maintainer's machine on 2026-12-05 and 2026-12-06:
 - **Depth is the larger retrieval loss on a large library.** On 110 questions over the maintainer's library, the passage that answers was among the 50 lexical candidates for 93, and past the judge's first 20 for 11 of those. Reading each query four times as deep before fusing finds 98. A cap of 4 passages per document would let the judge see 72 answers instead of 80, because the document that fills the pool is usually the right one.
 - **Unweighted rewording trades answers for answers.** Appending unweighted model-written queries to the 50-candidate pool recovered 5 or 6 of the 17 missed answers while pushing 4 or 5 found ones out. Seven of the 17 lay past rank 200 for every wording tried. The trial told the writing model that the library held accounting and tax material, when about 38% of the questions were on AI and computing papers, so it measured unweighted expansion only, not expansion as such.
 - **A precise pointer changes outcomes.** On `personal-over-general`, Sonnet answered correctly 0 of 3 times without a hint, 1 of 3 times with the start line and 2 of 3 times with the prompt pointer. On `stale-file-in-project`, all three setups scored 0 of 3. The agent read the project's file and never checked whether a later session had replaced it.
+
+Measured on the maintainer's machine on 2026-12-25:
+
+- **The prompt line came too late to be given.** On the busy machine the hook gave a line to 0 of 18 prompts that deserved one, because loading the program and counting common words took longer than its 300 ms, and the person waited 0.4 s for nothing. With counting that stops once a word is known to be common, Node's compile cache and a limit of 1000 ms it gives all 18, with a median wait of 0.55 s.
+- **Long sessions had spent their lines.** From 2026-11-28 a person pointed at earlier work in 55 typed prompts and the agent searched in 14 of those turns. Replayed without the clock, 13 of the 55 got a line; with three lines kept for such prompts, 28 do, and the other 594 prompts get the lines they got before.
+- **Vectors did not help session search on real queries.** In 57 searches after which an agent opened a session, that session was among the first five 37 times by words and 29 times by vectors. The comparison favours words, since an agent opens only what it was shown. Agents already send several phrasings, often in two languages.
 
 Counted in the repository on 2026-12-08:
 

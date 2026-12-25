@@ -477,18 +477,18 @@ test("prompt: of thirty distinct words, the 24 longest are counted and the other
 /** Six words that each two sessions hold, of which only the last two in order are held together. */
 const SLOW = ["alderwood", "bramblecot", "cinderfell", "duskmeadow", "emberglen", "fernhollow"];
 
-test("prompt: the budget is AGENT_WHISKER_PROMPT_POINTER's whole number from 50 to 5000, else 300; off says nothing", (t) => {
-  assert.equal(promptBudget(undefined), 300);
+test("prompt: the budget is AGENT_WHISKER_PROMPT_POINTER's whole number from 50 to 5000, else 1000; off says nothing", (t) => {
+  assert.equal(promptBudget(undefined), 1000);
   for (const [value, budget] of [
     ["50", 50],
     ["5000", 5000],
     [" 1200 ", 1200],
-    ["49", 300],
-    ["5001", 300],
-    ["abc", 300],
-    ["", 300],
-    ["12.5", 300],
-    ["-60", 300],
+    ["49", 1000],
+    ["5001", 1000],
+    ["abc", 1000],
+    ["", 1000],
+    ["12.5", 1000],
+    ["-60", 1000],
   ] as const) {
     assert.equal(promptBudget(value), budget, JSON.stringify(value));
   }
@@ -565,6 +565,26 @@ test("prompt: one line a pair in a session, three lines in a session, a fresh st
   assert.equal(named(ask(w, pairPrompt(0), { session: sid(0xe001) }), "other session, pair 1"), "pressure tyres");
   assert.equal(named(ask(w, pairPrompt(3), { session: sid(0xe001) }), "other session, pair 4"), "bracket filter");
   assert.ok(readdirSync(dir).length > before, "a file for the other session");
+});
+
+test("prompt: after a session's three lines, one that points at earlier work still gets a line, three more in all", (t) => {
+  const more: [string, string][] = [
+    ["lantern", "cobalt"],
+    ["harbor", "ferry"],
+    ["quartz", "chisel"],
+    ["walnut", "varnish"],
+  ];
+  const w = seed(t, [
+    ...pairsHistory(),
+    ...more.map(([a, b], i): Spec => ({ entries: [`${a} ${b} record`], at: `2026-10-2${i}T09:00:00.000Z` })),
+  ]);
+  for (const i of [0, 1, 2]) says(ask(w, pairPrompt(i)), `ordinary ${i}`);
+  silent(ask(w, "Please check lantern and cobalt for the van"), "ordinary, spent");
+  silent(ask(w, "合并之前先检查 lantern cobalt gasket"), "before a coming step");
+  says(ask(w, "Fix the lantern cobalt thing from last time"), "last time");
+  says(ask(w, "上次那个 harbor ferry 的问题怎么修的"), "上次");
+  says(ask(w, "我们之前说的 quartz chisel 方案呢"), "我们之前");
+  silent(ask(w, "Same as last time for walnut varnish please"), "a fourth of these");
 });
 
 test("prompt: nothing from a record reaches the line; it holds the two words, digits, a date and the call", (t) => {

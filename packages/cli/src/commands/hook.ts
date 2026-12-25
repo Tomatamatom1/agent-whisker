@@ -22,8 +22,8 @@ import { UNIT_LINES } from "../install/rules.ts";
 import {
   type PointerAsk,
   type PointerEvent,
-  PROMPT_LINES,
   pointer,
+  promptLines,
   promptPointer,
   remember,
   saidIn,
@@ -37,7 +37,7 @@ const INPUT_BYTES = 16 * 1024 * 1024;
 const PROMPT_POINTER_ENV = "AGENT_WHISKER_PROMPT_POINTER";
 
 /** Its whole time is the user's wait before the model sees the prompt. */
-const PROMPT_BUDGET_MS = 300;
+const PROMPT_BUDGET_MS = 1000;
 const PROMPT_BUDGET_RANGE = { min: 50, max: 5000 } as const;
 
 export function promptBudget(value: string | undefined): number | null {
@@ -219,7 +219,7 @@ function answerPrompt(ctx: CommandContext, adapter: Adapter, input: Record<strin
   const budget = promptBudget(ctx.host.env[PROMPT_POINTER_ENV]);
   if (budget === null) return;
   const said = saidIn(ctx.home, ask);
-  if (said.length >= PROMPT_LINES) return;
+  if (said.length >= promptLines(ask.prompt ?? "")) return;
   const overdue = () => performance.now() > budget;
   const found = withStore(ctx, (store) => promptPointer(store, ask, { said, overdue }));
   if (found === null || overdue()) return;
