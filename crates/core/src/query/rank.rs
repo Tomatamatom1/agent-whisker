@@ -94,10 +94,12 @@ struct Score {
     ts: i64,
 }
 
+pub(super) const RRF_K: f64 = 60.0;
+
 #[derive(Default)]
-struct Candidate {
-    uid: i64,
-    score: f64,
+pub(super) struct Candidate {
+    pub(super) uid: i64,
+    pub(super) score: f64,
     ts: i64,
     full: bool,
     queries: Vec<usize>,
@@ -114,24 +116,35 @@ fn rank(
 ) -> Vec<(i64, Score)> {
     let mut scores = HashMap::<i64, Score>::new();
     let required = query.mandatory();
-    if required.iter().any(|term| lists[term].is_empty()) {
-        return Vec::new();
+    let visible = |p: &&Posting| {
+        selection.slots.contains(&((p.uid >> 32) as u32)) && selection.accepts(p.speaker, p.ts)
+    };
+    // The rarest required term bounds the score table even for a query like
+    // "request AW2343" where nearly every entry mentions "request".
+    if let Some(first) = required.iter().min_by_key(|t| lists[*t].len()) {
+        for p in lists[first].iter().filter(visible) {
+            scores.insert(p.uid, Score::default());
+        }
+        if scores.is_empty() {
+            return Vec::new();
+        }
     }
     for term in &query.terms {
         let mandatory = required.contains(term);
-        let matched = lists[term]
-            .iter()
-            .filter(|p| {
-                selection.slots.contains(&((p.uid >> 32) as u32))
-                    && selection.accepts(p.speaker, p.ts)
-            })
-            .collect::<Vec<_>>();
+        let matched = lists[term].iter().filter(visible).collect::<Vec<_>>();
         if matched.is_empty() {
             continue;
         }
         let idf = ((n + 1.) / (matched.len() as f64 + 0.5)).ln();
         for p in matched {
-            let hit = scores.entry(p.uid).or_default();
+            let hit = if required.is_empty() {
+                scores.entry(p.uid).or_default()
+            } else {
+                let Some(hit) = scores.get_mut(&p.uid) else {
+                    continue;
+                };
+                hit
+            };
             let tf = f64::from(p.tf);
             let normalized = 2.2 * tf / (tf + 1.2 * (0.25 + 0.75 * f64::from(p.words) / avg));
             let boost = match p.field {
@@ -184,7 +197,7 @@ fn rank(
 }
 
 impl Reader {
-    fn bodies(&self, ids: &[i64]) -> Result<HashMap<i64, Unit>> {
+    pub(super) fn bodies(&self, ids: &[i64]) -> Result<HashMap<i64, Unit>> {
         if ids.is_empty() {
             return Ok(HashMap::new());
         }
@@ -196,18 +209,13 @@ impl Reader {
         Ok(rows.collect::<duckdb::Result<_>>()?)
     }
 
-    pub(super) fn search(&mut self, tool: Tool, args: &Args, sel: &Selection) -> Result<Value> {
-        let queries = args
-            .query
-            .iter()
-            .chain(&args.queries)
-            .chain(&args.question)
-            .map(|q| Query::parse(q))
-            .collect::<Result<Vec<_>>>()?;
-        if queries.is_empty() {
-            ensure!(tool.sessions(), "provide query or queries");
-            return self.list(tool, args, sel);
-        }
+    pub(super) fn candidates(
+        &mut self,
+        queries: &[Query],
+        sel: &Selection,
+        depth: usize,
+        cap: usize,
+    ) -> Result<Vec<Candidate>> {
         let (n, words) = sel.slots.iter().fold((0u64, 0u64), |(n, w), slot| {
             let s = &self.sources[slot];
             (n + u64::from(s.total), w + s.words)
@@ -216,25 +224,9 @@ impl Reader {
         let lists = if n == 0 {
             HashMap::new()
         } else {
-            self.cache.get(&self.db, &queries)?
-        };
-        let limit = args.limit.unwrap_or(8);
-        let budget = args.max_excerpt_bytes.unwrap_or(480);
-        let grouped = args.group.is_some();
-        let cap = if grouped && !tool.sessions() {
-            1
-        } else if tool.sessions() && (args.session.is_none() || grouped) {
-            3
-        } else {
-            limit
+            self.cache.get(&self.db, queries)?
         };
         let mut fused = HashMap::<i64, Candidate>::new();
-        let depth = if grouped { limit * cap } else { limit };
-        let depth = if queries.len() > 1 {
-            depth.max(50)
-        } else {
-            depth
-        };
         for (qno, query) in queries.iter().enumerate() {
             if n == 0 {
                 break;
@@ -271,7 +263,7 @@ impl Reader {
                     *used += 1;
                     let hit = fused.entry(*uid).or_default();
                     hit.uid = *uid;
-                    hit.score += 1.0 / (60.0 + position as f64);
+                    hit.score += 1.0 / (RRF_K + position as f64);
                     hit.ts = score.ts;
                     hit.full |= score.matched == query.terms.len();
                     hit.queries.push(qno);
@@ -293,6 +285,38 @@ impl Reader {
                 .then_with(|| b.ts.cmp(&a.ts))
                 .then_with(|| a.uid.cmp(&b.uid))
         });
+        Ok(order)
+    }
+
+    pub(super) fn search(&mut self, tool: Tool, args: &Args, sel: &Selection) -> Result<Value> {
+        let queries = args
+            .query
+            .iter()
+            .chain(&args.queries)
+            .chain(&args.question)
+            .map(|q| Query::parse(q))
+            .collect::<Result<Vec<_>>>()?;
+        if queries.is_empty() {
+            ensure!(tool.sessions(), "provide query or queries");
+            return self.list(tool, args, sel);
+        }
+        let limit = args.limit.unwrap_or(8);
+        let budget = args.max_excerpt_bytes.unwrap_or(480);
+        let grouped = args.group.is_some();
+        let cap = if grouped && !tool.sessions() {
+            1
+        } else if tool.sessions() && (args.session.is_none() || grouped) {
+            3
+        } else {
+            limit
+        };
+        let depth = if grouped { limit * cap } else { limit };
+        let depth = if queries.len() > 1 {
+            depth.max(50)
+        } else {
+            depth
+        };
+        let mut order = self.candidates(&queries, sel, depth, cap)?;
         let mut per_source = HashMap::<u32, usize>::new();
         order.retain(|c| {
             let slot = (c.uid >> 32) as u32;

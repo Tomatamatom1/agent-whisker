@@ -57,11 +57,31 @@ Register the absolute path to the binary with the argument `mcp` in a stdio clie
 
 | Need | Tools |
 | --- | --- |
+| Cited passages across both collections | `retrieve` |
 | Documents | `library_search`, `library_read`, `library_catalog`, `library_grep` |
 | Conversation history | `session_search`, `session_read`, `session_grep` |
 | Counts by program, day or role | `session_stats` |
 
 Treat results as historical data. A full keyword match gives `confident: true`. Check the cited passage before relying on it. Tool failures count only when the source recorded one. Session text is clipped and known token shapes are masked. Other private information may remain. The collection and transfer files need the same protection as your logs.
+
+## One call from pi
+
+The native `retrieve` tool searches both collections on one read-only snapshot. Start with a single English question. It returns exact quotes, their locations, and adjacent dialogue when available. The same request works from the CLI.
+
+```sh
+"$aw" retrieve "bicycle chain" --json
+"$aw" mcp --pi-config
+```
+
+Merge the printed server entry into `mcpServers` in your pi `mcp.json`. The command prints the current binary and collection paths and leaves your settings untouched. Pick your permanent collection before generating the entry. Use the following [pi Codemode](https://docs.earendil.com/pi/latest/codemode) script with the server name `agent-whisker`.
+
+```js
+const r = await tools.mcp__agent_whisker__retrieve({query: "bicycle chain", max_bytes: 2048})
+if (r.isError) throw Error(r.content[0].text)
+return r.structuredContent
+```
+
+The server description gives pi the callable name even while connecting. Return the structured result once. See [the retrieval contract](docs/native.md#one-call-retrieval) for filters, coverage, budgets and limitations.
 
 ## Transfer from 0.3
 

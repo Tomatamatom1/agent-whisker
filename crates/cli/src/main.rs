@@ -27,6 +27,9 @@ fn run(args: &ArgMatches) -> Result<Option<Value>> {
     }
     let (ctx, home) = commands::context(args)?;
     let store = Store::new(home)?;
+    if name == "mcp" && m.get_flag("pi-config") {
+        return Ok(Some(mcp::pi_config(&store)?));
+    }
     let path = |s: &str| commands::absolute(&ctx.cwd, s);
     let mut value = match name {
         "init" => json!({"created":store.init()?,"database":store.file()}),
@@ -129,7 +132,11 @@ fn lookup(
     name: &str,
     args: &ArgMatches,
 ) -> Result<Value> {
-    let tool = Tool::named(&format!("{scope}_{name}")).context("unknown tool")?;
+    let tool = if name == Tool::Retrieve.name() {
+        Tool::Retrieve
+    } else {
+        Tool::named(&format!("{scope}_{name}")).context("unknown tool")?
+    };
     let mut inputs = commands::tool_args(args, tool);
     if inputs["project"] == true {
         inputs.as_object_mut().unwrap().remove("cwd");
@@ -160,6 +167,9 @@ fn render(value: &Value, as_json: bool) -> io::Result<()> {
         return writeln!(out, "{value}");
     }
     if let Some(hits) = value["hits"].as_array() {
+        if let Some(coverage) = value["coverage"].as_str() {
+            writeln!(out, "Term coverage: {coverage}")?;
+        }
         if hits.is_empty() {
             if let Some(n) = value["count"].as_u64() {
                 writeln!(out, "{n} matches")?;
@@ -203,6 +213,17 @@ fn render(value: &Value, as_json: bool) -> io::Result<()> {
             )?;
             if let Some(text) = hit["text"].as_str() {
                 writeln!(out, "  {}\n", plain(text.trim()))?;
+            }
+            for next in hit["context"].as_array().into_iter().flatten() {
+                if let Some(text) = next["text"].as_str() {
+                    writeln!(
+                        out,
+                        "  #{} {}  {}\n",
+                        next["at"],
+                        plain(next["who"].as_str().unwrap_or("")),
+                        plain(text.trim())
+                    )?;
+                }
             }
         }
     } else if let Some(units) = value["entries"]

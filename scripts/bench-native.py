@@ -84,7 +84,12 @@ class Engine:
         result = self.send("tools/call", {"name": tool, "arguments": args})
         if result.get("isError"):
             raise ValueError(result)
-        value = json.loads(result["content"][0]["text"])
+        text = result["content"][0]["text"]
+        self.last_size = len(text.encode("utf-8"))
+        value = json.loads(text)
+        if tool == "retrieve":
+            if self.last_size > args.get("max_bytes", 4096) or value != result["structuredContent"]:
+                raise ValueError("invalid evidence packet")
         if not isinstance(value.get("hits"), list):
             raise ValueError(value)
         return value
@@ -132,7 +137,68 @@ def english(engine):
             "mrr8": round(sum(1 / n for n in found) / len(ranks), 4), "ranks": ranks}
 
 
-def measure(engine, count):
+def visible_evidence(engine):
+    """Score the actual text sent to the agent with each tool's defaults."""
+    totals = {}
+    engine.open()
+    try:
+        for tool in ["library_search", "retrieve"]:
+            sizes, ranks = [], {}
+            for line in (EVAL / "questions.jsonl").read_text(encoding="utf-8").splitlines():
+                q = json.loads(line)
+                if q["lang"] != "en":
+                    continue
+                query, = q["queries"]
+                result = engine.call(tool, query=query)
+                sizes.append(engine.last_size)
+                ranks[q["id"]] = None
+                for i, hit in enumerate(result["hits"], 1):
+                    path = Path(result["docs"][hit["doc"]]["source"])
+                    if tool == "retrieve":
+                        original = path.read_bytes()[hit["start"]:hit["end"]].decode("utf-8")
+                        if hit["text"] != original:
+                            raise ValueError("quote differs from its source")
+                    if not ranks[q["id"]] and any(
+                        path == EVAL / "corpus" / ref["source"] and ref["contains"] in hit["text"]
+                        for ref in q["evidence"]
+                    ):
+                        ranks[q["id"]] = i
+            found = [r for r in ranks.values() if r]
+            totals[tool] = {"questions": len(ranks), "first": found.count(1), "any": len(found),
+                            "missed": [key for key, rank in ranks.items() if not rank],
+                            "mean_bytes": round(sum(sizes) / len(sizes), 1),
+                            "answers_per_kib": round(1024 * len(found) / sum(sizes), 3)}
+    finally:
+        engine.close()
+    return totals
+
+
+def one_call(engine, requests):
+    engine.open()
+    try:
+        samples = {}
+        correct = 0
+        sizes = []
+        for key, words in [("unique", requests), ("topic", TOPICS * 2),
+                           ("common", ["request", "regression tests"] * 10)]:
+            times = []
+            for query in words:
+                start = time.perf_counter()
+                answer = engine.call("retrieve", query=query)
+                times.append(elapsed(start))
+                if answer["coverage"] != "all_terms":
+                    raise ValueError((query, answer))
+                if key == "unique":
+                    correct += int(query in answer["hits"][0]["text"])
+                if key == "topic":
+                    sizes.append(engine.last_size)
+            samples[key] = timing(times)
+        return {"mcp": samples, "identifier_top1_of_40": correct, "topic_mean_bytes": round(sum(sizes)/len(sizes))}
+    finally:
+        engine.close()
+
+
+def measure(engine, count, *, include_retrieve=False):
     engine.cli("init")
     start = time.perf_counter()
     engine.cli("sessions", "sync")
@@ -172,8 +238,11 @@ def measure(engine, count):
             times[kind] = timing(samples)
     finally:
         engine.close()
-    return {"entries": count * 400, "sync_ms": imported, "unchanged_ms": unchanged, "bytes": before,
-            "cli": timing(cold), "mcp_first_ms": first, "mcp": times, "identifier_top1_of_40": correct}
+    report = {"entries": count * 400, "sync_ms": imported, "unchanged_ms": unchanged, "bytes": before,
+              "cli": timing(cold), "mcp_first_ms": first, "mcp": times, "identifier_top1_of_40": correct}
+    if include_retrieve:
+        report["retrieve"] = one_call(engine, requests)
+    return report
 
 
 def growing_log(engine):
@@ -214,11 +283,12 @@ def main():
         library = Engine(native, work, "library")
         library.cli("init")
         print(json.dumps({"english": english(library)}), flush=True)
+        print(json.dumps({"visible_evidence": visible_evidence(library)}), flush=True)
         if opt.english_only:
             return
         print(json.dumps({"append_one_to_24000": growing_log(Engine(native, work / "growth", "store"))}), flush=True)
         make_logs(work / "claude/projects/bench", opt.sessions)
-        print(json.dumps({"rust": measure(Engine(native, work, "native"), opt.sessions)}), flush=True)
+        print(json.dumps({"rust": measure(Engine(native, work, "native"), opt.sessions, include_retrieve=True)}), flush=True)
         if opt.legacy:
             command = ["node", str(ROOT / "packages/cli/src/main.ts")]
             print(json.dumps({"legacy": measure(Engine(command, work, "legacy"), opt.sessions)}), flush=True)

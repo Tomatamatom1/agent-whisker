@@ -57,11 +57,31 @@ export AGENT_WHISKER_HOME="$(mktemp -d)"
 
 | 用途 | 工具 |
 | --- | --- |
+| 一次搜索文档和会话，带原文出处 | `retrieve` |
 | 文档 | `library_search`、`library_read`、`library_catalog`、`library_grep` |
 | 历史对话 | `session_search`、`session_read`、`session_grep` |
 | 按程序、日期或角色统计 | `session_stats` |
 
 检索结果只作为历史资料。`confident: true` 表示关键词全部匹配，使用前还要核对原文。失败次数只统计日志明示的工具错误。会话文本有长度上限，已知格式的令牌会被遮盖，其他私密信息仍可能存在。请像保护原始日志一样保护数据库和迁移文件。
+
+## 在 pi 中调用一次
+
+原生工具 `retrieve` 在同一份只读快照中检索文档和会话。传入一个英文问题，就能拿到原文、出处以及可用的相邻对话。命令行也可以这样查询。
+
+```sh
+"$aw" retrieve "bicycle chain" --json
+"$aw" mcp --pi-config
+```
+
+将打印的服务条目合并到 pi 的 `mcpServers` 配置中，配置文件是 `mcp.json`。命令只打印当前二进制和数据库路径，不改本机设置。生成配置前请先选好长期使用的库。服务名为 `agent-whisker` 时，在 [pi Codemode](https://docs.earendil.com/pi/latest/codemode) 里直接运行下面的脚本。
+
+```js
+const r = await tools.mcp__agent_whisker__retrieve({query: "bicycle chain", max_bytes: 2048})
+if (r.isError) throw Error(r.content[0].text)
+return r.structuredContent
+```
+
+服务还在连接时，pi 也能通过描述看到工具名。脚本只返回一次结构化结果。[检索说明](docs/native.zh-CN.md#一次调用检索)列出了筛选条件、词项覆盖、预算和使用限制。
 
 ## 从 0.3 迁移
 

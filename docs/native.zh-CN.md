@@ -27,12 +27,41 @@
 
 读取达到正文预算时返回 `next`，把它传给 `from`。若还有 `next_offset`，把它传给 `offset`。在文档更新后读取命中内容，使用 `docs` 里的版本。列表游标在库更新后失效。
 
+## 一次调用检索
+
+[Pi Codemode](https://docs.earendil.com/pi/latest/codemode) 运行脚本，把脚本的输出交给模型。[Pi 的 MCP 适配器](https://docs.earendil.com/pi/latest/mcp)把工具的完整返回交给脚本。[示例](../README.zh-CN.md#在-pi-中调用一次)只需一段脚本和一次嵌套的 `tools/call`。服务描述会在建立连接前提示入口。成功时 `structuredContent` 和 `content[0].text` 中的 JSON 数据相同。使用前检查 `isError`，脚本只返回一份。
+
+[检索模块](../crates/core/src/query/retrieve.rs)只刷新一次读取快照。文档与会话在各自可见范围内排序，再通过[滑动窗口](../crates/core/src/english/window.rs)从留存正文找出覆盖最多不同查询词的最短片段。仅标题命中不能作为依据。引号内的词需要顺序相邻。含数字、下划线、加号或井号的词在规范化后必须命中。明确写出的工单编号还须在引文中出现。两类来源的词项覆盖相同时，优先在前面展示两类。忽略空白和大小写后，引文与相邻对话都相同的只保留一份。
+
+- `corpus` 可以选 `all`、`library` 或 `sessions`。默认搜索可见文档和主会话对话，排除自动通知。`project` 同时限制两类来源。指定 `role`、`harness`、`since` 或 `until` 后只检索会话。`except_session` 跳过指定会话。
+- `generation` 标识已发布的快照。`searched` 给出范围内的来源数量。`synced` 可用时给出会话同步时间。文档引文用 `doc`、`chunk` 和 UTF-8 字节半开区间 `[start,end)` 定位。`docs` 提供来源和 `version`。会话用 `session`、`at`、`offset`、`who` 和 `time` 定位。可选的 `context` 来自同一会话，遵守同样的筛选条件。
+- 寻找相邻对话时可以跳过最多八条工具事件。检查下一条用户消息里常见的英文纠正用语，仍可能遗漏后续决定。使用前请比对发言人、日期和当前资料。
+- `coverage` 描述首条引文。`all_terms` 表示规范化后的查询词全部出现在引文中。`partial` 会用 `missing` 列出缺词。`none` 表示在有限候选中没有找到符合条件的引文。`budget` 表示首条结果超过预算。这些值无法证明事实准确或资料完整。
+- `limit` 默认六段。`max_bytes` 默认给紧凑 JSON 对象 4096 个 UTF-8 字节，包含出处和相邻对话，协议外层和 pi 脚本头另计。`budget_limited` 表示受这个上限影响有内容省略。服务没有脚本或 SQL 执行入口。
+
 ## 采集边界
 
 - 日志目录使用 `CLAUDE_CONFIG_DIR`、`CODEX_HOME`、`PI_CODING_AGENT_DIR`、`PI_CODING_AGENT_SESSION_DIR` 和 `DSH_HOME`。也可以给单个宿主指定目录。Antigravity 接受每会话一份导出的 JSONL，字段为 `session`、`cwd`、`timestamp`、`role`、`text`。新版不直接读取 Antigravity 自身的数据库。
 - 单条消息最多保留 32 KiB，摘要 64 KiB，工具调用和已记录的失败各 2 KiB。已知令牌格式在截断前遮盖。成功的工具输出和推理块不保留。统计只覆盖采集到的事件。按日统计使用 UTC，仅含日期的筛选条件按本地零点解释。
 - 路径范围控制检索结果，数据库本身的访问由操作系统管理。已移除的文档可以恢复。`sessions forget ID --yes` 移除留存会话和直属子会话，同时写入后续同步所需的排除标记。这两种操作都不保证擦除磁盘旧块或备份。
 - `sessions wait` 等待已发布的变化。请运行 `service run` 或在其他进程同步。原生钩子只提供检索提示。旧安装器和终端界面仍由 Node 版提供。
+
+## 一次返回能回答多少问题
+
+[测量脚本](../scripts/bench-native.py)对 18 道固定英文题分别使用两个原生工具的默认参数，每题每种工具只调一次。返回正文包含正确来源的整段标准引文才算成功。对 `retrieve` 还逐条比对原文件的字节范围。字节数只计算脚本交给模型的那一份 JSON。路径长度会影响总数。
+
+| 工具 | 首条命中 | 返回中命中 | 平均字节数 | 每 KiB 回答题数 |
+| --- | ---: | ---: | ---: | ---: |
+| `library_search` | 10/18 | 15/18 | 5,132 | 0.166 |
+| `retrieve` | 11/18 | 17/18 | 2,497 | 0.387 |
+
+新版多找到了 `q05`、`q57`。两者都漏了英文提问、中文证据的 `q32`。在 10 万条合成会话事件上，常驻 MCP 连接的 40 次主题检索包含重复查询，中位数为 2.09 毫秒，p95 为 6.59 毫秒。40 个不同的精确编号全部首位命中。未计入模型生成与 pi 启动耗时。
+
+[离线集成测试](../scripts/check-native-pi.mjs)使用 pi 1.12.0 的脚本化模型。真实 QuickJS 工作进程和 MCP 客户端只发起一次嵌套请求，拿到文档和历史纠正，返回一个 JSON 对象。尚未测量真实模型自主选择工具和实际资料库的回答质量。
+
+```sh
+PI_PKG_DIR=/path/to/pi-coding-agent node scripts/check-native-pi.mjs
+```
 
 ## 测量结果
 

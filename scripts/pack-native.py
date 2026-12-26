@@ -72,6 +72,7 @@ export AGENT_WHISKER_HOME="$(mktemp -d)"
 ./agent-whisker ingest examples/handbook.md
 ./agent-whisker search "shell probes"
 ./agent-whisker sessions sync --harness claude --root examples/claude
+./agent-whisker retrieve "bicycle chain" --json
 ./agent-whisker sessions search "bicycle chain"
 ./agent-whisker sessions stats
 ```
@@ -80,6 +81,19 @@ For a permanent collection, unset `AGENT_WHISKER_HOME` and run `./agent-whisker 
 Use the absolute path to the binary with argument `mcp` for a read-only stdio server.
 要建立持久库，取消设置 `AGENT_WHISKER_HOME`，再运行一次 `./agent-whisker init`。
 在 MCP 客户端中指定二进制的绝对路径和参数 `mcp` 即可启动只读服务。
+
+## pi Codemode
+
+With your permanent collection selected, run `./agent-whisker mcp --pi-config`.
+Merge the printed entry into pi's `mcp.json`. The command leaves your settings untouched.
+选定长期使用的库后，运行 `./agent-whisker mcp --pi-config`。
+把打印的服务条目合并到 pi 的 `mcp.json`，命令本身不会改动设置。
+
+```js
+const r = await tools.mcp__agent_whisker__retrieve({query: "bicycle chain", max_bytes: 2048})
+if (r.isError) throw Error(r.content[0].text)
+return r.structuredContent
+```
 
 [Source and migration instructions](https://github.com/Tomatamatom1/agent-whisker)
 """, encoding="utf-8")

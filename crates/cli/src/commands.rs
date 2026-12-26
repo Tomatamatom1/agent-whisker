@@ -21,7 +21,10 @@ fn positional(name: &'static str) -> Arg {
 
 fn retrieval(tool: Tool) -> Command {
     let definition = tool.definition();
-    let name = tool.name().split_once('_').unwrap().1;
+    let name = tool
+        .name()
+        .split_once('_')
+        .map_or(tool.name(), |(_, op)| op);
     let mut cmd = Command::new(name).about(definition["description"].as_str().unwrap());
     if name == "search" {
         cmd = cmd.arg(Arg::new("terms").num_args(0..=8).value_name("QUERY"));
@@ -31,6 +34,7 @@ fn retrieval(tool: Tool) -> Command {
             continue;
         }
         if matches!(key.as_str(), "pattern" | "doc")
+            || (key == "query" && tool == Tool::Retrieve)
             || (key == "session" && tool == Tool::SessionRead)
         {
             cmd = cmd.arg(Arg::new(key.as_str()).required(true));
@@ -184,6 +188,7 @@ pub fn cli() -> Command {
         )
         .subcommands(
             [
+                Tool::Retrieve,
                 Tool::LibrarySearch,
                 Tool::LibraryCatalog,
                 Tool::LibraryRead,
@@ -262,7 +267,14 @@ pub fn cli() -> Command {
                 .subcommand(Command::new("status"))
                 .subcommand(Command::new("stop")),
         )
-        .subcommand(Command::new("mcp").about("Serve read-only retrieval on stdio"))
+        .subcommand(
+            Command::new("mcp")
+                .about("Serve read-only retrieval on stdio")
+                .arg(
+                    flag("pi-config")
+                        .help("Print a pi mcp.json entry for this executable and store, then exit"),
+                ),
+        )
 }
 
 pub fn absolute(root: &Path, s: &str) -> PathBuf {

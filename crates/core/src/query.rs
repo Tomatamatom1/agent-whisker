@@ -17,6 +17,7 @@ use std::{
 
 mod rank;
 mod read;
+mod retrieve;
 mod scan;
 
 #[derive(Debug, Clone)]
@@ -58,11 +59,13 @@ struct Selection {
     since: i64,
     until: i64,
     speaker: Option<String>,
+    exclude_notices: bool,
 }
 
 impl Selection {
     fn accepts(&self, speaker: u8, time: i64) -> bool {
         speaker != 5
+            && !(self.exclude_notices && speaker == 4)
             && time >= self.since
             && time < self.until
             && match self.speaker.as_deref() {
@@ -226,13 +229,14 @@ impl Reader {
     pub fn call(&mut self, ctx: &Context, tool: Tool, input: Value) -> Result<Value> {
         let args = tool.decode(input)?;
         self.refresh()?;
-        let selection = self.select(ctx, tool, &args)?;
+        let selection = || self.select(ctx, tool, &args);
         match tool {
-            Tool::LibrarySearch | Tool::SessionSearch => self.search(tool, &args, &selection),
-            Tool::LibraryCatalog => self.list(tool, &args, &selection),
-            Tool::LibraryRead | Tool::SessionRead => self.read(tool, &args, &selection),
-            Tool::LibraryGrep | Tool::SessionGrep => self.grep(tool, &args, &selection),
-            Tool::SessionStats => self.stats(&args, &selection),
+            Tool::Retrieve => self.retrieve(ctx, args),
+            Tool::LibrarySearch | Tool::SessionSearch => self.search(tool, &args, &selection()?),
+            Tool::LibraryCatalog => self.list(tool, &args, &selection()?),
+            Tool::LibraryRead | Tool::SessionRead => self.read(tool, &args, &selection()?),
+            Tool::LibraryGrep | Tool::SessionGrep => self.grep(tool, &args, &selection()?),
+            Tool::SessionStats => self.stats(&args, &selection()?),
         }
     }
 
@@ -376,6 +380,7 @@ impl Reader {
             since,
             until,
             speaker,
+            exclude_notices: false,
         })
     }
 

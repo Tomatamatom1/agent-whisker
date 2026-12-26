@@ -27,12 +27,41 @@ The index batches postings in term order. English Snowball stems cover inflectio
 
 A read that exhausts its text budget returns `next`. Supply that value as `from` and pass `next_offset` as `offset` if present. Use the document version returned in `docs` when reading after an update. A search listing cursor expires when the collection changes.
 
+## One-call retrieval
+
+[Pi Codemode](https://docs.earendil.com/pi/latest/codemode) runs a script and passes its output to the model. [Pi's MCP adapter](https://docs.earendil.com/pi/latest/mcp) supplies the complete tool result to that script. The [example](../README.md#one-call-from-pi) needs one script and one nested `tools/call`. Its server description advertises the entry point before connection. A successful call provides identical data as `structuredContent` and JSON in `content[0].text`. Check `isError` before using it. The script returns only one copy.
+
+[Retrieval](../crates/core/src/query/retrieve.rs) refreshes the reader once. Each corpus ranks its own visible candidates. A [moving window](../crates/core/src/english/window.rs) then finds the shortest span with the most distinct query terms in retained text. Headings alone cannot establish a match. Quoted words must occur in order. Words containing digits, underscores, plus or hash signs act as required keys after normalization. A specific issue number also has to appear in the quote. Equally complete matches from both collections go near the top. Identical excerpts with the same context collapse after whitespace and case normalization.
+
+- `corpus` accepts `all`, `library` or `sessions`. The default searches visible documents and main-session dialogue, excluding automated notices. `project` limits both collections. `role`, `harness`, `since` and `until` imply sessions only. `except_session` skips the specified session.
+- `generation` identifies the published snapshot. `searched` counts sources in scope. `synced` is the session sync timestamp when available. Document quotes use `doc`, `chunk` and a half-open UTF-8 byte range `[start,end)`. `docs` supplies the source and `version`. Session quotes use `session`, `at`, `offset`, `who` and `time`. Optional `context` entries share the session and respect all filters.
+- The reader can skip up to eight intervening tool events to find adjacent dialogue. It looks for common English correction cues in the following user message. This heuristic can miss later decisions. Compare speakers, dates and current sources before acting.
+- `coverage` describes the first quote. `all_terms` means all normalized query terms are visible. `partial` lists the `missing` terms. `none` means no eligible quote survived the bounded search. `budget` means the first result could not fit. These values do not establish factual accuracy or exhaustiveness.
+- `limit` defaults to six passages. `max_bytes` defaults to 4096 UTF-8 bytes for the compact JSON object including locators and context, excluding the transport wrapper and pi's script header. `budget_limited` signals omitted material due to this cap. The server exposes no script or SQL execution endpoint.
+
 ## Collection limits
 
 - Native log sources use `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR` and `DSH_HOME`. A directory override targets one harness. Antigravity accepts one exported JSONL file per session with `session`, `cwd`, `timestamp`, `role` and `text` fields. Native Antigravity databases are outside this reader.
 - A message keeps up to 32 KiB, a summary 64 KiB and a tool call or recorded failure 2 KiB. Known token shapes are masked before clipping. Successful tool output and reasoning blocks are omitted. Statistics count the events that survived collection. Day buckets are UTC. Date-only filters use local midnight.
 - Path scopes filter retrieval. The operating system controls access to the database. A removed document remains restorable. `sessions forget ID --yes` removes the retained session and its direct children and records exclusions for subsequent syncs. Neither operation securely erases old disk blocks or backups.
 - `sessions wait` observes published updates. Start `service run` or sync in another process. The native hooks emit retrieval hints only. The older installer and terminal UI still belong to the Node edition.
+
+## What fits in one answer
+
+The [benchmark](../scripts/bench-native.py) sends each of the 18 frozen English questions once to each native tool with default options. A success requires the full expected quote from a matching source in the visible text. For `retrieve` the benchmark compares every byte range with the source file. Bytes count the JSON that the script returns once. File paths can change the total.
+
+| Tool | First hit | Anywhere in reply | Mean bytes | Answered questions per KiB |
+| --- | ---: | ---: | ---: | ---: |
+| `library_search` | 10/18 | 15/18 | 5,132 | 0.166 |
+| `retrieve` | 11/18 | 17/18 | 2,497 | 0.387 |
+
+The new entry point recovered `q05` and `q57`. Both missed `q32`, an English question with Chinese evidence. On 100,000 synthetic session entries, 40 topic requests including repetitions took 2.09 ms median and 6.59 ms p95 over a persistent MCP connection. All 40 unique IDs ranked first. This excludes model generation and pi startup.
+
+The [offline integration test](../scripts/check-native-pi.mjs) ran with pi 1.12.0 and its scripted provider. The real QuickJS worker and MCP client issued one nested request, read a document and a historical correction, and returned a single JSON object. Autonomous model tool selection and real-world answer quality remain unmeasured.
+
+```sh
+PI_PKG_DIR=/path/to/pi-coding-agent node scripts/check-native-pi.mjs
+```
 
 ## Measurements
 

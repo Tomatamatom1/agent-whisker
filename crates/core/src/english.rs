@@ -8,6 +8,9 @@ use std::{
 };
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
+mod window;
+pub(crate) use window::Focus;
+
 static ENGLISH: LazyLock<Stemmer> = LazyLock::new(|| Stemmer::create(Algorithm::English));
 const MAX_TERM: usize = 96;
 const MAX_WORDS: usize = 64;
@@ -102,6 +105,7 @@ pub(crate) struct Query {
     pub terms: Vec<String>,
     pub phrases: Vec<Vec<String>>,
     pub needles: Vec<String>,
+    anchors: u64,
 }
 
 impl Query {
@@ -158,6 +162,7 @@ impl Query {
             terms,
             phrases,
             needles,
+            anchors: 0,
         })
     }
 
@@ -166,6 +171,13 @@ impl Query {
             .iter()
             .flatten()
             .map(|word| stem(word).into_owned())
+            .chain(
+                self.terms
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| self.anchors & (1 << i) != 0)
+                    .map(|(_, term)| term.clone()),
+            )
             .collect()
     }
 

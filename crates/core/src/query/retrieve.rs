@@ -1,0 +1,399 @@
+use super::{
+    Args, Context, Reader, Selection, Tool, entry,
+    rank::{Candidate, RRF_K},
+};
+use crate::{Source, Unit, english::Focus, iso, prefix};
+use anyhow::{Context as _, Result, ensure};
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+    slice,
+};
+
+struct Passage {
+    uid: i64,
+    range: Range<usize>,
+    matched: u64,
+    quality: f64,
+}
+
+fn session_quote(uid: i64, unit: &Unit, range: Range<usize>) -> Value {
+    let mut row = entry(uid, unit);
+    row["offset"] = range.start.into();
+    row["text"] = unit.body[range.clone()].into();
+    if range.end != unit.body.len() {
+        row["more"] = true.into();
+    }
+    row
+}
+
+fn followup(text: &str) -> bool {
+    let start = prefix(text.trim_start(), 96).to_ascii_lowercase();
+    [
+        "no,",
+        "no.",
+        "actually",
+        "correction",
+        "instead",
+        "that's wrong",
+        "use ",
+        "don't ",
+        "do not ",
+        "update:",
+        "we superseded",
+        "that was",
+        "wait,",
+        "scratch that",
+    ]
+    .iter()
+    .any(|p| start.starts_with(p))
+}
+
+const TOOL_GAP: i64 = 8;
+
+fn exchange(
+    uid: i64,
+    units: &HashMap<i64, Unit>,
+    selection: &Selection,
+    focus: &Focus,
+) -> Vec<i64> {
+    let current = &units[&uid];
+    if !current.origin.is_empty() || !matches!(current.role.as_str(), "user" | "assistant") {
+        return Vec::new();
+    }
+    let adjacent = |from: i64, step: i64, role: &str| {
+        for i in 1..=TOOL_GAP + 1 {
+            let id = from + step * i;
+            if id >> 32 != uid >> 32 {
+                return None;
+            }
+            let u = units.get(&id)?;
+            if u.role == "tool" {
+                continue;
+            }
+            return (u.role == role
+                && u.origin.is_empty()
+                && selection.accepts(u.speaker(), u.ts_ms)
+                && !focus.different_id(&u.body))
+            .then_some(id);
+        }
+        None
+    };
+    let mut nearby = Vec::new();
+    let reply = if current.role == "user" {
+        let Some(id) = adjacent(uid, 1, "assistant") else {
+            return nearby;
+        };
+        nearby.push(id);
+        id
+    } else {
+        nearby.extend(adjacent(uid, -1, "user"));
+        uid
+    };
+    if let Some(next) = adjacent(reply, 1, "user")
+        && followup(&units[&next].body)
+    {
+        nearby.push(next);
+    }
+    nearby
+}
+
+fn quote(s: &Source, p: &Passage, u: &Unit) -> Value {
+    if s.session() {
+        let mut hit = session_quote(p.uid, u, p.range.clone());
+        hit["session"] = s.id.clone().into();
+        return hit;
+    }
+    let mut hit = json!({"doc":s.id,"chunk":p.uid as u32,
+        "start":u.byte_start+p.range.start as u64, "end":u.byte_start+p.range.end as u64,
+        "text":u.body[p.range.clone()]});
+    if s.pdf() {
+        hit["page"] = (u.section + 1).into();
+    }
+    hit
+}
+
+fn fingerprint(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
+}
+
+impl Reader {
+    pub(super) fn retrieve(&mut self, ctx: &Context, mut args: Args) -> Result<Value> {
+        let raw = args.query.as_deref().context("missing query")?;
+        let focus = Focus::parse(raw)?;
+        let limited = args.harness.is_some()
+            || args.role.is_some()
+            || args.since.is_some()
+            || args.until.is_some();
+        let corpus = args
+            .corpus
+            .as_deref()
+            .unwrap_or(if limited { "sessions" } else { "all" });
+        ensure!(
+            !limited || corpus == "sessions",
+            "harness, role and time filters require corpus=sessions"
+        );
+        ensure!(
+            corpus != "library" || args.except_session.is_none(),
+            "except_session requires sessions"
+        );
+        if args.project {
+            args.scope = Some("project".into());
+        }
+        let limit = args.limit.unwrap_or(6);
+        let bytes = args.max_bytes.unwrap_or(4096);
+        let depth = (limit * 4).max(16);
+        let mut pool = Vec::new();
+        let mut sessions = None;
+        let mut result =
+            json!({"schema":1,"generation":self.generation,"coverage":"none","hits":[]});
+        if corpus != "sessions" {
+            let sel = self.select(ctx, Tool::LibrarySearch, &args)?;
+            result["searched"]["documents"] = sel.slots.len().into();
+            pool.extend(self.candidates(slice::from_ref(&focus.query), &sel, depth, 6)?);
+        }
+        if corpus != "library" {
+            let mut sel = self.select(ctx, Tool::SessionSearch, &args)?;
+            sel.exclude_notices = sel.speaker.as_deref() == Some("dialogue");
+            result["searched"]["sessions"] = sel.slots.len().into();
+            pool.extend(self.candidates(slice::from_ref(&focus.query), &sel, depth, 6)?);
+            result["synced"] = json!((self.synced > 0).then(|| iso(self.synced)));
+            sessions = Some(sel);
+        }
+        let quote_bytes = (bytes / 3).min(672).max(raw.len().min(bytes - 448));
+        let units = self.passage_units(&pool)?;
+        let passages = rerank(pool, &units, &focus, quote_bytes)?;
+        let packet = Packet {
+            reader: self,
+            units,
+            sessions,
+            focus,
+            quote_bytes,
+        };
+        packet.fill(result, passages, limit, bytes)
+    }
+
+    fn passage_units(&self, pool: &[Candidate]) -> Result<HashMap<i64, Unit>> {
+        let mut ids = Vec::new();
+        for c in pool {
+            ids.push(c.uid);
+            let source = &self.sources[&((c.uid >> 32) as u32)];
+            if source.session() {
+                if c.uid as u32 > 0 {
+                    ids.push(c.uid - 1);
+                }
+                for offset in 1..=2 {
+                    if (c.uid as u32).saturating_add(offset) < source.total {
+                        ids.push(c.uid + offset as i64);
+                    }
+                }
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        let mut units = self.bodies(&ids)?;
+        // Ordinary dialogue needs a single batch. Request a short extension only
+        // where a tool separates the matching turn from its neighbour.
+        let mut extra = HashSet::new();
+        for c in pool {
+            let source = &self.sources[&((c.uid >> 32) as u32)];
+            if !source.session() || units.get(&c.uid).is_some_and(|u| u.role == "tool") {
+                continue;
+            }
+            for step in [-1, 1] {
+                let gap = |i: i64| units.get(&(c.uid + i)).is_some_and(|u| u.role == "tool");
+                if !gap(step) && !(step == 1 && gap(2)) {
+                    continue;
+                }
+                for i in 2..=TOOL_GAP + 2 {
+                    let id = c.uid + step * i;
+                    if id >> 32 == c.uid >> 32
+                        && (id as u32) < source.total
+                        && !units.contains_key(&id)
+                    {
+                        extra.insert(id);
+                    }
+                }
+            }
+        }
+        if !extra.is_empty() {
+            units.extend(self.bodies(&extra.into_iter().collect::<Vec<_>>())?);
+        }
+        Ok(units)
+    }
+}
+
+fn rerank(
+    pool: Vec<Candidate>,
+    units: &HashMap<i64, Unit>,
+    focus: &Focus,
+    quote_bytes: usize,
+) -> Result<Vec<Passage>> {
+    let mut passages = Vec::new();
+    for c in pool {
+        let u = units.get(&c.uid).context("missing indexed passage")?;
+        let Some(w) = focus.locate(&u.body, quote_bytes) else {
+            continue;
+        };
+        let quality = c.score * RRF_K + 0.18 / (1.0 + w.span as f64 / 80.0)
+            - if u.body[w.range.clone()].trim_end().ends_with('?') {
+                0.12
+            } else {
+                0.0
+            }
+            - match u.speaker() {
+                3 | 4 => 0.4,
+                _ => 0.0,
+            };
+        passages.push(Passage {
+            uid: c.uid,
+            range: w.range,
+            matched: w.matched,
+            quality,
+        });
+    }
+    passages.sort_unstable_by(|a, b| {
+        b.matched
+            .count_ones()
+            .cmp(&a.matched.count_ones())
+            .then_with(|| b.quality.total_cmp(&a.quality))
+            .then_with(|| units[&b.uid].ts_ms.cmp(&units[&a.uid].ts_ms))
+            .then_with(|| a.uid.cmp(&b.uid))
+    });
+
+    // Keep both kinds of evidence near the top when they cover the same
+    // number of terms. Copies in a single corpus should not bury the other.
+    if let Some(first) = passages.first() {
+        let is_session = |p: &Passage| !units[&p.uid].role.is_empty();
+        if let Some(other) = passages.iter().position(|p| {
+            is_session(p) != is_session(first)
+                && p.matched.count_ones() == first.matched.count_ones()
+        }) {
+            passages[1..=other].rotate_right(1);
+        }
+    }
+    Ok(passages)
+}
+
+struct Packet<'a> {
+    reader: &'a Reader,
+    units: HashMap<i64, Unit>,
+    sessions: Option<Selection>,
+    focus: Focus,
+    quote_bytes: usize,
+}
+
+impl Packet<'_> {
+    fn context(&self, uid: i64, seen: &HashSet<i64>) -> Vec<(i64, Value)> {
+        let mut context = Vec::new();
+        if let Some(sel) = &self.sessions {
+            for id in exchange(uid, &self.units, sel, &self.focus) {
+                if seen.contains(&id) {
+                    continue;
+                }
+                let other = &self.units[&id];
+                let max = self.quote_bytes.min(384);
+                let range = self
+                    .focus
+                    .locate(&other.body, max)
+                    .map_or_else(|| 0..prefix(&other.body, max).len(), |w| w.range);
+                context.push((id, session_quote(id, other, range)));
+            }
+        }
+        context
+    }
+
+    fn fill(
+        &self,
+        mut result: Value,
+        passages: Vec<Passage>,
+        limit: usize,
+        bytes: usize,
+    ) -> Result<Value> {
+        let mut seen = HashSet::new();
+        let mut quotes = HashSet::new();
+        let best = passages.first().map_or(0, |p| p.matched.count_ones());
+        let mut count = 0;
+        let mut capped = false;
+        for p in passages {
+            if count == limit || p.matched.count_ones() * 2 < best {
+                break;
+            }
+            let s = &self.reader.sources[&((p.uid >> 32) as u32)];
+            if seen.contains(&p.uid) {
+                continue;
+            }
+            let u = &self.units[&p.uid];
+            let mut row = quote(s, &p, u);
+            let mut context = if s.session() {
+                self.context(p.uid, &seen)
+            } else {
+                Vec::new()
+            };
+            let mut key = fingerprint(&u.body[p.range.clone()]);
+            for (_, turn) in &context {
+                key.push('\n');
+                key.push_str(&fingerprint(turn["text"].as_str().unwrap()));
+            }
+            if quotes.contains(&key) {
+                continue;
+            }
+            if !context.is_empty() {
+                row["context"] = Value::Array(context.iter().map(|(_, v)| v.clone()).collect());
+            }
+            let mut next = result.clone();
+            if !s.session() {
+                next["docs"][&s.id] = json!({"source":s.path,"version":s.version});
+            }
+            if count == 0 {
+                let missing = self.focus.missing(p.matched);
+                next["coverage"] = if missing.is_empty() {
+                    "all_terms"
+                } else {
+                    "partial"
+                }
+                .into();
+                if !missing.is_empty() {
+                    next["missing"] = json!(missing);
+                }
+            }
+            next["hits"].as_array_mut().unwrap().push(row);
+            // Reserve the truncation flag even when the last quote fills the packet.
+            next["budget_limited"] = true.into();
+            if serde_json::to_vec(&next)?.len() > bytes {
+                capped = true;
+                // Drop the earlier question before dropping a later correction.
+                while !context.is_empty() && serde_json::to_vec(&next)?.len() > bytes {
+                    context.remove(0);
+                    let hit = &mut next["hits"][count];
+                    if context.is_empty() {
+                        hit.as_object_mut().unwrap().remove("context");
+                    } else {
+                        hit["context"].as_array_mut().unwrap().remove(0);
+                    }
+                }
+                if serde_json::to_vec(&next)?.len() > bytes {
+                    if count == 0 {
+                        result["coverage"] = "budget".into();
+                    }
+                    break;
+                }
+            }
+            result = next;
+            count += 1;
+            seen.insert(p.uid);
+            quotes.insert(key);
+            seen.extend(context.into_iter().map(|(id, _)| id));
+        }
+        if capped {
+            result["budget_limited"] = true.into();
+        } else {
+            result.as_object_mut().unwrap().remove("budget_limited");
+        }
+        Ok(result)
+    }
+}

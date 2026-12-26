@@ -83,7 +83,7 @@ fn read_only_mcp_survives_bad_input_and_refreshes_while_connected() {
     c.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
     let tools = c.rpc("tools/list", json!({}));
     let tools = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 8);
+    assert_eq!(tools.len(), 9);
     assert!(
         tools
             .iter()
@@ -111,6 +111,17 @@ fn read_only_mcp_survives_bad_input_and_refreshes_while_connected() {
     let before = fs::read(&database).unwrap();
     let hits = c.call("library_search", json!({"query":"stale"}));
     assert_eq!(hits["hits"][0]["text"], "Stale signal");
+    let response = c.rpc(
+        "tools/call",
+        json!({"name":"retrieve","arguments":{"query":"stale signal"}}),
+    );
+    let packet = &response["result"]["structuredContent"];
+    assert_eq!(packet["coverage"], "all_terms");
+    assert_eq!(response["result"]["content"][0]["text"], packet.to_string());
+    assert_eq!(
+        packet["hits"],
+        cli(root, &["retrieve", "stale signal"])["hits"]
+    );
     let doc = hits["hits"][0]["doc"].clone();
     assert_eq!(
         c.call("library_read", json!({"doc":doc}))["text"],
@@ -126,6 +137,13 @@ fn read_only_mcp_survives_bad_input_and_refreshes_while_connected() {
     assert!(before == fs::read(&database).unwrap());
     fs::write(&file, "Fresh signal").unwrap();
     cli(root, &["ingest", file.to_str().unwrap()]);
+    let updated = c.call("retrieve", json!({"query":"fresh signal"}));
+    assert_ne!(updated["generation"], packet["generation"]);
+    assert_eq!(updated["hits"][0]["text"], "Fresh signal");
+    assert_eq!(
+        c.call("retrieve", json!({"query":"stale"}))["coverage"],
+        "none"
+    );
     assert_eq!(
         c.call("library_search", json!({"query":"stale"}))["hits"],
         json!([])
