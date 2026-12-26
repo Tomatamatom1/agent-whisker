@@ -121,7 +121,7 @@ fn collection(name: &'static str) -> Command {
 
 pub fn cli() -> Command {
     Command::new("agent-whisker")
-        .about("Local English retrieval for documents and coding sessions, powered by DuckDB")
+        .about("Local Chinese and English retrieval for documents and coding sessions, powered by DuckDB")
         .version(env!("CARGO_PKG_VERSION"))
         .subcommand_required(true)
         .arg_required_else_help(true)
@@ -191,7 +191,8 @@ pub fn cli() -> Command {
         )
         .subcommand(
             Command::new("index")
-                .about("Inspect or rebuild the English index")
+                .about("Inspect, upgrade or repair the search index")
+                .subcommand(Command::new("upgrade").about("Add Chinese search to stored text in place"))
                 .subcommand(Command::new("repair"))
                 .subcommand(Command::new("status")),
         )

@@ -1,4 +1,4 @@
-"""Bundle the local Rust build, two synthetic samples and dependency notices."""
+"""Bundle the local Rust build, sample material and dependency notices."""
 import hashlib
 import json
 import platform
@@ -62,6 +62,8 @@ def main():
                                          "timestamp": "2026-04-12T12:00:00Z",
                                          "message": {"role": role, "content": text}}) + "\n")
         shutil.copy2(ROOT / "evals/library/corpus/architecture.md", stage / "examples/handbook.md")
+        (stage / "examples/guide.md").write_text(
+            "# 海棠项目\n\n海棠AW714部署超時為 17 秒。\n", encoding="utf-8")
         (stage / "NOTICES.txt").write_text(notices(metadata), encoding="utf-8")
         (stage / "START.md").write_text("""# agent-whisker
 
@@ -71,7 +73,8 @@ Open a terminal in this directory. These examples use a temporary database and s
 ```sh
 export AGENT_WHISKER_HOME="$(mktemp -d)"
 ./agent-whisker init
-./agent-whisker ingest examples/handbook.md
+./agent-whisker ingest examples/handbook.md examples/guide.md
+./agent-whisker retrieve "海棠AW714部署超时" --json
 ./agent-whisker search "shell probes"
 ./agent-whisker sessions sync --harness claude --root examples/claude
 ./agent-whisker retrieve "bicycle chain" --json
@@ -83,6 +86,9 @@ For a permanent collection, unset `AGENT_WHISKER_HOME` and run `./agent-whisker 
 Use the absolute path to the binary with argument `mcp` for a read-only stdio server.
 要建立持久库，取消设置 `AGENT_WHISKER_HOME`，再运行一次 `./agent-whisker init`。
 在 MCP 客户端中指定二进制的绝对路径和参数 `mcp` 即可启动只读服务。
+
+For older native databases, run `./agent-whisker index upgrade` once to enable Chinese search.
+已有 Rust 版库运行一次 `./agent-whisker index upgrade` 即可从留存文本补齐中文索引。
 
 ## pi Codemode
 

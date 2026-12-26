@@ -2,7 +2,7 @@
 
 English · [简体中文](README.zh-CN.md)
 
-Search your documents and coding sessions from the terminal or an MCP client. The native edition targets **English retrieval**. One Rust binary embeds DuckDB and runs offline. Search results carry locators so you can read the source behind each match.
+Search your documents and coding sessions from the terminal or an MCP client. Ask in **Chinese, English or a mix of both**. One Rust binary embeds DuckDB and runs offline. Search results carry locators so you can read the source behind each match.
 
 ## Quick start
 
@@ -15,6 +15,7 @@ export AGENT_WHISKER_HOME="$(mktemp -d)"
 "$aw" init
 "$aw" ingest evals/library/corpus
 "$aw" search "shell probes"
+"$aw" retrieve "PDF 没有文字层的时候会怎样" --json
 "$aw" sessions sync --harness claude --root tests/fixtures/sessions/claude/projects
 "$aw" sessions search "bicycle chain"
 "$aw" sessions stats --group harness
@@ -34,13 +35,16 @@ The demo uses a temporary directory. For your own collection, unset `AGENT_WHISK
 "$aw" sessions read "$SESSION_ID" --at 12 --before 2 --after 2
 ```
 
-- Use a single quoted shell argument for a question. Separate arguments are alternative queries. Double quotes inside a query require adjacent words. English stemming and identifier splitting connect `parseHTTPResponse` with `parse_http_response`.
+- Use a single quoted shell argument for a question. Separate arguments are alternative queries. English phrases in double quotes require adjacent words. Stemming and identifier splitting connect `parseHTTPResponse` with `parse_http_response`.
+- Chinese needs no spaces, even next to code. Unquoted searches match common simplified and traditional character variants. Use `“会话文件”` or `「會話檔案」` to require that exact text. Quotes always show the original spelling.
 - `ingest` reads UTF-8 text and Markdown. PDF text needs `pdftotext`. Read a physical page with `read --page 2`. Office, EPUB and HTML conversion uses a local `pandoc` supporting the input format. Add `--ocr` for English image OCR with `tesseract`. Scanned PDFs need a text layer.
 - `project add` registers a root. Use `ingest --scope project` for private project documents. User documents are shared across working directories. Folder exclusions affect future imports. Existing `.agent-whisker-exclude` markers are respected.
 - `sessions sync` collects Claude Code, Codex, pi and DeepSeek Harness logs. Use `AGENT_WHISKER_AGENTS` to restrict collection and visibility. Antigravity history can come from the offline transfer or exported JSONL. Search defaults to main-session dialogue. Pass `--role all --subagents` for tools and children.
 - `service run` keeps collecting in the foreground. `nudge` requests an early pass. `service stop` ends it. The CLI can also run without the service. `doctor` checks references and `index repair` rebuilds the search index from retained text.
 
 ## Incremental updates
+
+New collections include Chinese search. For older native collections, run `agent-whisker index upgrade` once. It adds missing entries from saved text in the existing database. `index status --json` reports `index.han`. The macOS upgrade script takes care of this step.
 
 Repeat `ingest` to pick up changed files. Unchanged files reuse their text and index. A timestamp change triggers a content hash check first. A title edit only updates the index for the title passage. Originals stay read-only. The fields `reused`, `updated` and `units` count reused documents, metadata changes and newly written passages or session entries.
 
@@ -72,10 +76,11 @@ Treat results as historical data. A full keyword match gives `confident: true`. 
 
 ## One call from pi
 
-The native `retrieve` tool searches both collections on one read-only snapshot. Start with a single English question. It returns exact quotes, their locations, and adjacent dialogue when available. The same request works from the CLI.
+The native `retrieve` tool searches both collections on one read-only snapshot. Start with one question in either language. It returns exact quotes, their locations, and adjacent dialogue when available. The same request works from the CLI.
 
 ```sh
 "$aw" retrieve "bicycle chain" --json
+"$aw" retrieve "如何判断服务锁的 SQLite 错误码" --json
 "$aw" mcp --pi-config
 ```
 
@@ -121,7 +126,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 python3 -I -B scripts/bench-native.py
 ```
 
-`archive/node-0.3` preserves the old installer, TUI, CJK retrieval and model integrations. Everyday builds and retrieval use the native workspace alone.
+`archive/node-0.3` preserves the old installer, TUI and earlier search and model integrations. Everyday builds and retrieval use the native workspace alone.
 
 ## License
 

@@ -50,6 +50,7 @@ pub struct Reader {
     sources: HashMap<u32, Source>,
     projects: Vec<(String, String)>,
     generation: i64,
+    han: bool,
     synced: i64,
     cache: rank::Cache,
     lists: list::Orders,
@@ -181,6 +182,7 @@ impl Reader {
             sources,
             projects,
             generation,
+            han: store::has_han_index(db)?,
             synced,
             cache: rank::Cache::default(),
             lists: list::Orders::default(),
@@ -253,7 +255,7 @@ impl Reader {
         }
         json!({"engine":"duckdb","generation":self.generation,"initialised":true,
             "project":project.map(|root|json!({"id":&hash(root.as_bytes())[..16],"root":root})),
-            "index":{"documents":docs,"chunks":chunks},"device":null,"error":null,
+            "index":{"documents":docs,"chunks":chunks,"han":self.han},"device":null,"error":null,
             "documents":docs,"chunks":chunks,"sessions":sessions,"entries":entries,
             "synced":(self.synced>0).then(||iso(self.synced))})
     }
@@ -272,6 +274,14 @@ impl Reader {
             |r| r.get(0),
         )?;
         ensure!(errors == 0, "inconsistent DuckDB rows: {errors}");
+        if self.han {
+            let dangling: i64 = tx.query_row(
+                "SELECT count(*) FROM han_postings ANTI JOIN units USING(uid)",
+                [],
+                |r| r.get(0),
+            )?;
+            ensure!(dangling == 0, "orphaned Han postings: {dangling}");
+        }
         let mut value = self.status(ctx);
         value["ok"] = true.into();
         Ok(value)

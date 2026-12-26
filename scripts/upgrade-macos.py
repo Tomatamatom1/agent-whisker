@@ -81,8 +81,18 @@ def main():
             time.sleep(.1)
         raise RuntimeError("The previous service did not stop")
 
+    def update_index(status):
+        if status.get("index", {}).get("han") is False:
+            print("Adding Chinese search from retained text in the existing database.", flush=True)
+            # A large collection can take longer than a startup check.
+            subprocess.run([target, "--home", data, "index", "upgrade", "--json"], check=True)
+            status = ready()
+            if not status["index"]["han"] or not cli("doctor")["ok"]:
+                raise RuntimeError("Index upgrade check failed")
+        return status
+
     if filecmp.cmp(candidate, target, shallow=False):
-        print("Already installed, generation", ready()["generation"])
+        print("Already installed, generation", update_index(ready())["generation"])
         return
     # Keep the candidate safe even if it is the rollback binary itself.
     with tempfile.TemporaryDirectory(dir=target.parent, prefix=".upgrade-") as stage:
@@ -103,6 +113,7 @@ def main():
             check("/bin/launchctl", "bootstrap", domain, plist)
             ready()
             raise
+    current = update_index(current)
     print("Upgraded in place. Generation", current["generation"], "Previous binary", backup)
 
 

@@ -2,7 +2,7 @@
 
 [Quick start](../README.md#quick-start) · English · [简体中文](native.zh-CN.md)
 
-Rust owns the English retrieval path from ingestion to the CLI and MCP responses. DuckDB is the sole storage and query engine. The binary runs without Node, an extension download or a model server. The [Node architecture](../archive/node-0.3/docs/architecture.md) documents the older distribution.
+Rust owns Chinese, mixed and English retrieval from ingestion to the CLI and MCP responses. DuckDB is the sole storage and query engine. The binary runs without Node, an extension download or a model server. The [Node architecture](../archive/node-0.3/docs/architecture.md) documents the older distribution.
 
 ## Boundaries
 
@@ -12,7 +12,7 @@ The design borrows three practices from Nana. A feature has one responsible modu
 | --- | --- | --- |
 | Launch arguments and protocol | [CLI](../crates/cli/src/commands.rs), [stdio](../crates/cli/src/mcp.rs) | Both use [the same tool definitions](../crates/core/src/tools.rs). A bad line or argument fails one call. A frame may contain up to 1 MiB. |
 | Text conversion | [Converters](../crates/cli/src/convert.rs) | Input comes over stdin. Each process gets its own working directory, a restricted environment, a 60 second limit and a 64 MiB output budget. |
-| English terms | [Tokenizer](../crates/core/src/english.rs) | Index and query use the same normalization and stemming. Quoted phrases are checked on retained text. |
+| Search terms | [Tokenizer](../crates/core/src/lexical.rs) | Index and query use the same normalization and stemming. Quoted phrases are checked on retained text. |
 | Session collection | [Discovery](../crates/core/src/ingest/sync.rs), [parsers](../crates/core/src/sessions.rs) | Skip unchanged files. A plain log resumes only after its saved prefix matches. A shorter parse or a different native ID leaves the earlier session readable. |
 | Transactions | [Local service](../crates/cli/src/local.rs), [store](../crates/core/src/store.rs) | The collector serializes scheduled and manual writes. Each read checks the generation in its transaction. |
 | Ranking and visibility | [Selection](../crates/core/src/query.rs), [ranking](../crates/core/src/query/rank.rs) | Apply scope, time, role and program filters before cutting off candidates. Only the current generation owns cached posting lists. |
@@ -31,9 +31,15 @@ Stop the service and wait for exit before backing up. Preserve `whisker.duckdb.w
 
 File ingestion checks path, scope and exclusions first. Unix file identity includes size, modification time, device, inode and status change time. Changed metadata prompts a source SHA-256 check. Matching bytes retain the document version and extracted text. Growing plain session logs verify their prior prefix before appending. Changed compressed logs are reparsed. Transferred logs reuse prior sizes and microsecond timestamps. Empty and truncated logs are remembered until they change again.
 
+Chinese indexing separates Han text from adjoining identifiers before applying the 96-byte Latin token limit. The [Han tokenizer](../crates/core/src/lexical/han.rs) stores single characters and overlapping pairs as integer keys in [han_postings](../crates/core/src/han.sql) in the same DuckDB file. Each character takes 21 bits. Queries split around common question words and downweight isolated characters. English length statistics exclude the extra keys.
+
+Unquoted queries fold common traditional forms using the OpenCC character table embedded by [zhhz](https://docs.rs/zhhz/0.8.2/zhhz/). This can conflate different meanings. It does not translate terms across languages or regions. A quoted phrase containing Han text must occur verbatim within one retained field, including punctuation and script. Results preserve original UTF-8 offsets. A phrase across two stored chunks can be missed.
+
+For an older native database, `index upgrade` reads active units and adds the Han table and missing Latin keys for mixed text in one transaction. It keeps the database file, source IDs, versions, original files and English postings. Reads continue on the previous generation until commit. `index status --json` reports `index.han`. Repeating a completed upgrade adds nothing. MCP never starts a migration. Use the new writer after upgrading. An older writer cannot maintain the Han table.
+
 The index batches postings in term order. English Snowball stems cover inflections. Each distinct keyword contributes once to coverage. Rare terms and identifiers such as `parseHTTPResponse` carry extra weight. BM25, headings and roles break coverage ties. Quoted phrases must occur in a single passage or entry. Use fixed-text grep for exact punctuation.
 
-For one query, `library_search` and `session_search` report weighted term coverage from 0 to 1 in `score`. A partial hit lists its `missing` words. This measures the indexed passage including applicable headings and titles, which can exceed the visible excerpt. With alternative queries, `score` is the reciprocal rank fusion score and `matched_queries` identifies contributing queries. Default session results allow three hits per session. A partial match can still be unrelated, especially if a question asks for information absent from the collection.
+For one query, `library_search` and `session_search` report weighted term coverage from 0 to 1 in `score`. For unquoted Chinese, adjacent matches can cover both characters of a missing pair. The pair still contributes to ranking when present. `missing` reports uncovered stretches of the question, so a result can be complete with a score below 1. This measures the indexed passage including applicable headings and titles, which can exceed the visible excerpt. With alternative queries, `score` is the reciprocal rank fusion score and `matched_queries` identifies contributing queries. Default session results allow three hits per session. A partial match can still be unrelated, especially if a question asks for information absent from the collection.
 
 For ranked results, copies with the same version hash, byte count and chunk count share a slot per passage. Filters and scoring apply first so a title can select a particular copy. Catalog and grep retain all visible paths.
 
@@ -47,12 +53,13 @@ With `library_catalog` and `count_by` set to `folder` or `both`, `limit` applies
 
 [Pi Codemode](https://docs.earendil.com/pi/latest/codemode) runs a script and passes its output to the model. [Pi's MCP adapter](https://docs.earendil.com/pi/latest/mcp) supplies the complete tool result to that script. The [example](../README.md#one-call-from-pi) needs one script and one nested `tools/call`. Its server description advertises the entry point before connection. A successful call provides identical data as `structuredContent` and JSON in `content[0].text`. Check `isError` before using it. The script returns only one copy.
 
-[Retrieval](../crates/core/src/query/retrieve.rs) refreshes the reader once. Each corpus ranks its own visible candidates. A [moving window](../crates/core/src/english/window.rs) compares weighted term coverage in retained text across both corpora, preferring exact forms over shared stems and shorter spans on ties. Generated summaries, tool inventories and assistant reports that reproduce query arguments receive lower priority. For questions about reasons, a related user exchange can follow the strongest evidence. Headings alone cannot establish a match. Quoted words must occur in order. Words containing digits, underscores, plus or hash signs act as required keys after normalization. A specific issue number also has to appear in the quote. Equally complete matches from both collections go near the top. Identical excerpts with the same context collapse after whitespace and case normalization.
+[Retrieval](../crates/core/src/query/retrieve.rs) refreshes the reader once. Each corpus ranks its own visible candidates. A [moving window](../crates/core/src/lexical/window.rs) compares weighted term coverage in retained text across both corpora, preferring exact forms over shared stems and shorter spans on ties. Generated summaries, tool inventories and assistant reports that reproduce query arguments receive lower priority. For questions about reasons, a related user exchange can follow the strongest evidence. Headings alone cannot establish a match. Quoted words must occur in order. Words containing digits, underscores, plus or hash signs act as required keys after normalization. A specific issue number also has to appear in the quote. Equally complete matches from both collections go near the top. Identical excerpts with the same context collapse after whitespace and case normalization.
 
 - `corpus` accepts `all`, `library` or `sessions`. The default searches visible documents and main-session dialogue, excluding automated notices. `project` limits both collections. `role`, `harness`, `subagents`, `since` and `until` imply sessions only. Set `subagents: true` to include child sessions. Child hits carry `subagent: true` and, when known, `parent`. Use `include_notices: true` for dialogue and reports received in a parent session, or `role: "all"` for tools as well. Both select sessions only. Check `searched.subagents` and `searched.notices` for the applied scope. `except_session` skips the specified session.
 - `generation` identifies the published snapshot. `searched` counts sources in scope. `synced` is the session sync timestamp when available. Document quotes use `doc`, `chunk` and a half-open UTF-8 byte range `[start,end)`. `docs` supplies the source and `version`. Session quotes use `session`, `at`, `offset`, `who` and `time`. Optional `context` entries share the session and respect all filters.
-- The reader can skip up to eight intervening tool events to find adjacent dialogue. It looks for common English correction cues in the following user message. This heuristic can miss later decisions. Compare speakers, dates and current sources before acting.
-- `coverage` describes the first quote. `all_terms` means all normalized query terms are visible. `partial` lists the `missing` terms. `none` means no eligible quote survived the bounded search. `budget` means the first result could not fit. These values do not establish factual accuracy or exhaustiveness.
+- The reader can skip up to eight intervening tool events to find adjacent dialogue. It looks for common English and Chinese correction cues in the following user message. This heuristic can miss later decisions. Compare speakers, dates and current sources before acting.
+- For Chinese questions, a nearby list or related passage can complete a rule. At most one supporting quote may follow an error identifier or alternate wording already visible in a top quote. `related_by` gives the shared text. The second passage must also match the original query in the same document.
+- `coverage` describes the first quote. `all_terms` means the quote covers all retained query terms, including Han characters covered by overlapping pairs. `partial` lists the `missing` terms. `none` means no eligible quote survived the bounded search. `budget` means the first result could not fit. These values do not establish factual accuracy or exhaustiveness.
 - `limit` defaults to six passages. `max_bytes` defaults to 4096 UTF-8 bytes for the compact JSON object including locators and context, excluding the transport wrapper and pi's script header. `budget_limited` signals omitted material due to this cap. The server exposes no script or SQL execution endpoint.
 
 ## Collection limits
@@ -64,16 +71,19 @@ With `library_catalog` and `count_by` set to `folder` or `both`, `limit` applies
 
 ## What fits in one answer
 
-The [benchmark](../scripts/bench-native.py) sends each of the 18 frozen English questions once to each native tool with default options. A success requires the full expected quote from a matching source in the visible text. For `retrieve` the benchmark compares every byte range with the source file. Bytes count the JSON that the script returns once. File paths can change the total.
+The [benchmark](../scripts/bench-native.py) uses 61 [frozen questions](../evals/library/README.md) over seven documents. Each question gets one call per tool with default options. A hit requires the entire expected quotation from the correct source in the returned text. Every `retrieve` range is checked byte for byte. Mean sizes count one compact JSON copy and depend on path length.
 
-| Tool | First hit | Anywhere in reply | Mean bytes | Answered questions per KiB |
-| --- | ---: | ---: | ---: | ---: |
-| `library_search` | 10/18 | 15/18 | 5,388 | 0.158 |
-| `retrieve` | 11/18 | 17/18 | 2,487 | 0.389 |
+| Query | Earlier `retrieve` anywhere | `library_search` anywhere | `retrieve` first | `retrieve` anywhere | Mean `retrieve` bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Chinese | 4/30 | 27/30 | 24/30 | 30/30 | 3,068 |
+| Mixed | 9/13 | 9/13 | 8/13 | 13/13 | 3,223 |
+| English | 17/18 | 15/18 | 11/18 | 17/18 | 2,487 |
 
-The new entry point recovered `q05` and `q57`. Both missed `q32`, an English question with Chinese evidence. On 100,000 synthetic session entries, 40 topic requests including repetitions took 2.78 ms median and 7.60 ms p95 over a persistent MCP connection. All 40 unique IDs ranked first. This excludes model generation and pi startup.
+The earlier binary was `ef299fe`. In development, precise Jieba segmentation returned 28/30 complete Chinese quotations. Overlapping pairs alone returned 27/30. The final approach combines pairs with question boundaries and evidence windows. It uses no segmentation model. Passage overlap at ranks 1/3/8 for `library_search` was 27/28/30 in Chinese, 8/11/11 mixed and 11/13/17 in English. Both Rust builds missed `q32`, an English query with Chinese evidence.
 
-The [offline integration test](../scripts/check-native-pi.mjs) ran with pi 1.12.0 and its scripted provider. The real QuickJS worker and MCP client issued one nested request, read a document and a historical correction, and returned a single JSON object. Autonomous model tool selection and real-world answer quality remain unmeasured.
+The [24 synthetic dialogue cases](../evals/dialogue/zh.jsonl) put each answer beside a competing message. All 24 expected sessions ranked first, with no explicitly excluded distractors. The benchmark verifies session offsets. These are development fixtures, so scores do not estimate recall on other collections.
+
+The [offline pi test](../scripts/check-native-pi.mjs) uses pi 1.12.0, its real QuickJS worker and a scripted provider. Each of the English and mixed requests used one nested MCP call to retrieve a document and a corrected exchange. Autonomous tool selection is outside this test.
 
 ```sh
 PI_PKG_DIR=/path/to/pi-coding-agent node scripts/check-native-pi.mjs
@@ -81,23 +91,17 @@ PI_PKG_DIR=/path/to/pi-coding-agent node scripts/check-native-pi.mjs
 
 ## Measurements
 
-On one Apple Silicon Mac, release build, 250 generated Claude-style logs with 400 short entries each. The archived Node baseline and current Rust run use the same 100,000 generated entries in isolated temporary homes. Times are wall-clock milliseconds. The CLI row includes process launch. MCP rows use a persistent stdio connection, with the local service running for the Rust measurements. The topic and frequent-term workloads repeat phrases.
+One Apple Silicon Mac, release build, persistent stdio MCP and local service. Each language used a separate temporary home with 100,000 short entries in 250 synthetic logs. The first pass covers 20 distinct topics after identifier searches. The second repeats those topics on the same connection. Times measure `retrieve` in milliseconds, excluding pi and model generation.
 
-| Workload | Node 0.3 p50 / p95 | Rust p50 / p95 |
-| --- | ---: | ---: |
-| CLI, 10 identifier searches | 97.94 / 100.06 | 36.31 / 38.12 |
-| MCP, 40 identifiers | 4.35 / 5.62 | 1.85 / 2.25 |
-| MCP, 40 topic queries | 23.68 / 26.06 | 2.45 / 6.91 |
-| MCP, 40 topics with a module name | 5.91 / 26.50 | 2.05 / 2.53 |
-| MCP, 20 frequent terms | 262.85 / 528.12 | 5.49 / 15.47 |
+| Corpus | Initial sync | Unchanged sync | First pass p50 / p95 | Repeat p50 / p95 | Identifier first hits |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Chinese | 1,643 | 29 | 5.00 / 6.00 | 1.80 / 2.13 | 40/40 |
+| English | 717 | 27 | 4.42 / 5.38 | 1.78 / 1.99 | 40/40 |
 
-Initial sync took 2,248 ms and 727 ms respectively. An unchanged scan took 124 ms and 31 ms. Both placed 40 of 40 exact identifiers first. Adding one entry to a 24,000-entry log took 41 ms median over ten native runs.
-
-On the [frozen questions](../evals/library/README.md), the 18 English queries had 11 first-place hits, 13 in the first three and 17 in the first eight. The [recorded Node baseline](../evals/library/baseline.json) had 9, 13 and 17. Both missed `q32`. The corpus includes Chinese evidence. These small, fixed tests measure passage overlap and synthetic latency, with no estimate of real-user recall.
+Appending one entry to a 24,000-entry log took 39 ms median over ten runs. A large collection with long passages and frequent terms can take substantially longer. For the archived Node comparison, add `--legacy` with its dependencies installed.
 
 ```sh
 cargo build --release --locked
-python3 -I -B scripts/bench-native.py --legacy
+python3 -I -B scripts/bench-native.py --library-only
+python3 -I -B scripts/bench-native.py --chinese-logs
 ```
-
-Omit `--legacy` to run the Rust measurements alone. The comparison requires the old Node dependencies. The data stays in temporary directories.

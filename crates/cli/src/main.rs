@@ -77,6 +77,7 @@ fn run(args: &ArgMatches) -> Result<Option<Value>> {
             execute(Op::Remove(arg(a, "doc").into(), op == "remove"))?
         }
         "index" if m.subcommand_name() == Some("repair") => execute(Op::Repair)?,
+        "index" if m.subcommand_name() == Some("upgrade") => execute(Op::Upgrade)?,
         "index" => execute(Op::Status)?,
         "ingest" => {
             let opts = DocumentOptions {

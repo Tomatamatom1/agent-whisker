@@ -2,7 +2,7 @@
 
 [English](README.md) · 简体中文
 
-在终端或 MCP 客户端里检索文档和编程会话。新版先专注**英文检索**，一个 Rust 可执行文件内嵌 DuckDB，离线运行。每条命中都带定位信息，可以回到原文核对。
+在终端或 MCP 客户端里检索文档和编程会话。支持**中文、英文和中英混排**。一个 Rust 可执行文件内嵌 DuckDB，离线运行。每条命中都带定位信息，可以回到原文核对。
 
 ## 快速上手
 
@@ -15,6 +15,7 @@ export AGENT_WHISKER_HOME="$(mktemp -d)"
 "$aw" init
 "$aw" ingest evals/library/corpus
 "$aw" search "shell probes"
+"$aw" retrieve "PDF 没有文字层的时候会怎样" --json
 "$aw" sessions sync --harness claude --root tests/fixtures/sessions/claude/projects
 "$aw" sessions search "bicycle chain"
 "$aw" sessions stats --group harness
@@ -34,13 +35,16 @@ export AGENT_WHISKER_HOME="$(mktemp -d)"
 "$aw" sessions read "$SESSION_ID" --at 12 --before 2 --after 2
 ```
 
-- 用引号把问题作为一个命令行参数传入。多个参数代表不同问法。查询内容里的双引号要求单词按顺序相邻。检索支持英文词干和代码标识符拆分，`parseHTTPResponse` 和 `parse_http_response` 可以互相匹配。
+- 用引号把问题作为一个命令行参数传入。多个参数代表不同问法。英文短语加双引号要求单词按顺序相邻。检索支持英文词干和代码标识符拆分，`parseHTTPResponse` 和 `parse_http_response` 可以互相匹配。
+- 中文与代码之间不用加空格。普通查询支持常见简繁字形互搜。用 `“会话文件”` 或 `「會話檔案」` 可要求原文逐字匹配。引文始终保留原始写法。
 - `ingest` 可直接读取 UTF-8 文本和 Markdown。PDF 文字层需要 `pdftotext`，可用 `read --page 2` 读第 2 页。Office 文件、EPUB 和 HTML 使用支持相应格式的本地 `pandoc` 转换。加 `--ocr` 可用 `tesseract` 识别图片中的英文。纯扫描 PDF 需要先补文字层。
 - 用 `project add` 注册项目根目录，通过 `ingest --scope project` 导入限本项目读取的文档。用户文档在各工作目录间共享。排除目录只影响后续导入。新版也会遵守现有的 `.agent-whisker-exclude` 标记。
 - `sessions sync` 采集 Claude Code、Codex、pi 和 DeepSeek Harness 日志。`AGENT_WHISKER_AGENTS` 可限制采集和显示的程序。Antigravity 历史可从旧库转存或从导出的 JSONL 导入。默认只搜索主会话对话。用 `--role all --subagents` 包含工具和子会话。
 - `service run` 在前台持续同步，`nudge` 提醒服务提前检查，`service stop` 停止服务。命令行也能独立工作。`doctor` 检查引用关系，`index repair` 从留存文本重建检索索引。
 
 ## 增量更新
+
+新库默认支持中文。已有 Rust 版数据库只需运行一次 `agent-whisker index upgrade`，直接在原库里用留存文本补齐索引。`index status --json` 中的 `index.han` 表示是否就绪。macOS 升级脚本会自动处理这一步。
 
 重复运行 `ingest` 即可导入变化的文件。文件没有变化时复用原文和索引。只有时间变化时先核对内容哈希。只改标题时更新标题所在段落的索引。原文件始终只读。返回的 `reused`、`updated`、`units` 分别表示复用正文的文件数、元数据变动的文件数、新写入的段落或会话条目数。
 
@@ -72,10 +76,11 @@ export AGENT_WHISKER_HOME="$(mktemp -d)"
 
 ## 在 pi 中调用一次
 
-原生工具 `retrieve` 在同一份只读快照中检索文档和会话。传入一个英文问题，就能拿到原文、出处以及可用的相邻对话。命令行也可以这样查询。
+原生工具 `retrieve` 在同一份只读快照中检索文档和会话。传入一个中文、英文或中英混排的问题，就能拿到原文、出处以及可用的相邻对话。命令行也可以这样查询。
 
 ```sh
 "$aw" retrieve "bicycle chain" --json
+"$aw" retrieve "如何判断服务锁的 SQLite 错误码" --json
 "$aw" mcp --pi-config
 ```
 
@@ -121,7 +126,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 python3 -I -B scripts/bench-native.py
 ```
 
-`archive/node-0.3` 保留旧安装器、TUI、中日韩检索和模型接入。日常构建和检索只需原生工作区。
+`archive/node-0.3` 保留旧安装器、TUI、旧版检索和模型接入。日常构建和检索只需原生工作区。
 
 ## 许可证
 

@@ -2,7 +2,11 @@ use super::{
     Args, Context, Notices, Reader, Selection, Tool, View, entry,
     rank::{Candidate, Frequencies, RRF_K},
 };
-use crate::{Source, Unit, english::Focus, iso, prefix};
+use crate::{
+    Source, Unit, iso,
+    lexical::{Focus, han},
+    prefix,
+};
 use anyhow::{Context as _, Result, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -18,6 +22,7 @@ struct Passage {
     weight: f64,
     example: bool,
     quality: f64,
+    related: Option<String>,
 }
 
 fn session_quote(uid: i64, unit: &Unit, range: Range<usize>) -> Value {
@@ -32,6 +37,11 @@ fn session_quote(uid: i64, unit: &Unit, range: Range<usize>) -> Value {
 
 fn followup(text: &str) -> bool {
     let start = prefix(text.trim_start(), 96).to_ascii_lowercase();
+    let start = if start.contains(han::is_han) {
+        han::fold(&start).into_owned()
+    } else {
+        start
+    };
     [
         "no,",
         "no.",
@@ -47,6 +57,20 @@ fn followup(text: &str) -> bool {
         "that was",
         "wait,",
         "scratch that",
+        "不对",
+        "不是",
+        "更正",
+        "纠正",
+        "改成",
+        "改为",
+        "别用",
+        "不要",
+        "先等等",
+        "等等",
+        "还是用",
+        "刚才说错",
+        "以这个为准",
+        "改用",
     ]
     .iter()
     .any(|p| start.starts_with(p))
@@ -116,6 +140,9 @@ fn quote(s: &Source, p: &Passage, u: &Unit) -> Value {
     let mut hit = json!({"doc":s.id,"chunk":p.uid as u32,
         "start":u.byte_start+p.range.start as u64, "end":u.byte_start+p.range.end as u64,
         "text":u.body[p.range.clone()]});
+    if let Some(term) = &p.related {
+        hit["related_by"] = term.clone().into();
+    }
     if s.pdf() {
         hit["page"] = (u.section + 1).into();
     }
@@ -167,7 +194,9 @@ impl View<'_> {
                 word.to_ascii_lowercase().as_str(),
                 "why" | "rationale" | "reason"
             )
-        });
+        }) || ["为什么", "为何", "原因", "理由", "為什麼", "為何"]
+            .iter()
+            .any(|s| raw.contains(s));
         let mut pool = Vec::new();
         let mut frequencies = Frequencies::default();
         let mut sessions = None;
@@ -176,7 +205,8 @@ impl View<'_> {
         if corpus != "sessions" {
             let sel = self.select(ctx, Tool::LibrarySearch, &args)?;
             result["searched"]["documents"] = sel.slots.len().into();
-            let (hits, freq) = self.candidates(slice::from_ref(&focus.query), &sel, depth, 6)?;
+            let cap = if focus.query.han { 12 } else { 6 };
+            let (hits, freq) = self.candidates(slice::from_ref(&focus.query), &sel, depth, cap)?;
             frequencies.merge(freq);
             pool.extend(hits);
         }
@@ -211,6 +241,9 @@ impl View<'_> {
         let quote_bytes = (bytes / 3).min(672).max(raw.len().min(bytes - 448));
         let units = self.passage_units(&pool)?;
         let mut passages = rerank(pool, &units, &focus, raw, quote_bytes)?;
+        if focus.query.han && limit >= 3 {
+            related_rule(&mut passages, &units, &focus, quote_bytes);
+        }
         // A decision often appears next to a user's constraint. Keep the
         // strongest quote first, then surface a related exchange if available.
         if why
@@ -294,12 +327,12 @@ fn query_example(quote: &str, raw: &str) -> bool {
     let Some((before, _)) = quote.split_once(raw.trim()) else {
         return false;
     };
-    let before = before.trim_end_matches([' ', '\t', '\'', '"', '\x60']);
+    let before = before.trim_end_matches([' ', '\t', '\'', '"', '`']);
     let Some(label) = before.strip_suffix([':', '=']) else {
         return false;
     };
     label
-        .trim_end_matches([' ', '\'', '"', '\x60'])
+        .trim_end_matches([' ', '\'', '"', '`'])
         .ends_with("query")
 }
 
@@ -317,7 +350,7 @@ fn rerank(
             continue;
         };
         let quality = c.score * RRF_K + 0.18 / (1.0 + w.span as f64 / 80.0)
-            - if u.body[w.range.clone()].trim_end().ends_with('?') {
+            - if u.body[w.range.clone()].trim_end().ends_with(['?', '？']) {
                 0.12
             } else {
                 0.0
@@ -337,6 +370,7 @@ fn rerank(
         };
         passages.push(Passage {
             uid: c.uid,
+            related: None,
             example: u.role == "assistant"
                 && focus.query.terms.len() >= 3
                 && query_example(&u.body[w.range.clone()], raw),
@@ -365,6 +399,77 @@ fn rerank(
         }
     }
     Ok(passages)
+}
+
+// A symptom and the rule explaining it can be several sections apart. Follow at
+// most one exact phrase inside the same document, using only loaded candidates.
+fn related_rule(
+    passages: &mut [Passage],
+    units: &HashMap<i64, Unit>,
+    focus: &Focus,
+    budget: usize,
+) {
+    let Some(first) = passages.first() else {
+        return;
+    };
+    if !units[&first.uid].role.is_empty() || focus.query.quoted() {
+        return;
+    }
+    for lead in passages
+        .iter()
+        .take(2)
+        .filter(|p| p.uid >> 32 == first.uid >> 32)
+    {
+        let quote = &units[&lead.uid].body[lead.range.clone()];
+        let mut clues = vec![];
+        for term in &focus.query.labels {
+            if han::starts(term) && term.chars().count() == 2 && !quote.contains(term) {
+                let mut expanded = term.clone();
+                expanded.insert(term.chars().next().unwrap().len_utf8(), '得');
+                if quote.contains(&expanded) {
+                    clues.push(expanded);
+                }
+            }
+        }
+        for code in prefix(quote, 160).split('`').skip(1).step_by(2) {
+            if code.len() >= 6
+                && code.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                && code.as_bytes().windows(2).any(|s| {
+                    s[0].is_ascii_lowercase() && (s[1].is_ascii_uppercase() || s[1] == b'_')
+                })
+                && !focus
+                    .query
+                    .labels
+                    .iter()
+                    .any(|s| s.eq_ignore_ascii_case(code))
+            {
+                clues.push(format!("`{code}`"));
+                break;
+            }
+        }
+        for clue in clues {
+            let best = passages
+                .iter()
+                .enumerate()
+                .skip(2)
+                .filter(|(_, p)| p.uid >> 32 == lead.uid >> 32 && p.matched != first.matched)
+                .filter_map(|(i, other)| {
+                    let body = &units[&other.uid].body;
+                    let at = body.find(&clue)?;
+                    let (distance, w) = focus.around(body, at..at + clue.len(), budget)?;
+                    (w.matched & lead.matched != 0).then_some((distance, i, w))
+                })
+                .min_by_key(|(gap, _, _)| *gap);
+            if let Some((_, i, w)) = best {
+                let target = &mut passages[i];
+                target.range = w.range;
+                target.matched = w.matched;
+                target.related = Some(clue);
+                passages[2..=i].rotate_right(1);
+                return;
+            }
+        }
+    }
 }
 
 struct Packet<'a> {
@@ -405,16 +510,35 @@ impl Packet<'_> {
         let mut seen = HashSet::new();
         let mut quotes = HashSet::new();
         let best = passages.first().map_or(0, |p| p.matched.count_ones());
+        let first = passages.first().map(|p| p.uid);
         let mut count = 0;
         let mut capped = false;
         for p in passages {
             if count == limit {
                 break;
             }
-            if p.matched.count_ones() * 2 < best {
+            let s = &self.reader.sources[&((p.uid >> 32) as u32)];
+            if let Some(clue) = &p.related
+                && !result["hits"].as_array().unwrap().iter().any(|hit| {
+                    hit["doc"] == s.id && hit["text"].as_str().is_some_and(|q| q.contains(clue))
+                })
+            {
                 continue;
             }
-            let s = &self.reader.sources[&((p.uid >> 32) as u32)];
+            if p.related.is_none() && p.matched.count_ones() * 2 < best {
+                let connected = self.focus.query.han
+                    && !s.session()
+                    && ((first
+                        .is_some_and(|uid| uid >> 32 == p.uid >> 32 && uid.abs_diff(p.uid) == 1)
+                        && p.matched.count_ones() >= 2)
+                        || (p.uid as u32 > 0
+                            && seen.contains(&(p.uid - 1))
+                            && self.units[&(p.uid - 1)].section == self.units[&p.uid].section
+                            && self.units[&p.uid].body.trim_start().starts_with("- ")));
+                if !connected {
+                    continue;
+                }
+            }
             if seen.contains(&p.uid) {
                 continue;
             }

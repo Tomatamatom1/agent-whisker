@@ -3,9 +3,9 @@ mod sync;
 
 use crate::{
     Source, Store, Unit,
-    english::Terms,
+    lexical::{IndexMode, Terms},
     prefix,
-    store::{delete_slots, load_sources, project_at, visit_units},
+    store::{delete_slots, has_han_index, load_sources, project_at, visit_units},
 };
 use anyhow::{Context, Result, bail, ensure};
 use chrono::Utc;
@@ -255,15 +255,27 @@ struct Posting {
 }
 
 struct Index<'a> {
+    mode: IndexMode,
+    added: usize,
     app: Appender<'a>,
     words: HashMap<String, Vec<Posting>>,
+    han_app: Option<Appender<'a>>,
+    han: HashMap<u64, Vec<Posting>>,
     rows: usize,
 }
 
 impl<'a> Index<'a> {
-    fn new(db: &'a Connection) -> Result<Self> {
+    fn new(db: &'a Connection, mode: IndexMode) -> Result<Self> {
         Ok(Self {
+            mode,
+            added: 0,
             app: db.appender("postings")?,
+            han_app: if mode == IndexMode::Legacy {
+                None
+            } else {
+                Some(db.appender("han_postings")?)
+            },
+            han: HashMap::new(),
             words: HashMap::new(),
             rows: 0,
         })
@@ -273,31 +285,35 @@ impl<'a> Index<'a> {
         if unit.role == "hidden" {
             return Ok(0);
         }
-        let mut terms = Terms::default();
-        terms.add(&unit.body, 1);
+        let mut fields = [(unit.body.as_str(), 1), ("", 2), ("", 3)];
         if !source.session() {
-            if !unit.heading.is_empty() {
-                terms.add(&unit.heading, 2);
-            }
+            fields[1].0 = &unit.heading;
             if uid as u32 == 0 {
-                terms.add(&source.title, 3);
+                fields[2].0 = &source.title;
             }
         } else if uid as u32 == 0
             && !source.title.is_empty()
             && !unit.body.starts_with(&source.title)
         {
-            terms.add(&source.title, 2);
+            fields[1].0 = &source.title;
         }
-        self.rows += terms.counts.len();
-        for (term, (tf, field)) in terms.counts {
-            self.words.entry(term).or_default().push(Posting {
-                uid,
-                tf,
-                field,
-                length: terms.length.max(1),
-                speaker: unit.speaker(),
-                ts: unit.ts_ms,
-            });
+        let terms = Terms::collect(&fields, self.mode);
+        let n = terms.counts.len() + terms.han.len();
+        self.added += n;
+        self.rows += n;
+        let posting = |(tf, field)| Posting {
+            uid,
+            tf,
+            field,
+            length: terms.length.max(1),
+            speaker: unit.speaker(),
+            ts: unit.ts_ms,
+        };
+        for (term, hit) in terms.counts {
+            self.words.entry(term).or_default().push(posting(hit));
+        }
+        for (code, hit) in terms.han {
+            self.han.entry(code).or_default().push(posting(hit));
         }
         if self.rows >= 500_000 {
             self.flush()?;
@@ -306,17 +322,27 @@ impl<'a> Index<'a> {
     }
 
     fn flush(&mut self) -> Result<()> {
-        let mut sorted = self.words.drain().collect::<Vec<_>>();
+        Self::flush_terms(&mut self.app, &mut self.words)?;
+        if let Some(app) = &mut self.han_app {
+            Self::flush_terms(app, &mut self.han)?;
+        }
+        self.rows = 0;
+        Ok(())
+    }
+    fn flush_terms<K: Ord + duckdb::ToSql>(
+        app: &mut Appender<'_>,
+        words: &mut HashMap<K, Vec<Posting>>,
+    ) -> Result<()> {
+        let mut sorted = words.drain().collect::<Vec<_>>();
         sorted.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         for (term, list) in sorted {
             for p in list {
-                self.app.append_row(params![
+                app.append_row(params![
                     term, p.uid, p.tf, p.length, p.field, p.speaker, p.ts
                 ])?;
             }
         }
-        self.rows = 0;
-        self.app.flush()?;
+        app.flush()?;
         Ok(())
     }
 }
@@ -345,7 +371,14 @@ impl<'a> Batch<'a> {
         Ok(Self {
             records: db.appender("sources")?,
             units: db.appender("units")?,
-            index: Index::new(db)?,
+            index: Index::new(
+                db,
+                if has_han_index(db)? {
+                    IndexMode::Current
+                } else {
+                    IndexMode::Legacy
+                },
+            )?,
             next: max + 1,
             old,
             seen: HashSet::new(),
@@ -471,6 +504,9 @@ impl<'a> Batch<'a> {
                 crate::store::unit_row,
             )?;
             db.execute("DELETE FROM postings WHERE uid=?", [uid])?;
+            if self.index.han_app.is_some() {
+                db.execute("DELETE FROM han_postings WHERE uid=?", [uid])?;
+            }
             self.index.add(
                 &Source {
                     title: title.clone(),
@@ -706,11 +742,31 @@ impl Store {
         })
     }
 
+    pub fn upgrade_index(&self) -> Result<usize> {
+        self.index_stored(true)
+    }
+
     pub fn rebuild(&self) -> Result<usize> {
+        self.index_stored(false)
+    }
+
+    fn index_stored(&self, upgrade: bool) -> Result<usize> {
         self.write(|db| {
+            let current = has_han_index(db)?;
+            if upgrade && current {
+                return Ok((0, false));
+            }
             let sources = load_sources(db, true)?;
-            db.execute_batch("DELETE FROM postings")?;
-            let mut index = Index::new(db)?;
+            if !current {
+                db.execute_batch(include_str!("han.sql"))?;
+            }
+            let mode = if upgrade {
+                IndexMode::Supplement
+            } else {
+                db.execute_batch("DELETE FROM postings; DELETE FROM han_postings")?;
+                IndexMode::Current
+            };
+            let mut index = Index::new(db, mode)?;
             let mut count = 0;
             let mut ordered = sources.values().collect::<Vec<_>>();
             ordered.sort_unstable_by_key(|s| s.slot);
@@ -720,7 +776,7 @@ impl Store {
                 Ok(())
             })?;
             index.flush()?;
-            Ok((count, true))
+            Ok((if upgrade { index.added } else { count }, true))
         })
     }
 }

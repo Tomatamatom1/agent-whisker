@@ -56,6 +56,7 @@ pub enum Operation {
     Exclude(PathBuf, bool),
     Remove(String, bool),
     Repair,
+    Upgrade,
     Ingest(Vec<PathBuf>, DocumentOptions, bool),
     Sync(Vec<SessionRoot>),
     Forget(String),
@@ -156,6 +157,7 @@ impl Client {
                 json!({"doc":doc,"action":if remove {"remove"} else {"restore"}})
             }
             Repair => json!({"indexed":store.rebuild()?}),
+            Upgrade => json!({"added_postings":store.upgrade_index()?}),
             Ingest(paths, opts, ocr) => {
                 json!(store.ingest_with(&paths, &opts, Some(&convert::Local { ocr }))?)
             }

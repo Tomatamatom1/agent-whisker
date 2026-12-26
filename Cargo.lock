@@ -36,6 +36,7 @@ dependencies = [
  "tempfile",
  "unicode-normalization",
  "walkdir",
+ "zhhz",
  "zstd",
 ]
 
@@ -1420,6 +1421,17 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "zhhz"
+version = "0.8.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "792bab37bb3235bec4655690863ca150bca3f65251ed968f11ee700874ce921f"
+dependencies = [
+ "anyhow",
+ "memchr",
+ "serde_json",
 ]
 
 [[package]]

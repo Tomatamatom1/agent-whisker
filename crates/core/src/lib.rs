@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
-mod english;
 mod ingest;
+mod lexical;
 mod query;
 mod sessions;
 mod store;

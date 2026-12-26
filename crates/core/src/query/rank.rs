@@ -1,8 +1,7 @@
 use super::{Args, Selection, Tool, View, entry, metadata, store::unit_row};
 use crate::{
-    Unit,
-    english::{Query, excerpt},
-    iso,
+    Unit, iso,
+    lexical::{Focus, Query, excerpt, han},
 };
 use anyhow::{Context, Result, ensure};
 use duckdb::{Connection, params_from_iter};
@@ -30,6 +29,36 @@ pub(super) struct Cache {
 
 fn slots(n: usize) -> String {
     std::iter::repeat_n("?", n).collect::<Vec<_>>().join(",")
+}
+
+// Equality filters let DuckDB skip sorted row groups independently for each key.
+fn load_postings<K: duckdb::ToSql>(
+    db: &Connection,
+    table: &str,
+    keys: &mut [(K, &mut Vec<Posting>)],
+) -> Result<()> {
+    for batch in keys.chunks_mut(16) {
+        let sql = (0..batch.len())
+            .map(|i| {
+                format!("SELECT {i},uid,tf,words,field,speaker,ts_ms FROM {table} WHERE term=?")
+            })
+            .collect::<Vec<_>>()
+            .join(" UNION ALL ");
+        let mut stmt = db.prepare_cached(&sql)?;
+        let mut rows = stmt.query(params_from_iter(batch.iter().map(|(key, _)| key)))?;
+        while let Some(row) = rows.next()? {
+            let i: u32 = row.get(0)?;
+            batch[i as usize].1.push(Posting {
+                uid: row.get(1)?,
+                tf: row.get(2)?,
+                words: row.get(3)?,
+                field: row.get(4)?,
+                speaker: row.get(5)?,
+                ts: row.get(6)?,
+            });
+        }
+    }
+    Ok(())
 }
 
 impl Cache {
@@ -64,26 +93,17 @@ impl Cache {
         if missing.is_empty() {
             return Ok(result);
         }
-        let sql = format!(
-            "SELECT term,uid,tf,words,field,speaker,ts_ms FROM postings WHERE term IN ({})",
-            slots(missing.len())
-        );
-        let mut stmt = db.prepare_cached(&sql)?;
-        let mut rows = stmt.query(params_from_iter(missing.keys()))?;
-        while let Some(row) = rows.next()? {
-            let term = row.get::<_, String>(0)?;
-            missing
-                .get_mut(&term)
-                .context("unexpected term")?
-                .push(Posting {
-                    uid: row.get(1)?,
-                    tf: row.get(2)?,
-                    words: row.get(3)?,
-                    field: row.get(4)?,
-                    speaker: row.get(5)?,
-                    ts: row.get(6)?,
-                });
+        let mut chinese = Vec::new();
+        let mut words = Vec::new();
+        for (key, hits) in &mut missing {
+            if han::starts(key) {
+                chinese.push((han::key(key), hits));
+            } else {
+                words.push((key, hits));
+            }
         }
+        load_postings(db, "postings", &mut words)?;
+        load_postings(db, "han_postings", &mut chinese)?;
         for (key, list) in missing {
             let list = Rc::new(list);
             if list.len() <= BUDGET {
@@ -144,7 +164,8 @@ pub(super) struct Candidate {
     matched: u64,
     weight: f64,
     ts: i64,
-    full: bool,
+    all_keys: bool,
+    covered: bool,
     queries: Vec<usize>,
 }
 
@@ -295,6 +316,10 @@ impl View<'_> {
         depth: usize,
         cap: usize,
     ) -> Result<(Vec<Candidate>, Frequencies)> {
+        ensure!(
+            self.han || !queries.iter().any(|q| q.han),
+            "Chinese search requires a one-time index upgrade. Run agent-whisker index upgrade"
+        );
         let (n, words) = sel.slots.iter().fold((0u64, 0u64), |(n, w), slot| {
             let s = &self.sources[slot];
             (n + u64::from(s.total), w + s.words)
@@ -334,22 +359,21 @@ impl View<'_> {
             let mut position = 0;
             let mut found = 0;
             for page in ranked.chunks(128) {
-                let bodies = if !query.phrases.is_empty() {
+                let bodies = if query.quoted() {
                     self.bodies(&page.iter().map(|(id, _)| *id).collect::<Vec<_>>())?
                 } else {
                     HashMap::new()
                 };
                 for (uid, score) in page {
                     let slot = (uid >> 32) as u32;
-                    if !query.phrases.is_empty() {
+                    if query.quoted() {
                         let u = bodies.get(uid).context("index refers to a missing unit")?;
-                        let title = &self.sources[&slot].title;
-                        let heading = if *uid as u32 == 0 {
-                            format!("{} {}", u.heading, title)
+                        let title = if *uid as u32 == 0 {
+                            &self.sources[&slot].title
                         } else {
-                            u.heading.clone()
+                            ""
                         };
-                        if !query.accepts(&u.body, &heading) {
+                        if !query.accepts([&u.body, &u.heading, title]) {
                             continue;
                         }
                     }
@@ -361,7 +385,8 @@ impl View<'_> {
                     hit.uid = *uid;
                     hit.score += 1.0 / (RRF_K + position as f64);
                     hit.ts = score.ts;
-                    hit.full |= score.matched.count_ones() as usize == query.terms.len();
+                    hit.all_keys |= score.matched.count_ones() as usize == query.terms.len();
+                    hit.covered |= query.complete(score.matched);
                     hit.matched = score.matched;
                     hit.weight = score.weight;
                     hit.queries.push(qno);
@@ -377,8 +402,8 @@ impl View<'_> {
         }
         let mut order = fused.into_values().collect::<Vec<_>>();
         order.sort_unstable_by(|a, b| {
-            b.full
-                .cmp(&a.full)
+            b.all_keys
+                .cmp(&a.all_keys)
                 .then_with(|| b.score.total_cmp(&a.score))
                 .then_with(|| b.ts.cmp(&a.ts))
                 .then_with(|| a.uid.cmp(&b.uid))
@@ -387,11 +412,9 @@ impl View<'_> {
     }
 
     pub(super) fn search(&mut self, tool: Tool, args: &Args, sel: &Selection) -> Result<Value> {
-        let mut queries = args
-            .query
-            .iter()
-            .chain(&args.queries)
-            .chain(&args.question)
+        let mut raw = args.query.iter().chain(&args.queries).chain(&args.question);
+        let mut queries = raw
+            .clone()
             .map(|q| Query::parse(q))
             .collect::<Result<Vec<_>>>()?;
         ensure!(!queries.is_empty(), "provide query or queries");
@@ -417,6 +440,13 @@ impl View<'_> {
         if queries.len() == 1 {
             queries[0].prioritize_excerpt(&weights);
         }
+        let preview = if budget > 6 && queries.len() == 1 && queries[0].han {
+            let mut f = Focus::new(raw.next().context("missing query")?, queries[0].clone());
+            f.weights = weights;
+            Some(f)
+        } else {
+            None
+        };
         let mut keep = self.quota(cap, if grouped { limit } else { usize::MAX });
         order.retain(|c| keep(c.uid));
         if !grouped {
@@ -451,7 +481,7 @@ impl View<'_> {
                 row["page"] = (u.section + 1).into();
             }
             let score = if queries.len() == 1 {
-                if !candidate.full {
+                if !candidate.covered {
                     row["missing"] = json!(queries[0].missing(candidate.matched));
                 }
                 candidate.weight / possible
@@ -460,14 +490,29 @@ impl View<'_> {
             };
             row["score"] = json!((score * 1e6).round() / 1e6);
             if budget > 0 {
-                row["text"] = excerpt(&u.body, &queries, budget).into();
+                row["text"] = if u.body.len() > budget
+                    && let Some(w) = preview.as_ref().and_then(|f| f.locate(&u.body, budget - 6))
+                {
+                    let mut text = String::new();
+                    if w.range.start > 0 {
+                        text.push('…');
+                    }
+                    text.push_str(&u.body[w.range.clone()]);
+                    if w.range.end < u.body.len() {
+                        text.push('…');
+                    }
+                    text
+                } else {
+                    excerpt(&u.body, &queries, budget)
+                }
+                .into();
             }
             if queries.len() > 1 {
                 row["matched_queries"] = json!(candidate.queries);
             }
             hits.push(row);
         }
-        let mut out = json!({"confident":order.first().is_some_and(|c|c.full)});
+        let mut out = json!({"confident":order.first().is_some_and(|c|c.covered)});
         if tool.sessions() {
             out["synced"] = json!((self.synced > 0).then(|| iso(self.synced)));
         }

@@ -84,6 +84,14 @@ fn check(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn has_han_index(db: &Connection) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM duckdb_tables() WHERE schema_name='main' AND table_name='han_postings')",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
 impl Store {
     pub fn new(home: impl Into<PathBuf>) -> Result<Self> {
         let home = home.into();
@@ -190,6 +198,7 @@ impl Store {
         let next = stage.path().join(FILE);
         let db = connect(&next, AccessMode::ReadWrite)?;
         db.execute_batch(include_str!("schema.sql"))?;
+        db.execute_batch(include_str!("han.sql"))?;
         db.execute_batch("UPDATE metadata SET generation=1; CHECKPOINT")?;
         db.close().map_err(|(_, e)| e)?;
         ensure!(
@@ -326,6 +335,11 @@ pub(crate) fn delete_slots(db: &Connection, slots: &[u32], keep_versions: bool) 
     app.flush()?;
     drop(app);
     db.execute_batch("DELETE FROM postings WHERE (uid >> 32) IN (SELECT slot FROM obsolete)")?;
+    if has_han_index(db)? {
+        db.execute_batch(
+            "DELETE FROM han_postings WHERE (uid >> 32) IN (SELECT slot FROM obsolete)",
+        )?;
+    }
     if keep_versions {
         db.execute_batch(
             "UPDATE sources SET active=false WHERE slot IN (SELECT slot FROM obsolete)",
