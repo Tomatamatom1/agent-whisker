@@ -16,6 +16,122 @@ fn fixture(root: &Path) -> Result<(Store, Context)> {
 }
 
 #[test]
+fn grep_preserves_display_order_counts_and_lines_across_storage_ranges() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (store, ctx) = fixture(tmp.path())?;
+    let file = tmp.path().join("records.jsonl");
+    let doc = |id: &str, kind: &str, time: i64, text: &str| {
+        json!({"type":"document","id":id,"scope":"user","path":format!("{id}.md"),
+            "title":"Demo","kind":kind,"version":"v1","time":time,"text":text})
+    };
+    let records = [
+        json!({"type":"whisker","format":1}),
+        doc("d_old", "note", 1, "target\n"),
+        doc("d_other", "web", 4, "target\n"),
+        doc(
+            "d_new",
+            "note",
+            3,
+            "before\r\ntarget\r\nafter\r\ntarget\r\n",
+        ),
+        doc(
+            "d_long",
+            "note",
+            2,
+            &format!(
+                "{}target\n{}crossboundary",
+                "# a\n".repeat(16_385),
+                "x".repeat(2044)
+            ),
+        ),
+        json!({"type":"complete","records":4}),
+    ];
+    fs::write(&file, records.map(|r| r.to_string()).join("\n"))?;
+    let report = store.import(&file)?;
+    let mut reader = store.reader()?;
+    let grep = |pattern: &str| json!({"pattern":pattern,"kind":"note","limit":2,"per_document":1,"context":1});
+    let rows = reader.call(&ctx, Tool::LibraryGrep, grep("^target$"))?;
+    assert_eq!(rows["count"], 4);
+    assert_eq!(rows["sources"], 3);
+    assert_eq!(rows["truncated"], true);
+    assert_eq!(rows["hits"][0]["doc"], "d_new");
+    assert_eq!(
+        rows["hits"][0]["context"],
+        json!(["before", "target", "after"])
+    );
+    assert_eq!(rows["hits"][1]["doc"], "d_long");
+    assert_eq!(rows["hits"][1]["line"], 16_386);
+    assert_eq!(
+        reader.call(&ctx, Tool::LibraryGrep, grep(r"\Atarget\z"))?,
+        rows
+    );
+    assert_eq!(
+        reader.call(&ctx, Tool::LibraryGrep, grep("crossboundary"))?["count"],
+        1
+    );
+    let groups = reader.call(
+        &ctx,
+        Tool::LibraryGrep,
+        json!({"pattern":"target","list":"documents","limit":2}),
+    )?;
+    assert_eq!(groups["hits"][0]["doc"], "d_other");
+    assert_eq!(groups["hits"][1]["count"], 2);
+    assert_eq!(store.rebuild()?, report.units);
+    assert_eq!(
+        reader.call(&ctx, Tool::LibraryGrep, grep("^target$"))?,
+        rows
+    );
+    Ok(())
+}
+
+#[test]
+fn repeated_files_do_not_use_up_the_ranked_prefix_or_hide_a_title() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (store, ctx) = fixture(tmp.path())?;
+    let folder = tmp.path().join("docs");
+    fs::create_dir(&folder)?;
+    for i in 0..24 {
+        fs::write(
+            folder.join(format!("copy{i}.txt")),
+            "reciprocal rank benchmark",
+        )?;
+    }
+    fs::write(
+        folder.join("other.txt"),
+        "a different benchmark with reciprocal rank and many details",
+    )?;
+    store.ingest(&[folder], &DocumentOptions::default())?;
+    let mut reader = store.reader()?;
+    let query = "reciprocal rank";
+    let hits = reader.call(&ctx, Tool::LibrarySearch, json!({"query":query,"limit":2}))?;
+    let docs = hits["docs"].as_object().unwrap();
+    assert_eq!(docs.len(), 2);
+    assert_ne!(hits["hits"][0]["text"], hits["hits"][1]["text"]);
+    let grouped = reader.call(
+        &ctx,
+        Tool::LibrarySearch,
+        json!({"queries":[query,"benchmark"],"group":"document"}),
+    )?;
+    assert_eq!(grouped["documents"].as_array().unwrap().len(), 2);
+    let named = reader.call(&ctx, Tool::LibrarySearch, json!({"query":"copy19"}))?;
+    assert_eq!(
+        named["docs"][named["hits"][0]["doc"].as_str().unwrap()]["title"],
+        "copy19"
+    );
+    let packet = reader.call(
+        &ctx,
+        Tool::Retrieve,
+        json!({"query":query,"corpus":"library","limit":2}),
+    )?;
+    assert_eq!(packet["hits"].as_array().unwrap().len(), 2);
+    assert_eq!(packet["searched"]["documents"], 25);
+    let counts = reader.call(&ctx, Tool::LibraryGrep, json!({"pattern":query,"limit":0}))?;
+    assert_eq!(counts["count"], 25);
+    assert_eq!(counts["hits"], json!([]));
+    Ok(())
+}
+
+#[test]
 fn documents_have_stable_ids_versions_and_project_boundaries() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path().canonicalize()?;

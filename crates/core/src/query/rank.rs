@@ -112,7 +112,7 @@ fn rank(
     n: f64,
     avg: f64,
     depth: usize,
-    cap: usize,
+    mut keep: impl FnMut(i64) -> bool,
 ) -> Vec<(i64, Score)> {
     let mut scores = HashMap::<i64, Score>::new();
     let required = query.mandatory();
@@ -179,16 +179,12 @@ fn rank(
     if required.is_empty() && ranked.len() > depth * 4 {
         let cut = depth * 2;
         ranked.select_nth_unstable_by(cut, compare);
-        let mut per_source = HashMap::<i64, usize>::new();
-        let mut kept = 0;
-        for (uid, _) in &ranked[..cut] {
-            let used = per_source.entry(uid >> 32).or_default();
-            *used += 1;
-            if *used <= cap {
-                kept += 1;
-            }
-        }
-        if kept >= depth {
+        if ranked[..cut]
+            .iter()
+            .filter(|(uid, _)| keep(*uid))
+            .nth(depth - 1)
+            .is_some()
+        {
             ranked.truncate(cut);
         }
     }
@@ -197,6 +193,34 @@ fn rank(
 }
 
 impl View<'_> {
+    // Apply after visibility and scoring so a title can select its own copy.
+    // Non-hash legacy versions (e.g. "v1") are only meaningful within a file.
+    fn quota(&self, cap: usize, max_sources: usize) -> impl FnMut(i64) -> bool + '_ {
+        let mut counts = HashMap::new();
+        let mut seen = HashSet::new();
+        move |uid| {
+            let s = &self.sources[&((uid >> 32) as u32)];
+            let key = if !s.session()
+                && s.version.len() == 64
+                && s.version.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                let key = (&s.version, s.bytes, s.total);
+                if !seen.insert((key, uid as u32)) {
+                    return false;
+                }
+                key
+            } else {
+                (&s.id, 0, 0)
+            };
+            if counts.len() >= max_sources && !counts.contains_key(&key) {
+                return false;
+            }
+            let count = counts.entry(key).or_insert(0);
+            *count += 1;
+            *count <= cap
+        }
+    }
+
     pub(super) fn bodies(&self, ids: &[i64]) -> Result<HashMap<i64, Unit>> {
         if ids.is_empty() {
             return Ok(HashMap::new());
@@ -231,8 +255,16 @@ impl View<'_> {
             if n == 0 {
                 break;
             }
-            let ranked = rank(query, &lists, sel, n as f64, avg, depth, cap);
-            let mut per_source = HashMap::<u32, usize>::new();
+            let ranked = rank(
+                query,
+                &lists,
+                sel,
+                n as f64,
+                avg,
+                depth,
+                self.quota(cap, usize::MAX),
+            );
+            let mut keep = self.quota(cap, usize::MAX);
             let mut position = 0;
             let mut found = 0;
             for page in ranked.chunks(128) {
@@ -256,11 +288,9 @@ impl View<'_> {
                         }
                     }
                     position += 1;
-                    let used = per_source.entry(slot).or_default();
-                    if *used >= cap {
+                    if !keep(*uid) {
                         continue;
                     }
-                    *used += 1;
                     let hit = fused.entry(*uid).or_default();
                     hit.uid = *uid;
                     hit.score += 1.0 / (RRF_K + position as f64);
@@ -317,16 +347,8 @@ impl View<'_> {
             depth
         };
         let mut order = self.candidates(&queries, sel, depth, cap)?;
-        let mut per_source = HashMap::<u32, usize>::new();
-        order.retain(|c| {
-            let slot = (c.uid >> 32) as u32;
-            if grouped && per_source.len() >= limit && !per_source.contains_key(&slot) {
-                return false;
-            }
-            let count = per_source.entry(slot).or_default();
-            *count += 1;
-            *count <= cap
-        });
+        let mut keep = self.quota(cap, if grouped { limit } else { usize::MAX });
+        order.retain(|c| keep(c.uid));
         if !grouped {
             order.truncate(limit);
         }

@@ -1,8 +1,12 @@
-use crate::operation::Client;
+use crate::operation::{Client, scans_text};
 use agent_whisker_core::{Context, Store, Tool};
 use anyhow::{Context as _, Result};
 use serde_json::{Value, json};
-use std::io::{self, BufRead, Read, Write};
+use std::{
+    io::{self, BufRead, Read, Write},
+    sync::mpsc,
+    thread,
+};
 
 const PROTOCOLS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const MAX_FRAME: u64 = 1024 * 1024;
@@ -121,9 +125,27 @@ impl Server<'_> {
     }
 }
 
-pub fn serve(store: &Store, ctx: &Context) -> Result<()> {
-    let mut input = io::stdin().lock();
+fn scan_call(v: &Value) -> bool {
+    let params = &v["params"];
+    v["method"] == "tools/call"
+        && v.get("id").is_some()
+        && params["name"]
+            .as_str()
+            .and_then(Tool::named)
+            .is_some_and(|t| scans_text(t, &params["arguments"]))
+}
+
+fn write_frame(reply: &Value) -> Result<()> {
+    let mut frame = serde_json::to_vec(reply)?;
+    frame.push(b'\n');
     let mut output = io::stdout().lock();
+    output.write_all(&frame)?;
+    output.flush()?;
+    Ok(())
+}
+
+fn read_frames(store: &Store, ctx: &Context, scans: mpsc::SyncSender<Value>) -> Result<()> {
+    let mut input = io::stdin().lock();
     let mut server = Server {
         client: Client::new(store),
         context: ctx,
@@ -145,6 +167,12 @@ pub fn serve(store: &Store, ctx: &Context) -> Result<()> {
             failure(&Value::Null, -32600, "Request exceeds 1 MiB")
         } else {
             match serde_json::from_slice::<Value>(&line) {
+                Ok(v) if server.initialized && scan_call(&v) => match scans.try_send(v) {
+                    Ok(()) => continue,
+                    Err(mpsc::TrySendError::Full(v) | mpsc::TrySendError::Disconnected(v)) => {
+                        failure(&v["id"], -32001, "Scan queue unavailable")
+                    }
+                },
                 Ok(v) => match server.request(v) {
                     Some(reply) => reply,
                     None => continue,
@@ -152,9 +180,31 @@ pub fn serve(store: &Store, ctx: &Context) -> Result<()> {
                 Err(_) => failure(&Value::Null, -32700, "Parse error"),
             }
         };
-        serde_json::to_writer(&mut output, &reply)?;
-        output.write_all(b"\n")?;
-        output.flush()?;
+        write_frame(&reply)?;
     }
     Ok(())
+}
+
+pub fn serve(store: &Store, ctx: &Context) -> Result<()> {
+    thread::scope(|scope| {
+        let (scans, requests) = mpsc::sync_channel(8);
+        // Match replies by JSON-RPC id. Only lock stdout for a complete frame.
+        let worker = scope.spawn(|| -> Result<()> {
+            let mut server = Server {
+                client: Client::new(store),
+                context: ctx,
+                initialized: true,
+            };
+            for v in requests {
+                if let Some(reply) = server.request(v) {
+                    write_frame(&reply)?;
+                }
+            }
+            Ok(())
+        });
+        read_frames(store, ctx, scans)?;
+        worker
+            .join()
+            .map_err(|_| anyhow::anyhow!("MCP scan worker failed"))?
+    })
 }

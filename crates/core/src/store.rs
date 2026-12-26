@@ -414,62 +414,55 @@ pub(crate) fn unit_row(row: &duckdb::Row<'_>) -> duckdb::Result<(i64, Unit)> {
     ))
 }
 
-// Keep the caller's source order and bound materialized results even for a single long log.
+// Callers supply ascending slots. Disjoint raw uid ranges let DuckDB skip
+// unrelated row groups even when a selection has gaps.
 pub(crate) fn visit_units(
     db: &Connection,
     mut sources: &[&Source],
     mut visit: impl FnMut(&Source, i64, Unit) -> Result<()>,
 ) -> Result<()> {
-    const BATCH: u32 = 1024;
-    let mut single =
-        db.prepare_cached("SELECT * FROM units WHERE uid BETWEEN ? AND ? ORDER BY uid")?;
+    debug_assert!(sources.windows(2).all(|w| w[0].slot < w[1].slot));
     while let Some(first) = sources.first() {
-        let mut total = 0u32;
+        let batch = if first.session() { 2048 } else { 16384 };
+        let mut total = 0;
         let mut n = 0;
-        for s in sources.iter().take(512) {
-            if total.saturating_add(s.total) > BATCH {
+        for s in sources.iter().take(1024) {
+            if s.session() != first.session() || s.total > batch - total {
                 break;
             }
             total += s.total;
             n += 1;
         }
-        if n < 2 {
-            for at in (0..first.total).step_by(BATCH as usize) {
-                let rows = single.query_map(
-                    params![first.uid(at), first.uid(at.saturating_add(BATCH - 1))],
-                    unit_row,
-                )?;
-                for row in rows {
-                    let (uid, unit) = row?;
-                    visit(first, uid, unit)?;
-                }
-            }
-            sources = &sources[1..];
-            continue;
-        }
-        let (batch, tail) = sources.split_at(n);
+        let (window, tail) = sources.split_at(n.max(1));
         sources = tail;
-        let slots = batch
-            .iter()
-            .map(|s| s.slot.to_string())
-            .collect::<Vec<_>>()
-            .join(",");
-        let sql = format!("SELECT * FROM units WHERE (uid >> 32) IN ({slots}) ORDER BY uid");
-        let mut grouped = HashMap::<u32, Vec<(i64, Unit)>>::with_capacity(n);
-        for row in db.prepare(&sql)?.query_map([], unit_row)? {
-            let (uid, unit) = row?;
-            grouped
-                .entry((uid >> 32) as u32)
-                .or_default()
-                .push((uid, unit));
+        let last = window.last().unwrap();
+        let mut sql = "SELECT * FROM units WHERE uid BETWEEN ? AND ?".to_owned();
+        if last.slot - first.slot + 1 != window.len() as u32 {
+            let slots = window
+                .iter()
+                .map(|s| s.slot.to_string())
+                .collect::<Vec<_>>();
+            sql.push_str(&format!(" AND (uid >> 32) IN ({})", slots.join(",")));
         }
-        for s in batch {
-            let rows = grouped.remove(&s.slot).context("missing source units")?;
-            ensure!(rows.len() == s.total as usize, "wrong unit count");
-            for (uid, unit) in rows {
+        sql.push_str(" ORDER BY uid");
+        let mut stmt = db.prepare_cached(&sql)?;
+        let mut expected = window
+            .iter()
+            .flat_map(|s| (0..s.total).map(move |at| (*s, s.uid(at))));
+        for start in (0..first.total.max(1)).step_by(batch as usize) {
+            let end = if first.total - start > batch {
+                first.uid(start + batch - 1)
+            } else {
+                last.uid(u32::MAX)
+            };
+            for row in stmt.query_map(params![first.uid(start), end], unit_row)? {
+                let (uid, unit) = row?;
+                let (s, id) = expected.next().context("wrong unit count")?;
+                ensure!(uid == id, "unexpected unit order or missing unit");
                 visit(s, uid, unit)?;
             }
         }
+        ensure!(expected.next().is_none(), "wrong unit count");
     }
     Ok(())
 }

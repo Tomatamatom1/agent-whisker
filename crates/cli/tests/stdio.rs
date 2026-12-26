@@ -227,6 +227,66 @@ fn cli_and_mcp_agree_on_hits_and_legacy_home_is_never_converted_in_place() {
 
 #[cfg(unix)]
 #[test]
+fn a_pending_grep_does_not_block_the_same_mcp_connection() {
+    use std::{
+        io::Read,
+        os::unix::{fs::PermissionsExt, net::UnixListener},
+        thread,
+        time::{Duration, Instant},
+    };
+    let tmp = tempfile::Builder::new()
+        .prefix("aw-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = tmp.path();
+    cli(root, &["init"]);
+    let run = root.join("store/run");
+    fs::create_dir(&run).unwrap();
+    fs::set_permissions(&run, fs::Permissions::from_mode(0o700)).unwrap();
+    let listener = UnixListener::bind(run.join("db.sock")).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let accept = || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match listener.accept() {
+                Ok((mut socket, _)) => {
+                    socket
+                        .set_read_timeout(Some(Duration::from_secs(5)))
+                        .unwrap();
+                    let mut body = String::new();
+                    socket.read_to_string(&mut body).unwrap();
+                    return socket;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "MCP did not dispatch the next call"
+                    );
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => panic!("{e}"),
+            }
+        }
+    };
+    let mut c = Client::new(root);
+    c.rpc("initialize", json!({}));
+    // Hold the first reply until the other request finishes, independent of machine speed.
+    c.send(r#"{"jsonrpc":"2.0","id":"slow","method":"tools/call","params":{"name":"library_grep","arguments":{"pattern":"rank"}}}"#);
+    let mut slow = accept();
+    c.send(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"session_search"}}"#);
+    accept().write_all(br#"{"Ok":{"sessions":[]}}"#).unwrap();
+    let fast = c.receive();
+    assert_eq!(fast["id"], 2);
+    assert_eq!(fast["result"]["isError"], false);
+    slow.write_all(br#"{"Ok":{"hits":[],"count":0}}"#).unwrap();
+    drop(slow);
+    let reply = c.receive();
+    assert_eq!(reply["id"], "slow");
+    assert_eq!(reply["result"]["isError"], false);
+}
+
+#[cfg(unix)]
+#[test]
 fn service_keeps_one_file_across_clients_writes_and_a_crash() {
     use std::{
         os::unix::fs::{MetadataExt, PermissionsExt},

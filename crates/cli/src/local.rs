@@ -1,6 +1,6 @@
 //! Private per-collection transport. One round trip per command avoids holding
 //! database locks in idle clients. Never replay a command after a broken reply.
-use crate::operation::{Client, Operation};
+use crate::operation::{Client, Operation, scans_text};
 use agent_whisker_core::{Context, Store};
 use anyhow::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -131,11 +131,23 @@ fn respond(mut stream: UnixStream, result: Result<Value>) {
     }
 }
 
+type Work = (UnixStream, Request);
+
+fn read_requests(store: &Store, queue: mpsc::Receiver<Work>, quit: &AtomicBool) {
+    let mut reader = Client::new(store);
+    for (stream, Request(ctx, op)) in queue {
+        if quit.load(Ordering::Acquire) {
+            break;
+        }
+        respond(stream, reader.execute(&ctx, op));
+    }
+}
+
 pub struct Server {
     path: PathBuf,
     quit: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
-    writes: mpsc::Receiver<(UnixStream, Request)>,
+    writes: mpsc::Receiver<Work>,
     writer: Client,
 }
 
@@ -160,37 +172,42 @@ impl Server {
         let stop = Arc::clone(&quit);
         let host = host.clone();
         let shared = store.clone();
-        let (tx, writes) = mpsc::sync_channel::<(UnixStream, Request)>(16);
+        let (tx, writes) = mpsc::sync_channel::<Work>(16);
         let handle = thread::spawn(move || {
-            let mut reader = Client::new(&shared);
-            for incoming in socket.incoming() {
-                if stop.load(Ordering::Acquire) {
-                    break;
-                }
-                let Ok(stream) = incoming else { continue };
-                let req = match receive(&stream, &host) {
-                    Ok(r) => r,
-                    Err(e) => {
-                        respond(stream, Err(e));
-                        continue;
+            thread::scope(|scope| {
+                // Keep the hot ranking cache on one reader. Whole-text scans use
+                // another connection and never occupy the accept or write loops.
+                let (reads, fast) = mpsc::sync_channel(32);
+                let (scans, slow) = mpsc::sync_channel(8);
+                scope.spawn(|| read_requests(&shared, fast, &stop));
+                scope.spawn(|| read_requests(&shared, slow, &stop));
+                for incoming in socket.incoming() {
+                    if stop.load(Ordering::Acquire) {
+                        break;
                     }
-                };
-                use Operation::*;
-                match req.1 {
-                    Query(..) | Status | Doctor | Projects | Exclusions | Active(_) => {
-                        respond(stream, reader.execute(&req.0, req.1))
-                    }
-                    _ => {
-                        if let Err(err) = tx.try_send((stream, req)) {
-                            let (stream, _) = match err {
-                                mpsc::TrySendError::Full(r)
-                                | mpsc::TrySendError::Disconnected(r) => r,
-                            };
-                            respond(stream, Err(anyhow::anyhow!("writer unavailable")));
+                    let Ok(stream) = incoming else { continue };
+                    let req = match receive(&stream, &host) {
+                        Ok(r) => r,
+                        Err(e) => {
+                            respond(stream, Err(e));
+                            continue;
                         }
+                    };
+                    use Operation::*;
+                    let (queue, name) = match &req.1 {
+                        Query(tool, args) if scans_text(*tool, args) => (&scans, "scan"),
+                        Doctor => (&scans, "scan"),
+                        Query(..) | Status | Projects | Exclusions | Active(_) => (&reads, "read"),
+                        _ => (&tx, "write"),
+                    };
+                    if let Err(err) = queue.try_send((stream, req)) {
+                        let (stream, _) = match err {
+                            mpsc::TrySendError::Full(r) | mpsc::TrySendError::Disconnected(r) => r,
+                        };
+                        respond(stream, Err(anyhow::anyhow!("{name} queue unavailable")));
                     }
                 }
-            }
+            })
         });
         Ok(Self {
             path,

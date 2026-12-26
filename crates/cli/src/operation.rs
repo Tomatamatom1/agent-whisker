@@ -5,6 +5,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
+pub fn scans_text(tool: Tool, args: &Value) -> bool {
+    matches!(tool, Tool::LibraryGrep | Tool::SessionGrep)
+        || (tool == Tool::SessionSearch && args.get("file").is_some())
+}
+
 // Only Query is reachable from MCP. The local CLI sends typed operations, never SQL or shell commands.
 #[derive(Serialize, Deserialize)]
 pub enum Operation {

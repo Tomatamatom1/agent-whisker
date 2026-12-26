@@ -4,6 +4,23 @@ use anyhow::{Context, Result};
 use duckdb::params;
 use regex::RegexBuilder;
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashMap};
+
+// Visit in storage order and keep only the first requested rows in display order.
+#[derive(Default)]
+struct Hits(BTreeMap<(usize, usize), Value>);
+
+impl Hits {
+    fn offer(&mut self, key: (usize, usize), limit: usize, row: impl FnOnce() -> Value) {
+        if self.0.len() == limit {
+            if self.0.last_key_value().is_none_or(|(last, _)| *last <= key) {
+                return;
+            }
+            self.0.pop_last();
+        }
+        self.0.insert(key, row());
+    }
+}
 
 impl View<'_> {
     pub(super) fn stats(&self, args: &Args, sel: &Selection) -> Result<Value> {
@@ -75,7 +92,17 @@ impl View<'_> {
             .map(|slot| &self.sources[slot])
             .collect::<Vec<_>>();
         sources.sort_unstable_by_key(|s| (std::cmp::Reverse(s.last_ms), &s.id));
-        let mut hits = Vec::new();
+        let rank: HashMap<_, _> = sources
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.slot, i))
+            .collect();
+        sources.sort_unstable_by_key(|s| s.slot);
+        // Whole-document rejection is safe only when line boundaries cannot
+        // make an otherwise unsuccessful pattern match.
+        let prefilter =
+            args.fixed || !(raw.contains(['^', '$']) || raw.contains(r"\A") || raw.contains(r"\z"));
+        let mut hits = Hits::default();
         let mut count = 0usize;
         let mut matched = 0usize;
         let mut found = 0usize;
@@ -89,50 +116,54 @@ impl View<'_> {
                 && let Some(m) = regex.find(&u.body)
             {
                 found += 1;
-                if !grouped && hits.len() < limit && found <= per {
-                    let mut hit = entry(uid, &u);
-                    hit["session"] = s.id.clone().into();
-                    let start = u.body.floor_char_boundary(m.start().saturating_sub(200));
-                    hit["text"] = prefix(&u.body[start..], 1024).into();
-                    hits.push(hit);
+                if !grouped && found <= per {
+                    hits.offer((rank[&s.slot], found), limit, || {
+                        let mut hit = entry(uid, &u);
+                        hit["session"] = s.id.clone().into();
+                        let start = u.body.floor_char_boundary(m.start().saturating_sub(200));
+                        hit["text"] = prefix(&u.body[start..], 1024).into();
+                        hit
+                    });
                 }
             }
             if uid as u32 + 1 != s.total {
                 return Ok(());
             }
-            if !session {
-                let lines = body.lines().collect::<Vec<_>>();
-                for (i, line) in lines.iter().enumerate() {
+            if !session && (!prefilter || regex.is_match(&body)) {
+                for (i, line) in body.lines().enumerate() {
                     if !regex.is_match(line) {
                         continue;
                     }
                     found += 1;
-                    if !grouped && hits.len() < limit && found <= per {
-                        let offset = line.as_ptr() as usize - body.as_ptr() as usize;
-                        let chunk = offsets.partition_point(|n| *n <= offset).saturating_sub(1);
-                        let mut row =
-                            json!({"doc":s.id,"chunk":chunk,"line":i+1,"text":prefix(line,1024)});
-                        if args.context > 0 {
-                            let lo = i.saturating_sub(args.context);
-                            let hi = (i + args.context + 1).min(lines.len());
-                            row["context"] = json!(
-                                lines[lo..hi]
-                                    .iter()
-                                    .map(|s| prefix(s, 300))
-                                    .collect::<Vec<_>>()
-                            );
-                        }
-                        hits.push(row);
+                    if !grouped && found <= per {
+                        hits.offer((rank[&s.slot], found), limit, || {
+                            let offset = line.as_ptr() as usize - body.as_ptr() as usize;
+                            let chunk = offsets.partition_point(|n| *n <= offset).saturating_sub(1);
+                            let mut row = json!({
+                                "doc": s.id, "chunk": chunk, "line": i + 1, "text": prefix(line,1024)
+                            });
+                            if args.context > 0 {
+                                let clip = |s| prefix(s, 300);
+                                let mut lines = body[..offset].lines().rev()
+                                    .take(args.context).map(clip).collect::<Vec<_>>();
+                                lines.reverse();
+                                lines.extend(body[offset..].lines().take(args.context + 1).map(clip));
+                                row["context"] = json!(lines);
+                            }
+                            row
+                        });
                     }
                 }
             }
             if found > 0 {
                 count += found;
                 matched += 1;
-                if grouped && hits.len() < limit {
-                    let mut row = metadata(s);
-                    row["count"] = found.into();
-                    hits.push(row);
+                if grouped {
+                    hits.offer((rank[&s.slot], 0), limit, || {
+                        let mut row = metadata(s);
+                        row["count"] = found.into();
+                        row
+                    });
                 }
             }
             offsets.clear();
@@ -140,6 +171,7 @@ impl View<'_> {
             found = 0;
             Ok(())
         })?;
+        let hits = hits.0.into_values().collect::<Vec<_>>();
         let truncated = hits.len() < if grouped { matched } else { count };
         Ok(json!({"count":count,"sources":matched,"hits":hits,"truncated":truncated}))
     }
