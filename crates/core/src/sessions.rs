@@ -87,8 +87,9 @@ pub(crate) fn wrapped_title(body: &str) -> Option<&str> {
                     .and_then(|(delta, _)| {
                         delta
                             .lines()
-                            .rev()
-                            .find_map(|line| line.trim().strip_prefix("user:"))
+                            .filter_map(|line| line.trim().strip_prefix("user:"))
+                            .map(str::trim)
+                            .max_by_key(|line| line.chars().count())
                     })
                     .map(str::trim)
                     .filter(|s| !s.is_empty())

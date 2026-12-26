@@ -25,6 +25,7 @@ struct Posting {
 pub(super) struct Cache {
     terms: HashMap<String, Rc<Vec<Posting>>>,
     count: usize,
+    summaries: Option<Rc<HashSet<i64>>>,
 }
 
 fn slots(n: usize) -> String {
@@ -32,6 +33,19 @@ fn slots(n: usize) -> String {
 }
 
 impl Cache {
+    pub(super) fn summaries(&mut self, db: &Connection) -> Result<Rc<HashSet<i64>>> {
+        if let Some(ids) = &self.summaries {
+            return Ok(Rc::clone(ids));
+        }
+        let ids = Rc::new(
+            db.prepare("SELECT uid FROM units WHERE origin='summary'")?
+                .query_map([], |row| row.get(0))?
+                .collect::<duckdb::Result<HashSet<_>>>()?,
+        );
+        self.summaries = Some(Rc::clone(&ids));
+        Ok(ids)
+    }
+
     fn get(
         &mut self,
         db: &Connection,
@@ -193,6 +207,15 @@ fn rank(
             hit.weight += weight;
             hit.required += usize::from(mandatory);
             hit.ts = p.ts;
+        }
+    }
+    // Large compaction summaries often contain all the words in unrelated
+    // sections. Keep room for the actual dialogue before truncating the pool.
+    if let Some(ids) = &selection.summaries {
+        for id in ids.iter() {
+            if let Some(hit) = scores.get_mut(id) {
+                hit.weight *= 0.35;
+            }
         }
     }
     let mut ranked = scores

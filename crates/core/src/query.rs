@@ -57,6 +57,7 @@ pub struct Reader {
 
 struct Selection {
     slots: HashSet<u32>,
+    summaries: Option<std::rc::Rc<HashSet<i64>>>,
     since: i64,
     until: i64,
     speaker: Option<String>,
@@ -456,6 +457,7 @@ impl View<'_> {
             .or_else(|| (tool == Tool::SessionSearch).then(|| "dialogue".into()));
         Ok(Selection {
             slots,
+            summaries: None,
             since,
             until,
             speaker,

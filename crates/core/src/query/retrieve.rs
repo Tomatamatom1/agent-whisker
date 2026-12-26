@@ -129,6 +129,7 @@ impl View<'_> {
         let mut focus = Focus::parse(raw)?;
         let limited = args.harness.is_some()
             || args.role.is_some()
+            || args.subagents.is_some()
             || args.since.is_some()
             || args.until.is_some();
         let corpus = args
@@ -137,7 +138,7 @@ impl View<'_> {
             .unwrap_or(if limited { "sessions" } else { "all" });
         ensure!(
             !limited || corpus == "sessions",
-            "harness, role and time filters require corpus=sessions"
+            "harness, role, subagents and time filters require corpus=sessions"
         );
         ensure!(
             corpus != "library" || args.except_session.is_none(),
@@ -149,6 +150,12 @@ impl View<'_> {
         let limit = args.limit.unwrap_or(6);
         let bytes = args.max_bytes.unwrap_or(4096);
         let depth = (limit * 4).max(16);
+        let why = raw.split_whitespace().any(|word| {
+            matches!(
+                word.to_ascii_lowercase().as_str(),
+                "why" | "rationale" | "reason"
+            )
+        });
         let mut pool = Vec::new();
         let mut frequencies = Frequencies::default();
         let mut sessions = None;
@@ -164,8 +171,14 @@ impl View<'_> {
         if corpus != "library" {
             let mut sel = self.select(ctx, Tool::SessionSearch, &args)?;
             sel.exclude_notices = sel.speaker.as_deref() == Some("dialogue");
+            if sel.exclude_notices && !sel.slots.is_empty() {
+                sel.summaries = Some(self.reader.cache.summaries(self.db)?);
+            }
             result["searched"]["sessions"] = sel.slots.len().into();
-            let (hits, freq) = self.candidates(slice::from_ref(&focus.query), &sel, depth, 6)?;
+            result["searched"]["subagents"] = args.subagents.unwrap_or(false).into();
+            result["searched"]["notices"] = (sel.speaker.as_deref() == Some("all")).into();
+            let cap = if why { 12 } else { 6 };
+            let (hits, freq) = self.candidates(slice::from_ref(&focus.query), &sel, depth, cap)?;
             frequencies.merge(freq);
             pool.extend(hits);
             result["synced"] = json!((self.synced > 0).then(|| iso(self.synced)));
@@ -174,7 +187,24 @@ impl View<'_> {
         focus.weights = frequencies.weights(&focus.query);
         let quote_bytes = (bytes / 3).min(672).max(raw.len().min(bytes - 448));
         let units = self.passage_units(&pool)?;
-        let passages = rerank(pool, &units, &focus, raw, quote_bytes)?;
+        let mut passages = rerank(pool, &units, &focus, raw, quote_bytes)?;
+        // A decision often appears next to a user's constraint. Keep the
+        // strongest quote first, then surface a related exchange if available.
+        if why
+            && limit > 1
+            && let (Some(sel), Some(first)) = (&sessions, passages.first())
+        {
+            let target = 2.min(limit - 1);
+            let paired = passages.iter().position(|p| {
+                p.uid >> 32 == first.uid >> 32
+                    && !p.example
+                    && p.weight * 2. >= first.weight
+                    && !exchange(p.uid, &units, sel, &focus).is_empty()
+            });
+            if let Some(i) = paired.filter(|i| *i > target) {
+                passages[target..=i].rotate_right(1);
+            }
+        }
         let packet = Packet {
             reader: self,
             units,
@@ -273,6 +303,13 @@ fn rerank(
                 3 | 4 => 0.4,
                 _ => 0.0,
             };
+        let quote = &u.body[w.range.clone()];
+        let inventory = !raw.contains("mcp__") && quote.match_indices("mcp__").nth(2).is_some();
+        let weight = if u.origin == "summary" || (u.role == "assistant" && inventory) {
+            w.weight * 0.35
+        } else {
+            w.weight
+        };
         passages.push(Passage {
             uid: c.uid,
             example: u.role == "assistant"
@@ -280,7 +317,7 @@ fn rerank(
                 && query_example(&u.body[w.range.clone()], raw),
             range: w.range,
             matched: w.matched,
-            weight: w.weight,
+            weight,
             quality,
         });
     }

@@ -18,7 +18,7 @@ const STOP: &[&str] = &[
     "the", "and", "or", "a", "an", "to", "of", "in", "on", "at", "by", "is", "are", "were", "was",
     "for", "from", "it", "this", "that", "i", "we", "my", "our", "you", "your", "can", "could",
     "what", "where", "when", "how", "why", "which", "do", "does", "did", "has", "have", "had",
-    "with", "please", "about",
+    "with", "please", "about", "each", "every", "any", "there", "their", "its", "those", "these",
 ];
 
 fn normalize(raw: &str) -> String {
@@ -185,6 +185,15 @@ impl Query {
     }
 
     pub fn weight(&self, i: usize, idf: f64) -> f64 {
+        if self.terms.len() >= 4
+            && matches!(
+                self.terms[i].as_str(),
+                "run" | "use" | "request" | "get" | "need" | "make"
+            )
+            && self.identifiers & (1 << i) == 0
+        {
+            return 0.35;
+        }
         // Ordinary words each count once. Add information only below 1%
         // prevalence so a small spelling-frequency difference cannot dominate.
         let identifier = if self.identifiers & (1 << i) != 0 {

@@ -112,6 +112,120 @@ fn distinctive_terms_survive_candidate_selection_and_quote_ranking() -> Result<(
 }
 
 #[test]
+fn retrieval_marks_scope_and_prefers_dialogue_over_compaction_and_tool_lists() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (store, ctx) = fixture(tmp.path())?;
+    let logs = tmp.path().join("logs");
+    fs::create_dir(&logs)?;
+    message(
+        &logs,
+        "topic",
+        "assistant",
+        1,
+        "To cancel a grep, close the pending reader.",
+    )?;
+    message(
+        &logs,
+        "list",
+        "assistant",
+        2,
+        "Running MCP request list: mcp__a__grep, mcp__b__cancel, mcp__c__reload",
+    )?;
+    message(
+        &logs,
+        "notice",
+        "user",
+        3,
+        "Another Claude session sent a message: relaynotice",
+    )?;
+    for i in 0..20 {
+        let summary = json!({"type":"user","sessionId":format!("s{i}"),"isCompactSummary":true,"timestamp":42,
+            "message":{"role":"user","content":"MCP cancel a running grep request"}});
+        fs::write(logs.join(format!("s{i}.jsonl")), format!("{summary}\n"))?;
+    }
+    let fixtures =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/sessions/claude/projects");
+    store.sync(&[
+        SessionRoot {
+            harness: "claude".into(),
+            path: logs,
+        },
+        SessionRoot {
+            harness: "claude".into(),
+            path: fixtures,
+        },
+    ])?;
+    let mut r = store.reader()?;
+    let reply = r.call(
+        &ctx,
+        Tool::Retrieve,
+        json!({"query":"how does MCP cancel a running grep request","limit":2}),
+    )?;
+    assert!(
+        reply["hits"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("pending reader")
+    );
+    assert_eq!(reply["searched"]["subagents"], false);
+    assert_eq!(reply["searched"]["notices"], false);
+    let hidden = r.call(&ctx, Tool::Retrieve, json!({"query":"relaynotice"}))?;
+    assert_eq!(hidden["hits"], json!([]));
+    let reports = r.call(
+        &ctx,
+        Tool::Retrieve,
+        json!({"query":"relaynotice","role":"all"}),
+    )?;
+    assert_eq!(reports["searched"]["notices"], true);
+    assert_eq!(reports["hits"][0]["origin"], "agent-message");
+    let child = r.call(
+        &ctx,
+        Tool::Retrieve,
+        json!({"query":"spoke tension","subagents":true}),
+    )?;
+    assert_eq!(child["searched"]["subagents"], true);
+    assert_eq!(child["coverage"], "all_terms");
+    Ok(())
+}
+
+#[test]
+fn document_pages_follow_identity_across_edits() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let (store, ctx) = fixture(&root)?;
+    let docs = root.join("notes");
+    for name in ["one", "two"] {
+        let dir = docs.join(name);
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join(format!("{name}.txt")), name)?;
+    }
+    let ingest = || store.ingest(std::slice::from_ref(&docs), &DocumentOptions::default());
+    ingest()?;
+    let mut r = store.reader()?;
+    let a = r.call(&ctx, Tool::LibraryCatalog, json!({"limit":1}))?;
+    let b = r.call(
+        &ctx,
+        Tool::LibraryCatalog,
+        json!({"count_by":"folder","limit":1}),
+    )?;
+    fs::write(docs.join("two/two.txt"), "new version")?;
+    fs::write(docs.join("one/new.txt"), "new file")?;
+    ingest()?;
+    let c = r.call(&ctx, Tool::LibraryCatalog, json!({"after":a["next"]}))?;
+    assert_eq!(c["total"], 2);
+    assert_eq!(c["documents"][0]["title"], "two");
+    let d = r.call(
+        &ctx,
+        Tool::LibraryCatalog,
+        json!({"count_by":"folder","after":b["next"]}),
+    )?;
+    assert_eq!(d["count"], 2);
+    assert_eq!(d["total_folders"], 2);
+    assert_eq!(d["truncated"], false);
+    Ok(())
+}
+
+#[test]
 fn folders_obey_row_and_byte_limits_and_keep_global_totals() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let (store, ctx) = fixture(tmp.path())?;
@@ -237,7 +351,7 @@ fn imported_codex_envelopes_show_the_request_without_changing_records() -> Resul
             "Investigate cold starts",
         ),
         (
-            "<realtime_delegation><source>transcript_tail_flush</source><input>Auto</input><transcript_delta>user: Tablet latency</transcript_delta></realtime_delegation>",
+            "<realtime_delegation><source>transcript_tail_flush</source><input>Auto</input><transcript_delta>user: Tablet latency\nassistant: OK\nuser: Bye</transcript_delta></realtime_delegation>",
             "Tablet latency",
         ),
     ];

@@ -12,6 +12,27 @@ use std::{
 #[derive(Default)]
 pub(super) struct Orders(VecDeque<(String, Vec<String>)>);
 
+impl Orders {
+    fn remember(&mut self, order: String, items: &[&Source]) {
+        if items.len() > 32_768 || self.0.iter().any(|(key, _)| key == &order) {
+            return;
+        }
+        let mut size = items.len() + self.0.iter().map(|(_, ids)| ids.len()).sum::<usize>();
+        while self.0.len() >= 64 || size > 131_072 {
+            size -= self.0.pop_front().unwrap().1.len();
+        }
+        self.0
+            .push_back((order, items.iter().map(|s| s.id.clone()).collect()));
+    }
+
+    fn recall(&mut self, order: &str) -> Option<&[String]> {
+        let index = self.0.iter().position(|(key, _)| key == order)?;
+        let entry = self.0.remove(index)?;
+        self.0.push_back(entry);
+        Some(&self.0.back()?.1)
+    }
+}
+
 struct Page {
     scope: String,
     high: u32,
@@ -135,11 +156,10 @@ impl View<'_> {
             .iter()
             .map(|n| &reader.sources[n])
             .collect::<Vec<_>>();
-        let prior = page
-            .order
-            .as_ref()
-            .and_then(|order| reader.lists.0.iter().find(|(key, _)| key == order));
-        if session && let Some((order, ids)) = prior {
+        if session
+            && let Some(order) = &page.order
+            && let Some(ids) = reader.lists.recall(order)
+        {
             page.validate(order, ids.len())?;
             let visible: HashMap<_, _> = items.iter().map(|s| (&s.id, *s)).collect();
             let mut rows = Vec::new();
@@ -162,8 +182,17 @@ impl View<'_> {
             return Ok(result);
         }
 
-        // Standalone clients can resume after insertions without any cache.
-        items.retain(|s| s.slot <= page.high);
+        // A changed file gets a new slot but keeps its ID and old versions.
+        if !session && items.iter().any(|s| s.slot > page.high) {
+            let old = self
+                .db
+                .prepare("SELECT DISTINCT id FROM sources WHERE NOT active AND slot <= ?")?
+                .query_map([page.high], |r| r.get::<_, String>(0))?
+                .collect::<duckdb::Result<std::collections::HashSet<_>>>()?;
+            items.retain(|s| s.slot <= page.high || old.contains(&s.id));
+        } else {
+            items.retain(|s| s.slot <= page.high);
+        }
         if let Some(group) = args.count_by.as_deref() {
             return page.counts(group, &items);
         }
@@ -191,17 +220,8 @@ impl View<'_> {
         result[if session { "sessions" } else { "documents" }] = rows.into();
         if end < items.len() {
             result["next"] = page.next(&order, end).into();
-            if session
-                && items.len() <= 32_768
-                && !reader.lists.0.iter().any(|(key, _)| key == &order)
-            {
-                if reader.lists.0.len() == 8 {
-                    reader.lists.0.pop_front();
-                }
-                reader
-                    .lists
-                    .0
-                    .push_back((order, items.iter().map(|s| s.id.clone()).collect()));
+            if session {
+                reader.lists.remember(order, &items);
             }
         }
         Ok(result)
