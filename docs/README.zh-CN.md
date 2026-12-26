@@ -1,5 +1,7 @@
 # 文档
 
+Rust 版请看[新版设计与检查](native.zh-CN.md)。以下内容适用于 Node 版。
+
 [项目 README](../README.zh-CN.md) · [AGENTS.md](../AGENTS.md) · [English](README.md) · 简体中文
 
 本页是一张地图：找到任务，打开指南，运行命令。命令都写启动脚本的名字；在没有启动脚本的检出目录里，用 `node packages/cli/src/main.ts` 代替。

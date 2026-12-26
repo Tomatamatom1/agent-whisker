@@ -1,5 +1,7 @@
 # Documentation
 
+For Rust, see [native design and checks](native.md). The following guide covers the Node edition.
+
 [Project README](../README.md) · [AGENTS.md](../AGENTS.md) · English · [简体中文](README.zh-CN.md)
 
 This page is a map: find the task, open the guide, run the command. Commands use the launcher name; from a checkout

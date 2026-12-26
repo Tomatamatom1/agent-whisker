@@ -1,0 +1,95 @@
+"""Bundle the local Rust build, two synthetic samples and dependency notices."""
+import hashlib
+import json
+import platform
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "dist/native"
+
+
+def output(*args):
+    return subprocess.check_output(args, cwd=ROOT, text=True)
+
+
+def notices(metadata):
+    rows = []
+    packages = [p for p in metadata["packages"] if p["source"]]
+    library = next(p for p in packages if p["name"] == "libduckdb-sys")
+    for package in packages:
+        root = Path(package["manifest_path"]).parent
+        paths = sorted(p for p in root.iterdir() if p.is_file() and p.name.lower().startswith(
+            ("license", "notice", "copyright", "copying", "unlicense")))
+        if not paths and package["name"] == "duckdb":
+            paths = [Path(library["manifest_path"]).parent / "LICENSE"]
+        rows.append(f"\n{package['name']} {package['version']}  {package['license']}\n")
+        rows.append(f"https://crates.io/crates/{package['name']}/{package['version']}\n")
+        for path in paths:
+            rows.append("\n" + path.read_text(encoding="utf-8", errors="replace") + "\n")
+    return "".join(rows)
+
+
+def main():
+    subprocess.run(["cargo", "build", "--release", "--locked"], cwd=ROOT, check=True)
+    target = next(line.split(": ")[1] for line in output("rustc", "-vV").splitlines() if line.startswith("host: "))
+    metadata = json.loads(output("cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", target))
+    name = "agent-whisker.exe" if platform.system() == "Windows" else "agent-whisker"
+    binary = Path(metadata["target_directory"]) / "release" / name
+    version = json.loads(output(str(binary), "version", "--json"))["version"]
+    label = f"agent-whisker-{version}-{target}"
+    OUT.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="whisker-pack-", dir=OUT) as folder:
+        stage = Path(folder) / label
+        stage.mkdir()
+        shutil.copy2(binary, stage / name)
+        shutil.copy2(ROOT / "LICENSE", stage)
+        for doc in ["native.md", "native.zh-CN.md"]:
+            source = (ROOT / "docs" / doc).read_text(encoding="utf-8")
+            text = re.sub(r"\[([^\]]+)\]\((?!native(?:\.zh-CN)?\.md\))[^)]+\)", r"\1", source)
+            (stage / doc).write_text(text, encoding="utf-8")
+        demo = stage / "examples/claude/work"
+        demo.mkdir(parents=True)
+        with (demo / "demo.jsonl").open("w", encoding="utf-8") as stream:
+            for role, text in [("user", "Why does my bicycle chain squeak after rain?"),
+                               ("assistant", "Clean and dry the chain, then apply a drop of wet lube to each roller.")]:
+                stream.write(json.dumps({"type": role, "sessionId": "demo", "cwd": "/sample/bikes",
+                                         "timestamp": "2026-04-12T12:00:00Z",
+                                         "message": {"role": role, "content": text}}) + "\n")
+        shutil.copy2(ROOT / "evals/library/corpus/architecture.md", stage / "examples/handbook.md")
+        (stage / "NOTICES.txt").write_text(notices(metadata), encoding="utf-8")
+        (stage / "START.md").write_text("""# agent-whisker
+
+Open a terminal in this directory. These examples use a temporary database and synthetic logs.
+在本目录打开终端，以下命令只使用临时库和示例日志。
+
+```sh
+export AGENT_WHISKER_HOME="$(mktemp -d)"
+./agent-whisker init
+./agent-whisker ingest examples/handbook.md
+./agent-whisker search "shell probes"
+./agent-whisker sessions sync --harness claude --root examples/claude
+./agent-whisker sessions search "bicycle chain"
+./agent-whisker sessions stats
+```
+
+For a permanent collection, unset `AGENT_WHISKER_HOME` and run `./agent-whisker init` once.
+Use the absolute path to the binary with argument `mcp` for a read-only stdio server.
+要建立持久库，取消设置 `AGENT_WHISKER_HOME`，再运行一次 `./agent-whisker init`。
+在 MCP 客户端中指定二进制的绝对路径和参数 `mcp` 即可启动只读服务。
+
+[Source and migration instructions](https://github.com/Tomatamatom1/agent-whisker)
+""", encoding="utf-8")
+        archive = Path(shutil.make_archive(str(Path(folder) / label), "gztar", folder, label))
+        final = OUT / archive.name
+        archive.replace(final)
+    checksum = hashlib.sha256(final.read_bytes()).hexdigest()
+    final.with_suffix(".gz.sha256").write_text(f"{checksum}  {final.name}\n", encoding="ascii")
+    print(final)
+
+
+if __name__ == "__main__":
+    main()

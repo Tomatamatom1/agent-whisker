@@ -1,0 +1,455 @@
+use crate::{
+    HARNESS_NAMES, Source, Store, Tool, Unit,
+    ingest::hash,
+    iso,
+    store::{self, Stamp},
+    tools::Args,
+};
+use anyhow::{Context as _, Result, ensure};
+use chrono::{DateTime, Local, NaiveDate, TimeZone};
+use duckdb::Connection;
+use regex::Regex;
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    path::{Path, PathBuf},
+};
+
+mod rank;
+mod read;
+mod scan;
+
+#[derive(Debug, Clone)]
+pub struct Context {
+    pub cwd: PathBuf,
+    pub home: PathBuf,
+    pub agents: Vec<String>,
+}
+impl Context {
+    pub fn new(cwd: PathBuf, home: PathBuf) -> Self {
+        Self {
+            cwd: cwd.canonicalize().unwrap_or(cwd),
+            home,
+            agents: HARNESS_NAMES.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+    fn expand(&self, path: &str) -> PathBuf {
+        if let Some(rel) = path.strip_prefix("~/") {
+            self.home.join(rel)
+        } else {
+            self.cwd.join(path)
+        }
+    }
+}
+
+pub struct Reader {
+    store: Store,
+    stamp: Stamp,
+    db: Connection,
+    sources: HashMap<u32, Source>,
+    projects: Vec<(String, String)>,
+    generation: i64,
+    synced: i64,
+    cache: rank::Cache,
+}
+
+struct Selection {
+    slots: HashSet<u32>,
+    since: i64,
+    until: i64,
+    speaker: Option<String>,
+}
+
+impl Selection {
+    fn accepts(&self, speaker: u8, time: i64) -> bool {
+        speaker != 5
+            && time >= self.since
+            && time < self.until
+            && match self.speaker.as_deref() {
+                Some("dialogue") => matches!(speaker, 1 | 2 | 4),
+                Some("user") => speaker == 1,
+                Some("assistant") => speaker == 2,
+                Some("tool") => speaker == 3,
+                _ => true,
+            }
+    }
+}
+
+fn bound(s: &str) -> Result<i64> {
+    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
+        return Ok(dt.timestamp_millis());
+    }
+    let date = NaiveDate::parse_from_str(s, "%Y-%m-%d")
+        .context("expected an ISO timestamp or YYYY-MM-DD")?;
+    Ok(Local
+        .from_local_datetime(&date.and_hms_opt(0, 0, 0).unwrap())
+        .earliest()
+        .context("invalid local date")?
+        .timestamp_millis())
+}
+
+fn metadata(s: &Source) -> Value {
+    if s.session() {
+        let mut result = json!({"session":s.id,"nativeId":s.native_id,"harness":s.harness,"cwd":s.cwd,
+            "title":s.title,"first":iso(s.first_ms),"last":iso(s.last_ms),"entries":s.total});
+        if s.child {
+            result["subagent"] = true.into();
+        }
+        if !s.parent.is_empty() {
+            result["parent"] = s.parent.clone().into();
+        }
+        result
+    } else {
+        json!({"doc":s.id,"title":s.title,"source":s.path,"kind":s.kind,"version":s.version,"bytes":s.bytes,"chunks":s.total})
+    }
+}
+
+fn entry(uid: i64, unit: &Unit) -> Value {
+    let mut result = json!({"at":uid as u32,"time":iso(unit.ts_ms),"who":unit.role});
+    if !unit.origin.is_empty() {
+        result["origin"] = unit.origin.clone().into();
+    }
+    if unit.origin == "failed" {
+        result["error"] = true.into();
+    }
+    if unit.clipped {
+        result["cut"] = "retained".into();
+    }
+    result
+}
+
+fn speaker(role: &str, origin: &str) -> u8 {
+    match role {
+        "hidden" => 5,
+        "user" if origin.is_empty() => 1,
+        "user" => 4,
+        "assistant" => 2,
+        "tool" => 3,
+        _ => 0,
+    }
+}
+
+impl Reader {
+    pub(crate) fn open(store: Store, stamp: Stamp, db: Connection) -> Result<Self> {
+        let sources = store::load_sources(&db, true)?;
+        let projects = store::projects(&db)?;
+        let (generation, synced) =
+            db.query_row("SELECT generation,synced_ms FROM metadata", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?;
+        Ok(Self {
+            store,
+            stamp,
+            db,
+            sources,
+            projects,
+            generation,
+            synced,
+            cache: rank::Cache::default(),
+        })
+    }
+    pub fn refresh(&mut self) -> Result<()> {
+        if self.store.stamp()? != self.stamp {
+            *self = self.store.reader()?;
+        }
+        Ok(())
+    }
+    fn project(&self, ctx: &Context) -> Option<&str> {
+        self.projects
+            .iter()
+            .find(|(root, _)| ctx.cwd.starts_with(root))
+            .map(|(root, _)| root.as_str())
+    }
+    pub fn main_sessions(&self, ctx: &Context, harness: Option<&str>) -> HashMap<String, u32> {
+        let root = self.project(ctx).map(Path::new).unwrap_or(&ctx.cwd);
+        self.sources
+            .values()
+            .filter(|s| {
+                s.session()
+                    && !s.child
+                    && ctx.agents.contains(&s.harness)
+                    && harness.is_none_or(|name| name == s.harness)
+                    && Path::new(&s.cwd).starts_with(root)
+            })
+            .map(|s| (s.id.clone(), s.total))
+            .collect()
+    }
+
+    pub fn projects(&self) -> &[(String, String)] {
+        &self.projects
+    }
+    pub fn exclusions(&self) -> Result<Vec<String>> {
+        Ok(self
+            .db
+            .prepare("SELECT path FROM exclusions ORDER BY path")?
+            .query_map([], |row| row.get(0))?
+            .collect::<duckdb::Result<_>>()?)
+    }
+    pub fn status(&self, ctx: &Context) -> Value {
+        let mut docs = 0usize;
+        let mut sessions = 0usize;
+        let mut entries = 0u64;
+        let mut chunks = 0u64;
+        let project = self.project(ctx);
+        for s in self.sources.values().filter(|s| !s.removed) {
+            if s.session() && ctx.agents.contains(&s.harness) {
+                sessions += 1;
+                entries += u64::from(s.total);
+            }
+            if !s.session() && (s.scope == "user" || Some(s.scope.as_str()) == project) {
+                docs += 1;
+                chunks += u64::from(s.total);
+            }
+        }
+        json!({"engine":"duckdb","generation":self.generation,"initialised":true,
+            "project":project.map(|root|json!({"id":&hash(root.as_bytes())[..16],"root":root})),
+            "index":{"documents":docs,"chunks":chunks},"device":null,"error":null,
+            "documents":docs,"chunks":chunks,"sessions":sessions,"entries":entries,
+            "synced":(self.synced>0).then(||iso(self.synced))})
+    }
+    pub fn check(&self, ctx: &Context) -> Result<Value> {
+        let errors: i64 = self.db.query_row(
+            "SELECT count(*) FROM (
+            SELECT s.slot FROM sources s LEFT JOIN units u ON s.slot=(u.uid >> 32)
+            GROUP BY s.slot,s.total HAVING count(u.uid)<>s.total OR min(u.uid)<>(s.slot::BIGINT<<32)
+               OR max(u.uid)<>(s.slot::BIGINT<<32)+s.total-1
+            UNION ALL SELECT uid FROM postings p ANTI JOIN units u USING(uid)
+            UNION ALL SELECT min(slot) FROM sources WHERE active GROUP BY id HAVING count(*)>1)",
+            [],
+            |r| r.get(0),
+        )?;
+        ensure!(errors == 0, "inconsistent DuckDB rows: {errors}");
+        let mut value = self.status(ctx);
+        value["ok"] = true.into();
+        Ok(value)
+    }
+    pub fn call(&mut self, ctx: &Context, tool: Tool, input: Value) -> Result<Value> {
+        let args = tool.decode(input)?;
+        self.refresh()?;
+        let selection = self.select(ctx, tool, &args)?;
+        match tool {
+            Tool::LibrarySearch | Tool::SessionSearch => self.search(tool, &args, &selection),
+            Tool::LibraryCatalog => self.list(tool, &args, &selection),
+            Tool::LibraryRead | Tool::SessionRead => self.read(tool, &args, &selection),
+            Tool::LibraryGrep | Tool::SessionGrep => self.grep(tool, &args, &selection),
+            Tool::SessionStats => self.stats(&args, &selection),
+        }
+    }
+
+    fn resolve<'a>(&'a self, ctx: &Context, id: &str) -> Result<Option<&'a Source>> {
+        let visible = |s: &&Source| s.session() && ctx.agents.contains(&s.harness);
+        if let Some(s) = self.sources.values().filter(visible).find(|s| s.id == id) {
+            return Ok(Some(s));
+        }
+        let mut matches = self.sources.values().filter(visible).filter(|s| {
+            s.native_id == id
+                || (s.child
+                    && s.harness == "claude"
+                    && id.strip_prefix("agent-") == Some(s.native_id.as_str()))
+        });
+        let first = matches.next();
+        ensure!(matches.next().is_none(), "ambiguous session ID");
+        Ok(first)
+    }
+
+    fn select(&self, ctx: &Context, tool: Tool, args: &Args) -> Result<Selection> {
+        let project = self.project(ctx);
+        let since = args
+            .since
+            .as_deref()
+            .map(bound)
+            .transpose()?
+            .unwrap_or(i64::MIN);
+        let until = args
+            .until
+            .as_deref()
+            .map(bound)
+            .transpose()?
+            .unwrap_or(i64::MAX);
+        ensure!(since < until, "until must be later than since");
+        if let Some(cwd) = &args.cwd {
+            ensure!(Path::new(cwd).is_absolute(), "cwd must be absolute");
+        }
+        let mut slots = HashSet::new();
+        if tool.sessions() {
+            let parent = args
+                .parent
+                .as_ref()
+                .map(|id| self.resolve(ctx, id))
+                .transpose()?
+                .flatten();
+            let except = args
+                .except_session
+                .as_ref()
+                .map(|id| self.resolve(ctx, id))
+                .transpose()?
+                .flatten();
+            let session = args
+                .session
+                .as_ref()
+                .map(|id| self.resolve(ctx, id))
+                .transpose()?
+                .flatten();
+            let children = args.parent.is_some()
+                || args
+                    .subagents
+                    .unwrap_or(tool != Tool::SessionSearch || args.session.is_some());
+            for s in self
+                .sources
+                .values()
+                .filter(|s| s.session() && ctx.agents.contains(&s.harness))
+            {
+                if (!children && s.child)
+                    || args.harness.as_ref().is_some_and(|h| h != &s.harness)
+                    || args
+                        .cwd
+                        .as_ref()
+                        .is_some_and(|cwd| !Path::new(&s.cwd).starts_with(cwd))
+                    || (args.project
+                        && !Path::new(&s.cwd)
+                            .starts_with(project.map(Path::new).unwrap_or(&ctx.cwd)))
+                    || (args.session.is_some() && session.is_none_or(|x| x.slot != s.slot))
+                    || (args.parent.is_some()
+                        && parent.is_none_or(|p| {
+                            s.parent != p.native_id || s.harness != p.harness || !s.child
+                        }))
+                    || except.is_some_and(|x| x.slot == s.slot)
+                    || s.last_ms < since
+                    || s.first_ms >= until
+                {
+                    continue;
+                }
+                slots.insert(s.slot);
+            }
+            if let Some(path) = &args.file {
+                let path = path.replace('\\', "/");
+                let re = Regex::new(&format!(
+                    r#"(?i)(?:^|[\s/'"=:(<,\[\x60]){}(?:$|[\s'":),>\]!?;\x60])"#,
+                    regex::escape(&path)
+                ))?;
+                let mut mentions = HashSet::new();
+                let mut stmt=self.db.prepare("SELECT uid,body FROM units WHERE contains(lower(replace(body,chr(92),'/')),lower(?))")?;
+                let mut rows = stmt.query([&path])?;
+                while let Some(row) = rows.next()? {
+                    let slot = (row.get::<_, i64>(0)? >> 32) as u32;
+                    if slots.contains(&slot)
+                        && re.is_match(&row.get::<_, String>(1)?.replace('\\', "/"))
+                    {
+                        mentions.insert(slot);
+                    }
+                }
+                slots = mentions;
+            }
+        } else {
+            let folder = args.folder.as_ref().map(|p| ctx.expand(p));
+            let path = args.path.as_ref().map(|p| ctx.expand(p));
+            let title = args.title.as_ref().map(|s| s.to_lowercase());
+            for s in self.sources.values().filter(|s| !s.session() && !s.removed) {
+                let in_scope = if s.scope == "user" {
+                    args.scope.as_deref() != Some("project")
+                } else {
+                    args.scope.as_deref() != Some("user") && Some(s.scope.as_str()) == project
+                };
+                if in_scope
+                    && args.kind.as_ref().is_none_or(|k| k == &s.kind)
+                    && args.doc.as_ref().is_none_or(|id| id == &s.id)
+                    && folder
+                        .as_ref()
+                        .is_none_or(|p| Path::new(&s.path).starts_with(p))
+                    && path
+                        .as_ref()
+                        .is_none_or(|p| Path::new(&s.path).starts_with(p))
+                    && title
+                        .as_ref()
+                        .is_none_or(|t| s.title.to_lowercase().contains(t))
+                {
+                    slots.insert(s.slot);
+                }
+            }
+        }
+        let speaker = args
+            .role
+            .clone()
+            .or_else(|| (tool == Tool::SessionSearch).then(|| "dialogue".into()));
+        Ok(Selection {
+            slots,
+            since,
+            until,
+            speaker,
+        })
+    }
+
+    fn list(&self, tool: Tool, args: &Args, selection: &Selection) -> Result<Value> {
+        let mut items = selection
+            .slots
+            .iter()
+            .map(|slot| &self.sources[slot])
+            .collect::<Vec<_>>();
+        if let Some(group) = &args.count_by {
+            let mut kinds = BTreeMap::new();
+            let mut folders = BTreeMap::new();
+            for s in &items {
+                *kinds.entry(&s.kind).or_insert(0usize) += 1;
+                let path = Path::new(&s.path)
+                    .parent()
+                    .unwrap_or(Path::new(""))
+                    .to_string_lossy();
+                *folders.entry(path).or_insert(0usize) += 1;
+            }
+            let mut counts = json!({"count":items.len()});
+            if group != "kind" {
+                counts["by_folder"] = json!(folders);
+            }
+            if group != "folder" {
+                counts["by_kind"] = json!(kinds);
+            }
+            return Ok(counts);
+        }
+        if tool.sessions() {
+            items.sort_unstable_by_key(|s| (std::cmp::Reverse(s.last_ms), &s.id));
+        } else {
+            items.sort_unstable_by_key(|s| (&s.title, &s.id));
+        }
+        let limit = args.limit.unwrap_or(if tool.sessions() { 8 } else { 50 });
+        let tag = &hash(
+            format!(
+                "{}-{}-{:?}",
+                tool.name(),
+                self.generation,
+                items.iter().map(|s| s.slot).collect::<Vec<_>>()
+            )
+            .as_bytes(),
+        )[..16];
+        let start = match &args.cursor {
+            Some(after) => {
+                let (stamp, num) = after.split_once('.').context("invalid cursor")?;
+                ensure!(tag == stamp, "results changed, start a new listing");
+                num.parse::<usize>().context("invalid cursor")?
+            }
+            None => 0,
+        };
+        ensure!(start <= items.len(), "invalid cursor");
+        let end = (start + limit).min(items.len());
+        let rows = items[start..end]
+            .iter()
+            .map(|s| {
+                let mut row = metadata(s);
+                if !args.fields.is_empty() {
+                    row.as_object_mut()
+                        .unwrap()
+                        .retain(|key, _| key == "doc" || args.fields.contains(key));
+                }
+                row
+            })
+            .collect::<Vec<_>>();
+        let mut result = if tool.sessions() {
+            json!({"sessions":rows,"total":items.len()})
+        } else {
+            json!({"documents":rows,"total":items.len()})
+        };
+        if end < items.len() {
+            result["next"] = format!("{tag}.{end}").into();
+        }
+        Ok(result)
+    }
+}

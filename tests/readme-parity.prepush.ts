@@ -27,6 +27,7 @@ const ENGLISH: readonly string[] = [
   "packages/mcp/README.md",
   "docs/README.md",
   "docs/architecture.md",
+  "docs/native.md",
   "docs/epistemic-retrieval.md",
   "docs/roadmap.md",
   "evals/content/README.md",

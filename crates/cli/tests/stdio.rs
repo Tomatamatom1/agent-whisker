@@ -1,0 +1,197 @@
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    path::Path,
+    process::{Child, ChildStdout, Command, Stdio},
+};
+
+fn cmd(home: &Path) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_agent-whisker"));
+    c.env_clear()
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("AGENT_WHISKER_HOME", home.join("store"));
+    for key in ["PATH", "SystemRoot", "TEMP", "TMPDIR", "TMP"] {
+        if let Some(value) = std::env::var_os(key) {
+            c.env(key, value);
+        }
+    }
+    c
+}
+fn cli(home: &Path, args: &[&str]) -> Value {
+    let out = cmd(home).args(args).arg("--json").output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+struct Client {
+    child: Child,
+    out: BufReader<ChildStdout>,
+}
+impl Client {
+    fn new(home: &Path) -> Self {
+        let mut child = cmd(home)
+            .arg("mcp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let out = BufReader::new(child.stdout.take().unwrap());
+        Self { child, out }
+    }
+    fn send(&mut self, line: &str) {
+        let input = self.child.stdin.as_mut().unwrap();
+        writeln!(input, "{line}").unwrap();
+        input.flush().unwrap();
+    }
+    fn receive(&mut self) -> Value {
+        let mut line = String::new();
+        self.out.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+    fn rpc(&mut self, method: &str, params: Value) -> Value {
+        self.send(&json!({"jsonrpc":"2.0","method":method,"params":params,"id":"req"}).to_string());
+        let reply = self.receive();
+        assert_eq!(reply["id"], "req");
+        reply
+    }
+    fn call(&mut self, name: &str, arguments: Value) -> Value {
+        let result = self.rpc("tools/call", json!({"name":name,"arguments":arguments}));
+        assert_eq!(result["result"]["isError"], false, "{result}");
+        serde_json::from_str(result["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+}
+impl Drop for Client {
+    fn drop(&mut self) {
+        drop(self.child.stdin.take());
+        assert!(self.child.wait().unwrap().success());
+    }
+}
+
+#[test]
+fn read_only_mcp_survives_bad_input_and_refreshes_while_connected() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut c = Client::new(root);
+    assert_eq!(c.rpc("tools/list", json!({}))["error"]["code"], -32002);
+    let handshake = c.rpc("initialize", json!({"protocolVersion":"2025-03-26"}));
+    assert_eq!(handshake["result"]["protocolVersion"], "2025-03-26");
+    c.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+    let tools = c.rpc("tools/list", json!({}));
+    let tools = tools["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 8);
+    assert!(
+        tools
+            .iter()
+            .all(|tool| tool["annotations"]["readOnlyHint"] == true
+                && tool["inputSchema"]["additionalProperties"] == false)
+    );
+    assert_eq!(
+        c.rpc("tools/call", json!({"name":"query_sql","arguments":{}}))["error"]["code"],
+        -32602
+    );
+    for line in ["{".to_owned(), "x".repeat(1024 * 1024 + 1)] {
+        c.send(&line);
+        assert!(c.receive()["error"].is_object());
+    }
+    assert_eq!(
+        c.rpc("tools/call", json!({"name":"library_catalog"}))["result"]["isError"],
+        true
+    );
+    assert!(!root.join("store").exists());
+    cli(root, &["init"]);
+    let file = root.join("guide.txt");
+    fs::write(&file, "Stale signal").unwrap();
+    cli(root, &["ingest", file.to_str().unwrap()]);
+    let database = root.join("store/whisker.duckdb");
+    let before = fs::read(&database).unwrap();
+    let hits = c.call("library_search", json!({"query":"stale"}));
+    assert_eq!(hits["hits"][0]["text"], "Stale signal");
+    let doc = hits["hits"][0]["doc"].clone();
+    assert_eq!(
+        c.call("library_read", json!({"doc":doc}))["text"],
+        "Stale signal"
+    );
+    assert_eq!(
+        c.rpc(
+            "tools/call",
+            json!({"name":"library_read","arguments":{"doc":doc,"path":"/"}})
+        )["result"]["isError"],
+        true
+    );
+    assert!(before == fs::read(&database).unwrap());
+    fs::write(&file, "Fresh signal").unwrap();
+    cli(root, &["ingest", file.to_str().unwrap()]);
+    assert_eq!(
+        c.call("library_search", json!({"query":"stale"}))["hits"],
+        json!([])
+    );
+    assert_eq!(
+        c.call("library_search", json!({"query":"fresh"}))["hits"][0]["doc"],
+        doc
+    );
+}
+
+#[test]
+fn cli_and_mcp_agree_on_hits_and_legacy_home_is_never_converted_in_place() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let legacy = root.join("legacy");
+    fs::create_dir(&legacy).unwrap();
+    fs::write(legacy.join("store.lock"), "existing data").unwrap();
+    let init = cmd(root)
+        .arg("init")
+        .arg("--home")
+        .arg(&legacy)
+        .output()
+        .unwrap();
+    assert!(!init.status.success());
+    assert_eq!(fs::read_dir(legacy).unwrap().count(), 1);
+    cli(root, &["init"]);
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/sessions/claude/projects");
+    cli(
+        root,
+        &[
+            "sessions",
+            "sync",
+            "--harness",
+            "claude",
+            "--root",
+            source.to_str().unwrap(),
+        ],
+    );
+    let expected = cli(
+        root,
+        &[
+            "sessions",
+            "search",
+            "wet lube",
+            "--role",
+            "assistant",
+            "--limit",
+            "1",
+        ],
+    );
+    let mut c = Client::new(root);
+    c.rpc("initialize", json!({}));
+    let value = c.call(
+        "session_search",
+        json!({"query":"wet lube","role":"assistant","limit":1}),
+    );
+    assert_eq!(expected["hits"], value["hits"]);
+    let hit = &value["hits"][0];
+    let entry = c.call(
+        "session_read",
+        json!({"session":hit["session"],"at":hit["at"]}),
+    );
+    assert_eq!(entry["entries"][0]["text"], hit["text"]);
+    assert_eq!(
+        c.call("session_stats", json!({"group":"role"}))["sessions"],
+        2
+    );
+}

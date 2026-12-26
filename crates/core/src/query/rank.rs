@@ -1,0 +1,383 @@
+use super::{Args, Reader, Selection, Tool, entry, metadata, store::unit_row};
+use crate::{
+    Unit,
+    english::{Query, excerpt},
+    iso,
+};
+use anyhow::{Context, Result, ensure};
+use duckdb::{Connection, params_from_iter};
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
+
+struct Posting {
+    uid: i64,
+    ts: i64,
+    tf: u16,
+    words: u16,
+    field: u8,
+    speaker: u8,
+}
+
+#[derive(Default)]
+pub(super) struct Cache {
+    terms: HashMap<String, Rc<Vec<Posting>>>,
+    count: usize,
+}
+
+fn slots(n: usize) -> String {
+    std::iter::repeat_n("?", n).collect::<Vec<_>>().join(",")
+}
+
+impl Cache {
+    fn get(
+        &mut self,
+        db: &Connection,
+        queries: &[Query],
+    ) -> Result<HashMap<String, Rc<Vec<Posting>>>> {
+        const BUDGET: usize = 500_000;
+        let mut result = HashMap::new();
+        let mut missing = HashMap::new();
+        for key in queries.iter().flat_map(|q| q.terms.iter()) {
+            if let Some(list) = self.terms.get(key) {
+                result.insert(key.clone(), Rc::clone(list));
+            } else {
+                missing.entry(key.clone()).or_insert_with(Vec::new);
+            }
+        }
+        if missing.is_empty() {
+            return Ok(result);
+        }
+        let sql = format!(
+            "SELECT term,uid,tf,words,field,speaker,ts_ms FROM postings WHERE term IN ({})",
+            slots(missing.len())
+        );
+        let mut stmt = db.prepare_cached(&sql)?;
+        let mut rows = stmt.query(params_from_iter(missing.keys()))?;
+        while let Some(row) = rows.next()? {
+            let term = row.get::<_, String>(0)?;
+            missing
+                .get_mut(&term)
+                .context("unexpected term")?
+                .push(Posting {
+                    uid: row.get(1)?,
+                    tf: row.get(2)?,
+                    words: row.get(3)?,
+                    field: row.get(4)?,
+                    speaker: row.get(5)?,
+                    ts: row.get(6)?,
+                });
+        }
+        for (key, list) in missing {
+            let list = Rc::new(list);
+            if list.len() <= BUDGET {
+                if self.count + list.len() > BUDGET || self.terms.len() >= 2048 {
+                    self.terms.clear();
+                    self.count = 0;
+                }
+                self.count += list.len();
+                self.terms.insert(key.clone(), Rc::clone(&list));
+            }
+            result.insert(key, list);
+        }
+        Ok(result)
+    }
+}
+
+#[derive(Default)]
+struct Score {
+    score: f64,
+    matched: usize,
+    required: usize,
+    ts: i64,
+}
+
+#[derive(Default)]
+struct Candidate {
+    uid: i64,
+    score: f64,
+    ts: i64,
+    full: bool,
+    queries: Vec<usize>,
+}
+
+fn rank(
+    query: &Query,
+    lists: &HashMap<String, Rc<Vec<Posting>>>,
+    selection: &Selection,
+    n: f64,
+    avg: f64,
+    depth: usize,
+    cap: usize,
+) -> Vec<(i64, Score)> {
+    let mut scores = HashMap::<i64, Score>::new();
+    let required = query.mandatory();
+    if required.iter().any(|term| lists[term].is_empty()) {
+        return Vec::new();
+    }
+    for term in &query.terms {
+        let mandatory = required.contains(term);
+        let matched = lists[term]
+            .iter()
+            .filter(|p| {
+                selection.slots.contains(&((p.uid >> 32) as u32))
+                    && selection.accepts(p.speaker, p.ts)
+            })
+            .collect::<Vec<_>>();
+        if matched.is_empty() {
+            continue;
+        }
+        let idf = ((n + 1.) / (matched.len() as f64 + 0.5)).ln();
+        for p in matched {
+            let hit = scores.entry(p.uid).or_default();
+            let tf = f64::from(p.tf);
+            let normalized = 2.2 * tf / (tf + 1.2 * (0.25 + 0.75 * f64::from(p.words) / avg));
+            let boost = match p.field {
+                3 => 1.8,
+                2 => 1.4,
+                _ => 1.,
+            };
+            let role = match p.speaker {
+                3 => 0.6,
+                4 => 0.75,
+                _ => 1.,
+            };
+            hit.score += idf * normalized * boost * role;
+            hit.matched += 1;
+            hit.required += usize::from(mandatory);
+            hit.ts = p.ts;
+        }
+    }
+    let mut ranked = scores
+        .into_iter()
+        .filter(|(_, score)| score.required == required.len())
+        .collect::<Vec<_>>();
+    let compare = |(aid, a): &(i64, Score), (bid, b): &(i64, Score)| {
+        b.matched
+            .cmp(&a.matched)
+            .then_with(|| b.score.total_cmp(&a.score))
+            .then_with(|| b.ts.cmp(&a.ts))
+            .then_with(|| aid.cmp(bid))
+    };
+    // Select a prefix only if it still contains enough distinct sources after the cap.
+    // Phrase order is checked against the text later and can exhaust any prefix.
+    if required.is_empty() && ranked.len() > depth * 4 {
+        let cut = depth * 2;
+        ranked.select_nth_unstable_by(cut, compare);
+        let mut per_source = HashMap::<i64, usize>::new();
+        let mut kept = 0;
+        for (uid, _) in &ranked[..cut] {
+            let used = per_source.entry(uid >> 32).or_default();
+            *used += 1;
+            if *used <= cap {
+                kept += 1;
+            }
+        }
+        if kept >= depth {
+            ranked.truncate(cut);
+        }
+    }
+    ranked.sort_unstable_by(compare);
+    ranked
+}
+
+impl Reader {
+    fn bodies(&self, ids: &[i64]) -> Result<HashMap<i64, Unit>> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut stmt = self.db.prepare_cached(&format!(
+            "SELECT * FROM units WHERE uid IN ({})",
+            slots(ids.len())
+        ))?;
+        let rows = stmt.query_map(params_from_iter(ids.iter()), unit_row)?;
+        Ok(rows.collect::<duckdb::Result<_>>()?)
+    }
+
+    pub(super) fn search(&mut self, tool: Tool, args: &Args, sel: &Selection) -> Result<Value> {
+        let queries = args
+            .query
+            .iter()
+            .chain(&args.queries)
+            .chain(&args.question)
+            .map(|q| Query::parse(q))
+            .collect::<Result<Vec<_>>>()?;
+        if queries.is_empty() {
+            ensure!(tool.sessions(), "provide query or queries");
+            return self.list(tool, args, sel);
+        }
+        let (n, words) = sel.slots.iter().fold((0u64, 0u64), |(n, w), slot| {
+            let s = &self.sources[slot];
+            (n + u64::from(s.total), w + s.words)
+        });
+        let avg = (words as f64 / n.max(1) as f64).max(1.);
+        let lists = if n == 0 {
+            HashMap::new()
+        } else {
+            self.cache.get(&self.db, &queries)?
+        };
+        let limit = args.limit.unwrap_or(8);
+        let budget = args.max_excerpt_bytes.unwrap_or(480);
+        let grouped = args.group.is_some();
+        let cap = if grouped && !tool.sessions() {
+            1
+        } else if tool.sessions() && (args.session.is_none() || grouped) {
+            3
+        } else {
+            limit
+        };
+        let mut fused = HashMap::<i64, Candidate>::new();
+        let depth = if grouped { limit * cap } else { limit };
+        let depth = if queries.len() > 1 {
+            depth.max(50)
+        } else {
+            depth
+        };
+        for (qno, query) in queries.iter().enumerate() {
+            if n == 0 {
+                break;
+            }
+            let ranked = rank(query, &lists, sel, n as f64, avg, depth, cap);
+            let mut per_source = HashMap::<u32, usize>::new();
+            let mut position = 0;
+            let mut found = 0;
+            for page in ranked.chunks(128) {
+                let bodies = if !query.phrases.is_empty() {
+                    self.bodies(&page.iter().map(|(id, _)| *id).collect::<Vec<_>>())?
+                } else {
+                    HashMap::new()
+                };
+                for (uid, score) in page {
+                    let slot = (uid >> 32) as u32;
+                    if !query.phrases.is_empty() {
+                        let u = bodies.get(uid).context("index refers to a missing unit")?;
+                        let title = &self.sources[&slot].title;
+                        let heading = if *uid as u32 == 0 {
+                            format!("{} {}", u.heading, title)
+                        } else {
+                            u.heading.clone()
+                        };
+                        if !query.accepts(&u.body, &heading) {
+                            continue;
+                        }
+                    }
+                    position += 1;
+                    let used = per_source.entry(slot).or_default();
+                    if *used >= cap {
+                        continue;
+                    }
+                    *used += 1;
+                    let hit = fused.entry(*uid).or_default();
+                    hit.uid = *uid;
+                    hit.score += 1.0 / (60.0 + position as f64);
+                    hit.ts = score.ts;
+                    hit.full |= score.matched == query.terms.len();
+                    hit.queries.push(qno);
+                    found += 1;
+                    if found >= depth {
+                        break;
+                    }
+                }
+                if found >= depth {
+                    break;
+                }
+            }
+        }
+        let mut order = fused.into_values().collect::<Vec<_>>();
+        order.sort_unstable_by(|a, b| {
+            b.full
+                .cmp(&a.full)
+                .then_with(|| b.score.total_cmp(&a.score))
+                .then_with(|| b.ts.cmp(&a.ts))
+                .then_with(|| a.uid.cmp(&b.uid))
+        });
+        let mut per_source = HashMap::<u32, usize>::new();
+        order.retain(|c| {
+            let slot = (c.uid >> 32) as u32;
+            if grouped && per_source.len() >= limit && !per_source.contains_key(&slot) {
+                return false;
+            }
+            let count = per_source.entry(slot).or_default();
+            *count += 1;
+            *count <= cap
+        });
+        if !grouped {
+            order.truncate(limit);
+        }
+        let bodies = self.bodies(&order.iter().map(|c| c.uid).collect::<Vec<_>>())?;
+        let mut documents = serde_json::Map::new();
+        let mut sessions = Vec::new();
+        let mut seen = HashSet::new();
+        let mut hits = Vec::new();
+        for candidate in &order {
+            let uid = candidate.uid;
+            let source = &self.sources[&((uid >> 32) as u32)];
+            let u = bodies
+                .get(&uid)
+                .context("index refers to a missing passage")?;
+            let mut row = if tool.sessions() {
+                if seen.insert(source.slot) {
+                    sessions.push(metadata(source));
+                }
+                let mut row = entry(uid, u);
+                row["session"] = source.id.clone().into();
+                row
+            } else {
+                documents
+                    .entry(source.id.clone())
+                    .or_insert_with(|| metadata(source));
+                json!({"doc":source.id,"chunk":uid as u32,"section":u.section,"start":u.byte_start,
+                    "end":u.byte_start+u.body.len() as u64})
+            };
+            if source.pdf() {
+                row["page"] = (u.section + 1).into();
+            }
+            row["score"] = json!((candidate.score * 1e6).round() / 1e6);
+            if budget > 0 {
+                row["text"] = excerpt(&u.body, &queries, budget).into();
+            }
+            if queries.len() > 1 {
+                row["matched_queries"] = json!(candidate.queries);
+            }
+            hits.push(row);
+        }
+        let mut out = json!({"confident":order.first().is_some_and(|c|c.full)});
+        if tool.sessions() {
+            out["synced"] = json!((self.synced > 0).then(|| iso(self.synced)));
+        }
+        if grouped && tool.sessions() {
+            let mut positions = HashMap::new();
+            for (i, session) in sessions.iter_mut().enumerate() {
+                positions.insert(session["session"].as_str().unwrap().to_owned(), i);
+                session["hits"] = json!([]);
+            }
+            for mut hit in hits {
+                let id = hit.as_object_mut().unwrap().remove("session").unwrap();
+                let i = positions[id.as_str().unwrap()];
+                sessions[i]["hits"].as_array_mut().unwrap().push(hit);
+            }
+            out["groups"] = sessions.into();
+        } else if grouped {
+            for hit in &mut hits {
+                let info = &documents[hit["doc"].as_str().unwrap()];
+                hit.as_object_mut()
+                    .unwrap()
+                    .extend(info.as_object().unwrap().clone());
+            }
+            out["documents"] = hits.into();
+        } else {
+            out["hits"] = hits.into();
+            if tool.sessions() {
+                out["sessions"] = sessions.into();
+            } else {
+                out["docs"] = documents.into();
+            }
+        }
+        if !order.is_empty() && out["confident"] == false {
+            out["note"] = "Only part of the query matched.".into();
+        }
+        Ok(out)
+    }
+}

@@ -1,0 +1,13 @@
+[package]
+name = "agent-whisker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+agent-whisker-core = { path = "../core" }
+anyhow.workspace = true
+clap = { version = "4", features = ["string", "env"] }
+serde_json.workspace = true
+tempfile.workspace = true

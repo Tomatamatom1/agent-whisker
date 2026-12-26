@@ -299,6 +299,7 @@ export function pack(out: string): {
   try {
     const json = new Set<string>();
     for (const file of files.filter((path) => path.startsWith("packages/") || ROOT_FILES.includes(path))) {
+      if (file === "packages/core/export-native.ts") continue;
       const from = join(ROOT, file);
       const into = targets.has(file) ? file.replace(/\.ts$/, ".js") : file;
       const to = join(stage, into);
