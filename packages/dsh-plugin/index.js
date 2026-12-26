@@ -179,6 +179,7 @@ export const apply = createPlugin({
 /** Each listener and service registration is guarded on its own, so that one that throws costs itself. */
 function install(ctx, deps) {
   // Each root's answers form a chain, so that a later answer never lands before an earlier one.
+  const tasks = deps.env.AGENT_WHISKER_TASK_STATE === "on";
   const roots = new Map();
   const rootIds = new Map();
   const providers = new Map();
@@ -206,6 +207,7 @@ function install(ctx, deps) {
   };
   /** Serialize refreshes; unchanged prompts keep the last view, and idle still checks the full view. */
   const refresh = (root, hook, initial = false) => {
+    if (!tasks) return root.answers;
     root.answers = root.answers
       .then(async () => {
         if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(root.id)) return;
@@ -313,7 +315,8 @@ function install(ctx, deps) {
 
   on("subagent/start", (info) => {
     try {
-      if (typeof info?.id === "string" && typeof info.provider === "string") providers.set(info.id, info.provider);
+      if (tasks && typeof info?.id === "string" && typeof info.provider === "string")
+        providers.set(info.id, info.provider);
     } catch {
       // The child's writer goes without its provider.
     }
@@ -322,7 +325,7 @@ function install(ctx, deps) {
   on("tools/pre-execute", async (exec, next) => {
     try {
       const command = SHELL_TOOLS.has(exec?.name) ? exec.arguments?.command : undefined;
-      if (typeof command === "string" && NAMES_TASKSTATE.test(command) && REFUSED.test(command)) {
+      if (tasks && typeof command === "string" && NAMES_TASKSTATE.test(command) && REFUSED.test(command)) {
         return { kind: "deny", reason: REFUSAL };
       }
     } catch {
@@ -347,6 +350,7 @@ function install(ctx, deps) {
       [VIEW_CONTEXT, "view", false],
     ]) {
       try {
+        if (!tasks && context === VIEW_CONTEXT) continue;
         scoped.systemPrompt.context({ ...context, interpolate: false, text: text(part, own) });
       } catch {
         // A registry of another shape, or the name taken: this context is missing.
@@ -354,6 +358,7 @@ function install(ctx, deps) {
     }
   });
 
+  if (!tasks) return;
   inject("shellEnv", (scoped) => {
     try {
       scoped.shellEnv.register({

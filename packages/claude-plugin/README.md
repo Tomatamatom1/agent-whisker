@@ -1,5 +1,7 @@
 # @agent-whisker/claude-plugin
 
+Task hooks default to off. The task views, automatic attachment and writer hooks below apply only when the host starts with `AGENT_WHISKER_TASK_STATE=on`. Manual commands remain available.
+
 English · [简体中文](README.zh-CN.md)
 
 The Claude Code plugin `agent-whisker`. It lets an agent see the state of the task it is working on: the goal,
@@ -27,7 +29,7 @@ background to be woken when another session has new entries or has stopped chang
   7 days that was worked on nearby or explicitly held for handoff. With several matches, only SessionStart lists
   up to three without attaching any. Nearby activity must be recent and in the same directory or an ancestor or
   descendant within the same Git worktree. Home and root match only themselves. A check at a shared parent does
-  not claim sibling projects. Only a main session without a manual binding gets the new-work hint at startup. A changed task or a compaction signal restores the view immediately;
+  not claim sibling projects. A changed task or a compaction signal restores the view immediately;
   otherwise it is repeated on the twentieth unchanged prompt. Subagents never auto-attach. A
   PreToolUse hook on Bash, started only for commands that run `taskstate`, puts
   `export AGENT_WHISKER_TASK_AGENT=…` before the command, so each entry records whether the main session or which
@@ -71,9 +73,7 @@ background to be woken when another session has new entries or has stopped chang
 - `agents/review.md`: the `agent-whisker:review` subagent ([Review](#review)); `review-perspectives.md` is its
   question list.
 - `agents/recall.md` gives `agent-whisker:recall` one `query` to start with. It opens more context when needed and cites verbatim quotes with locations. It runs on `haiku` and can use only `ToolSearch` and the agent-whisker MCP tools (`mcp__agent-whisker__*`, `mcp__plugin_agent-whisker_agent-whisker__*`); `Write`, `Edit`, `NotebookEdit` and `Bash` are explicitly disabled.
-- `skills/task-state/SKILL.md`: the `agent-whisker:task-state` skill: when to open a task, how to state an
-  expectation, what to report before a review, when and on which model to start the review, and how to wait for a
-  review that runs in another session.
+- `skills/task-state/SKILL.md`: the `agent-whisker:task-state` skill for explicitly requested records.
 
 The plugin carries no MCP server entry. The agent-whisker MCP server is registered by `agent-whisker install`
 (or `claude mcp add`, see the [MCP guide](../mcp/README.md#manual-registration)), with the launcher's
@@ -88,7 +88,7 @@ twice, under `mcp__agent-whisker__…` and `mcp__plugin_agent-whisker_agent-whis
 
 ## Commands
 
-For new file changes, `taskstate open "goal" --expect "first" --expect "second"` prints a task ID and two core expectation IDs, such as `T1 E1 E2`. Blank outcomes cancel the whole request. Duplicate outcomes in the same call count once. Omit `--expect` for the original single-ID response. Reuse the current task when continuing the same work.
+When the user requests a record, `taskstate open "goal" --expect "first" --expect "second"` prints a task ID and two core expectation IDs, such as `T1 E1 E2`. Blank outcomes cancel the whole request. Duplicate outcomes in the same call count once. Omit `--expect` for the original single-ID response. Reuse the current task when continuing the same work.
 
     taskstate open "<goal>" [--expect "<outcome>"]...    new task and requested outcomes
     taskstate expect "<text>" [--core]           expectation (E…); --core = an effect the user asked for

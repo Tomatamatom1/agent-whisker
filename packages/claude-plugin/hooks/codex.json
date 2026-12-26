@@ -1,5 +1,5 @@
 {
-  "description": "agent-whisker in Codex: agent-whisker hook codex at session start, or a notice to the person when agent-whisker is not on the PATH or its data directory is not initialised; taskstate hook for the task state's view and for shell calls that run taskstate, agent-whisker nudge in the background when a turn or a subagent ends and before the session closes; every command exits 0, and is silent on any failure and, but for that notice, without its program",
+  "description": "Local retrieval hints and background index nudges. Optional task hooks require AGENT_WHISKER_TASK_STATE=on.",
   "hooks": {
     "SessionStart": [
       {
@@ -12,8 +12,8 @@
           },
           {
             "type": "command",
-            "command": "command -v taskstate >/dev/null 2>&1 && taskstate hook session-start codex 2>/dev/null; exit 0",
-            "commandWindows": "cmd.exe /d /c \"call taskstate hook session-start codex 2>nul & exit /b 0\"",
+            "command": "[ \"$AGENT_WHISKER_TASK_STATE\" = on ] || exit 0; command -v taskstate >/dev/null 2>&1 && taskstate hook session-start codex 2>/dev/null; exit 0",
+            "commandWindows": "cmd.exe /d /c \"if x%AGENT_WHISKER_TASK_STATE%==xon call taskstate hook session-start codex 2>nul & exit /b 0\"",
             "timeout": 5
           }
         ]
@@ -24,8 +24,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "command -v taskstate >/dev/null 2>&1 && taskstate hook prompt codex 2>/dev/null; exit 0",
-            "commandWindows": "cmd.exe /d /c \"call taskstate hook prompt codex 2>nul & exit /b 0\"",
+            "command": "[ \"$AGENT_WHISKER_TASK_STATE\" = on ] || exit 0; command -v taskstate >/dev/null 2>&1 && taskstate hook prompt codex 2>/dev/null; exit 0",
+            "commandWindows": "cmd.exe /d /c \"if x%AGENT_WHISKER_TASK_STATE%==xon call taskstate hook prompt codex 2>nul & exit /b 0\"",
             "timeout": 5
           }
         ]
@@ -36,8 +36,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "command -v taskstate >/dev/null 2>&1 && taskstate hook subagent-start codex 2>/dev/null; exit 0",
-            "commandWindows": "cmd.exe /d /c \"call taskstate hook subagent-start codex 2>nul & exit /b 0\"",
+            "command": "[ \"$AGENT_WHISKER_TASK_STATE\" = on ] || exit 0; command -v taskstate >/dev/null 2>&1 && taskstate hook subagent-start codex 2>/dev/null; exit 0",
+            "commandWindows": "cmd.exe /d /c \"if x%AGENT_WHISKER_TASK_STATE%==xon call taskstate hook subagent-start codex 2>nul & exit /b 0\"",
             "timeout": 5
           }
         ]
@@ -49,8 +49,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "i=$(cat); case \"$i\" in *taskstate*) command -v taskstate >/dev/null 2>&1 && printf %s \"$i\" | taskstate hook pre-bash codex 2>/dev/null;; esac; exit 0",
-            "commandWindows": "cmd.exe /d /c \"call taskstate hook pre-bash codex 2>nul & exit /b 0\"",
+            "command": "[ \"$AGENT_WHISKER_TASK_STATE\" = on ] || exit 0; i=$(cat); case \"$i\" in *taskstate*) command -v taskstate >/dev/null 2>&1 && printf %s \"$i\" | taskstate hook pre-bash codex 2>/dev/null;; esac; exit 0",
+            "commandWindows": "cmd.exe /d /c \"if x%AGENT_WHISKER_TASK_STATE%==xon call taskstate hook pre-bash codex 2>nul & exit /b 0\"",
             "timeout": 5
           }
         ]

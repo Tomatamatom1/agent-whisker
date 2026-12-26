@@ -506,6 +506,7 @@ async function takeView(
   phase: "start" | "settled" | "prompt" | "retry",
   ms = deps.limits.hook,
 ): Promise<void> {
+  if (deps.env.AGENT_WHISKER_TASK_STATE !== "on") return;
   const before = viewSource(deps, session);
   if (phase === "prompt" && (!before || before === session.source)) return;
   const input = hookInput("SessionStart", session.where, phase === "start" ? {} : { taskstate_refresh: true });
@@ -537,7 +538,7 @@ async function nameWriter(
   ctx: PiContext,
 ): ReturnType<PiHandler<"tool_call">> {
   try {
-    if (event.toolName !== "bash") return undefined;
+    if (deps.env.AGENT_WHISKER_TASK_STATE !== "on" || event.toolName !== "bash") return undefined;
     const command = event.input.command;
     if (typeof command !== "string" || !/\btaskstate\b/.test(command)) return undefined;
     const where = whereOf(ctx);

@@ -111,7 +111,7 @@ function commands(t: TestContext): {
     deps: (o = {}) => ({
       launcher: join(bin, "agent-whisker"),
       taskstate: join(bin, "taskstate"),
-      env: { DIR: dir, HOME: dir, AGENT_WHISKER_TASK_HOME: dir, PATH: "/usr/bin:/bin" },
+      env: { DIR: dir, HOME: dir, AGENT_WHISKER_TASK_STATE: "on", AGENT_WHISKER_TASK_HOME: dir, PATH: "/usr/bin:/bin" },
       limits: { hook: 3_000 },
       ...o,
     }),
@@ -231,6 +231,29 @@ test("the module is a Cordis plugin: name and apply, no default export", async (
   assert.equal(manifest.type, "module");
   assert.equal(manifest.peerDependencies?.dsh, undefined);
   assert.equal(manifest.engines?.dsh, undefined);
+});
+
+test("default dsh startup gives retrieval hints without launching taskstate or registering a writer", {
+  skip: HOOKS_NOT_ON_WINDOWS,
+}, async (t) => {
+  const { createPlugin } = await load();
+  const c = commands(t);
+  const deps = c.deps();
+  delete deps.env.AGENT_WHISKER_TASK_STATE;
+  c.answer("start", START);
+  c.answer("session-start", VIEW);
+  const d = dsh();
+  createPlugin(deps)(d.ctx);
+  const root = agent(ROOT, { cwd: c.dir });
+  d.emit("agent/created", { agent: root, source: "startup" });
+  await d.waterfall("agent/pre-step", { agent: root, messages: [{}] });
+  assert.deepEqual(
+    d.contexts.map((c) => c.name),
+    ["agent-whisker:start"],
+  );
+  assert.deepEqual(d.contributors, []);
+  assert.equal(textOf(d, "agent-whisker:start", root), START);
+  assert.deepEqual(c.log(), ["agent-whisker hook dsh"]);
 });
 
 test("a root session's start line and view are two contexts; a subagent gets the root's view and no start line", {

@@ -1,5 +1,7 @@
 # @agent-whisker/cli
 
+本指南记录 Node 版。Rust 版见[快速上手](../../README.zh-CN.md#快速上手)。 任务钩子默认关闭。下文中的任务视图、自动关联和写入者标记只在启动宿主时设置了 `AGENT_WHISKER_TASK_STATE=on` 才会生效。手动命令仍可用。
+
 [English](README.md) · 简体中文
 
 `agent-whisker` CLI 管理本地文档库和会话索引。参见[快速上手](../../README.zh-CN.md#快速上手)；确切的语法请运行 `agent-whisker --help` 和 `agent-whisker <command> --help` 查看。

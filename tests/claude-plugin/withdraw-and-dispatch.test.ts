@@ -38,7 +38,7 @@ function mkhome(t: TestContext): string {
 }
 type Who = { session?: string | null; model?: string | null };
 function env(h: string, who: Who = {}): NodeJS.ProcessEnv {
-  const e: NodeJS.ProcessEnv = { ...process.env, AGENT_WHISKER_TASK_HOME: h };
+  const e: NodeJS.ProcessEnv = { ...process.env, AGENT_WHISKER_TASK_STATE: "on", AGENT_WHISKER_TASK_HOME: h };
   for (const k of CLEARED) delete e[k];
   for (const k of Object.keys(e)) if (k.startsWith("GIT_")) delete e[k];
   e.GIT_CEILING_DIRECTORIES = dirname(h);
@@ -207,7 +207,7 @@ async function dshVerdict(command: string): Promise<Verdict> {
   loaded.createPlugin({
     launcher: "/nonexistent/agent-whisker",
     taskstate: "/nonexistent/taskstate",
-    env: { PATH: "/usr/bin:/bin" },
+    env: { AGENT_WHISKER_TASK_STATE: "on", PATH: "/usr/bin:/bin" },
     limits: { hook: 1000 },
   })({ on: (event: string, l: Listener) => listeners.set(event, l), inject: () => undefined, get: () => undefined });
   const listener = listeners.get("tools/pre-execute");

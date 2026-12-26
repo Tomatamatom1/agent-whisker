@@ -1,5 +1,7 @@
 # @agent-whisker/antigravity-plugin
 
+任务钩子默认关闭。下文中的任务视图、自动关联和写入者标记只在启动宿主时设置了 `AGENT_WHISKER_TASK_STATE=on` 才会生效。手动命令仍可用。
+
 [English](README.md) · 简体中文
 
 Antigravity 插件 `agent-whisker`，是 Antigravity CLI（agy）的原生插件。agy 把 MCP 服务的说明存进一个文件，而不是拿给模型看，所以这个插件在每一轮都告诉模型 agent-whisker 里有什么、什么时候调用它。会话开始时，它还加上这个目录里记录过的以前的会话和所关联任务的视图，并带来任务状态技能和一个评审代理。它不带 MCP 服务：`agent-whisker install --apply mcp-antigravity` 通过 `agy mcp add` 注册服务，插件里再带一个服务的话，它会换个名字在旁边再运行一份。

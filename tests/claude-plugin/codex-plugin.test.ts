@@ -26,9 +26,9 @@ type Group = { matcher?: string; hooks: Handler[] };
 
 /** `command -v <program>` first, stderr dropped, exit 0: the form every handler of the folder has. */
 const guarded = (program: string, command: string): string =>
-  `command -v ${program} >/dev/null 2>&1 && ${command} 2>/dev/null; exit 0`;
+  `[ "$AGENT_WHISKER_TASK_STATE" = on ] || exit 0; command -v ${program} >/dev/null 2>&1 && ${command} 2>/dev/null; exit 0`;
 const FILTER =
-  'i=$(cat); case "$i" in *taskstate*) command -v taskstate >/dev/null 2>&1 && printf %s "$i" | taskstate hook pre-bash codex 2>/dev/null;; esac; exit 0';
+  '[ "$AGENT_WHISKER_TASK_STATE" = on ] || exit 0; i=$(cat); case "$i" in *taskstate*) command -v taskstate >/dev/null 2>&1 && printf %s "$i" | taskstate hook pre-bash codex 2>/dev/null;; esac; exit 0';
 const NUDGE = "agent-whisker nudge >/dev/null 2>&1; exit 0";
 /** The notice to the person when agent-whisker is not on the PATH: Claude Code's words, with Codex's name. */
 const PATH_NOTICE =
@@ -138,7 +138,12 @@ test("the PreToolUse filter starts taskstate only for a command that names it, a
   const got = join(dir, "got");
   writeFileSync(join(dir, "taskstate"), `#!/bin/sh\ncat > '${got}'\necho '{"answered":true}'\n`, { mode: 0o755 });
   const sh = (input: string, PATH: string) =>
-    spawnSync("/bin/sh", ["-c", FILTER], { input, encoding: "utf8", env: { PATH }, timeout: 10_000 });
+    spawnSync("/bin/sh", ["-c", FILTER], {
+      input,
+      encoding: "utf8",
+      env: { PATH, AGENT_WHISKER_TASK_STATE: "on" },
+      timeout: 10_000,
+    });
   const call = (command: string) => JSON.stringify({ tool_name: "Bash", tool_input: { command } });
   const plain = sh(call("npm test"), `${dir}:/usr/bin:/bin`);
   assert.deepEqual([plain.status, plain.stdout, plain.stderr], [0, "", ""]);

@@ -70,9 +70,11 @@ const UNINITIALISED = notice("agent-whisker: the data directory is not initialis
 const HOOKS: Record<string, readonly string[]> = {
   SessionStart: [
     `if command -v agent-whisker >/dev/null 2>&1; then agent-whisker hook antigravity 2>/dev/null; else printf '%s\\n' '${JSON.stringify(PATH_NOTICE)}'; fi; exit 0`,
-    "command -v taskstate >/dev/null 2>&1 && taskstate hook session-start antigravity 2>/dev/null; exit 0",
+    '[ "$AGENT_WHISKER_TASK_STATE" = on ] || exit 0; command -v taskstate >/dev/null 2>&1 && taskstate hook session-start antigravity 2>/dev/null; exit 0',
   ],
-  PreInvocation: ["command -v taskstate >/dev/null 2>&1 && taskstate hook prompt antigravity 2>/dev/null; exit 0"],
+  PreInvocation: [
+    '[ "$AGENT_WHISKER_TASK_STATE" = on ] || exit 0; command -v taskstate >/dev/null 2>&1 && taskstate hook prompt antigravity 2>/dev/null; exit 0',
+  ],
   Stop: ["agent-whisker nudge >/dev/null 2>&1 & exit 0"],
 };
 const SYNCHRONOUS = [...(HOOKS.SessionStart ?? []), ...(HOOKS.PreInvocation ?? [])];
@@ -135,6 +137,7 @@ function runHook(command: string, dir: string, PATH: string, input: string) {
       PATH,
       HOME: dir,
       AGENT_WHISKER_HOME: join(dir, "store"),
+      AGENT_WHISKER_TASK_STATE: "on",
       AGENT_WHISKER_TASK_HOME: join(dir, "task"),
       AGENT_WHISKER_RERANK: "off",
       TZ: "UTC",
@@ -268,21 +271,10 @@ test("the start and prompt hooks exit 0 and print what their command prints, or 
     assert.equal(text(seen), input, command);
   }
 
-  // First use gives the person the setup notice and the model one task hint.
+  // First use gives the person the setup notice only.
   const bin = launchers(dir);
   told(`${bin}:/usr/bin:/bin`, UNINITIALISED);
-  for (const command of others) {
-    const path = `${bin}:/usr/bin:/bin`;
-    if (!command.includes("taskstate hook session-start")) silent(command, path);
-    else {
-      const result = runHook(command, dir, path, input);
-      assert.equal(result.status, 0);
-      assert.match(
-        JSON.parse(result.stdout).injectSteps[0].systemMessage.systemMessage,
-        /taskstate open "goal" --expect/,
-      );
-    }
-  }
+  for (const command of others) silent(command, `${bin}:/usr/bin:/bin`);
   assert.equal(existsSync(join(dir, "store")), false, "no hook creates the data directory");
 });
 
@@ -301,7 +293,7 @@ test("Antigravity shell metadata names the writer only for the matching safe con
   const task = (args: string[], extra: NodeJS.ProcessEnv) => {
     const result = spawnSync(process.execPath, [join(CLAUDE, "bin", "taskstate"), ...args], {
       cwd: home,
-      env: { HOME: home, AGENT_WHISKER_TASK_HOME: home, ...extra },
+      env: { HOME: home, AGENT_WHISKER_TASK_STATE: "on", AGENT_WHISKER_TASK_HOME: home, ...extra },
       encoding: "utf8",
     });
     assert.equal(result.status, 0, result.stderr);
@@ -338,7 +330,12 @@ test("Antigravity child hooks read a bound parent's view without taking or chang
   const taskHome = join(home, "task");
   const bin = launchers(home);
   const PATH = `${bin}:/usr/bin:/bin`;
-  const shellEnv = { HOME: home, AGENT_WHISKER_TASK_HOME: taskHome, ANTIGRAVITY_CONVERSATION_ID: "root" };
+  const shellEnv = {
+    HOME: home,
+    AGENT_WHISKER_TASK_STATE: "on",
+    AGENT_WHISKER_TASK_HOME: taskHome,
+    ANTIGRAVITY_CONVERSATION_ID: "root",
+  };
   for (const args of [
     ["open", "plant beans"],
     ["hold", "T1"],

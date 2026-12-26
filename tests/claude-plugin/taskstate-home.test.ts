@@ -32,7 +32,7 @@ function dirs(t: TestContext): { root: string; home: string; work: string; abs: 
 }
 /** The environment of a child: HOME and the task home as given (undefined: not set), no session, no git variables. */
 function env(home: string, value: string | undefined): NodeJS.ProcessEnv {
-  const e: NodeJS.ProcessEnv = { ...process.env, HOME: home };
+  const e: NodeJS.ProcessEnv = { ...process.env, AGENT_WHISKER_TASK_STATE: "on", HOME: home };
   for (const k of Object.keys(e)) if (k.startsWith("GIT_")) delete e[k];
   for (const k of [
     "AGENT_WHISKER_TASK_SESSION",

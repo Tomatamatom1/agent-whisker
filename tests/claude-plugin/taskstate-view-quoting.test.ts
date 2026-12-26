@@ -34,7 +34,7 @@ function mkhome(t: TestContext): string {
   return h;
 }
 function env(h: string): NodeJS.ProcessEnv {
-  const e: NodeJS.ProcessEnv = { ...process.env, AGENT_WHISKER_TASK_HOME: h, HOME: h };
+  const e: NodeJS.ProcessEnv = { ...process.env, AGENT_WHISKER_TASK_STATE: "on", AGENT_WHISKER_TASK_HOME: h, HOME: h };
   for (const k of Object.keys(e)) if (k.startsWith("GIT_")) delete e[k];
   for (const k of [
     "AGENT_WHISKER_TASK_SESSION",

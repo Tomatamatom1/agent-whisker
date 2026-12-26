@@ -1,12 +1,14 @@
 # @agent-whisker/dsh-plugin
 
+任务钩子默认关闭。下文中的任务视图、自动关联和写入者标记只在启动宿主时设置了 `AGENT_WHISKER_TASK_STATE=on` 才会生效。手动命令仍可用。
+
 [English](README.md) · 简体中文
 
 DeepSeek Harness（dsh）插件：一个普通的 JavaScript 文件 `index.js`，由 dsh 从它主目录补丁层里的一行加载，在 dsh 自己的进程里运行。dsh 的模型本来就能看到 MCP 服务器的完整说明，所以插件只补上说明里说不了的东西：会话所在目录里记录过的早先会话、所挂接任务的视图、每条任务记录的写入者，以及一轮结束时提醒后台服务。它不携带 MCP 服务器：安装程序在同一个文件里把服务器注册为单独的一个条目。
 
 ## 组成部分
 
-- **根会话的两段运行时上下文**。dsh 把它们放在模型上下文里对话之后，只有其中一段变了才重新发送：一段是 `agent-whisker hook dsh` 给出的开场提示（这个目录及其下各目录里记录过多少个早先的主会话、最近的日期，以及列出这些会话的 `mcp__agent-whisker__session_search` 调用，调用里写明目录）；另一段是 `taskstate hook session-start dsh` 给出的所挂接任务的视图，在每个接收新提示的步骤之前检查（`taskstate hook prompt dsh`），每轮结束时也会检查。尚未关联任务的根会话会接管唯一的候选：任务未暂停，七天内有过条目，且在附近做过，或已用 `taskstate hold <T>` 指定交接；后者甚至可以从家目录接管。有多个候选时，启动时会列出它们；每当代理进入空闲，空闲刷新都会重新评估 `session-start` 候选，所以会话中途也可能列出。记录和关联都没有变化时，每步会复用缓存的上下文，不启动钩子。任务变化时刷新；任务关闭或暂停后，若没有替代内容，就清除过时的视图或候选。`taskstate park <T>` 会将任务排除在自动交接之外。没有匹配任务时，根会话会得到一次新建任务的提示。子代理只收到已关联任务的视图。两段上下文都不会被当作含有 `{{…}}` 变量来解析。
+- **根会话的两段运行时上下文**。dsh 把它们放在模型上下文里对话之后，只有其中一段变了才重新发送：一段是 `agent-whisker hook dsh` 给出的开场提示（这个目录及其下各目录里记录过多少个早先的主会话、最近的日期，以及列出这些会话的 `mcp__agent-whisker__session_search` 调用，调用里写明目录）；另一段是 `taskstate hook session-start dsh` 给出的所挂接任务的视图，在每个接收新提示的步骤之前检查（`taskstate hook prompt dsh`），每轮结束时也会检查。尚未关联任务的根会话会接管唯一的候选：任务未暂停，七天内有过条目，且在附近做过，或已用 `taskstate hold <T>` 指定交接；后者甚至可以从家目录接管。有多个候选时，启动时会列出它们；每当代理进入空闲，空闲刷新都会重新评估 `session-start` 候选，所以会话中途也可能列出。记录和关联都没有变化时，每步会复用缓存的上下文，不启动钩子。任务变化时刷新；任务关闭或暂停后，若没有替代内容，就清除过时的视图或候选。`taskstate park <T>` 会将任务排除在自动交接之外。子代理只收到已关联任务的视图。两段上下文都不会被当作含有 `{{…}}` 变量来解析。
 - **每次 shell 调用里的两个变量**：`DSH_AGENT_WHISKER_TASK_SESSION` 是根会话的 id，`DSH_AGENT_WHISKER_TASK_AGENT` 是 `main` 或子代理的 `<id>/<provider>`。`taskstate` 把记录记在这个会话名下，并写明这个写入者。提到 `taskstate`，并且设置其中任何一个、设置 `AGENT_WHISKER_TASK_AGENT`、`AGENT_WHISKER_TASK_MODEL`（由启动 dsh 的命令设置）、`ANTIGRAVITY_SOURCE_METADATA`，或者设置 `taskstate` 在它们之前读取的会话变量（`AGENT_WHISKER_TASK_SESSION`、`CODEX_SESSION_ID`、`PI_SESSION_ID`、`ANTIGRAVITY_CONVERSATION_ID`）的 `bash` 或 `pwsh` 命令会被拒绝，无论它用的是 shell 或 PowerShell 设置变量的哪种方式（`NAME=`、`=` 前带引号的名字、`export`、`declare`、`read`、`printf -v`、`env`、`$env:`、`Set-Item env:` 等）；只是提到它们的命令照常运行，不提 `taskstate` 的命令也照常运行，例如设置 `AGENT_WHISKER_TASK_MODEL` 来嵌套启动另一个程序的命令。这能让诚实的调用保持诚实，但不是一道边界：能写任务状态目录的 shell 可以自己往里追加任何条目。
 - **提醒后台服务**：任何代理的一轮结束时、根会话结束时，在后台运行 `agent-whisker nudge`，让服务在下一次运行时收集新的会话内容。
 - **加载记录**：`$DSH_HOME/agent-whisker-plugin.json`，内容是 `{"at": <time>, "dsh": <version>, "session": <id>}`，每个根会话开始时整个重写，这样 `agent-whisker doctor` 能判断 dsh 更新之后是否还在加载这个插件。

@@ -1,12 +1,14 @@
 {
   "name": "agent-whisker",
   "description": "The agent-whisker plugin for Claude Code and Codex",
-  "owner": { "name": "agent-whisker" },
+  "owner": {
+    "name": "agent-whisker"
+  },
   "plugins": [
     {
       "name": "agent-whisker",
       "source": "./packages/claude-plugin",
-      "description": "Task goal, expectations and evidence injected into the session and every subagent, written only through taskstate; a pointer line on the sessions recorded in this directory"
+      "description": "Local document and session retrieval. Task tracking is opt-in."
     }
   ]
 }

@@ -1,5 +1,7 @@
 # @agent-whisker/cli
 
+This guide covers the Node edition. See the [quick start](../../README.md#quick-start) for Rust. Task hooks default to off. The task views, automatic attachment and writer hooks below apply only when the host starts with `AGENT_WHISKER_TASK_STATE=on`. Manual commands remain available.
+
 English · [简体中文](README.zh-CN.md)
 
 The `agent-whisker` CLI manages the local library and session index. See the [quick start](../../README.md#quick-start), or run `agent-whisker --help` and `agent-whisker <command> --help` for exact syntax.

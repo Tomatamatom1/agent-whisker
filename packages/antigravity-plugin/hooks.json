@@ -8,14 +8,14 @@
       },
       {
         "type": "command",
-        "command": "command -v taskstate >/dev/null 2>&1 && taskstate hook session-start antigravity 2>/dev/null; exit 0",
+        "command": "[ \"$AGENT_WHISKER_TASK_STATE\" = on ] || exit 0; command -v taskstate >/dev/null 2>&1 && taskstate hook session-start antigravity 2>/dev/null; exit 0",
         "timeout": 5
       }
     ],
     "PreInvocation": [
       {
         "type": "command",
-        "command": "command -v taskstate >/dev/null 2>&1 && taskstate hook prompt antigravity 2>/dev/null; exit 0",
+        "command": "[ \"$AGENT_WHISKER_TASK_STATE\" = on ] || exit 0; command -v taskstate >/dev/null 2>&1 && taskstate hook prompt antigravity 2>/dev/null; exit 0",
         "timeout": 5
       }
     ],

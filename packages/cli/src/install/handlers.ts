@@ -55,7 +55,8 @@ export const HANDLERS: readonly Handler[] = [
 /** PATHEXT finds the `.cmd`. */
 export function windowsLine(handler: Handler): string {
   const redirect = handler.args[0] === "nudge" ? ">nul 2>&1" : "2>nul";
-  return `cmd.exe /d /c "call ${[handler.call, ...handler.args].join(" ")} ${redirect} & exit /b 0"`;
+  const guard = handler.call === "taskstate" ? "if x%AGENT_WHISKER_TASK_STATE%==xon " : "";
+  return `cmd.exe /d /c "${guard}call ${[handler.call, ...handler.args].join(" ")} ${redirect} & exit /b 0"`;
 }
 
 /** The 5-second timeout is the one the POSIX file gives. */

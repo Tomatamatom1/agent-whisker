@@ -1,7 +1,7 @@
 {
   "name": "agent-whisker",
   "version": "0.18.4",
-  "description": "Task goal, expectations and evidence injected into the session and every subagent, written only through taskstate; a pointer line on the sessions recorded in this directory",
+  "description": "Local document and session retrieval. Task tracking is opt-in.",
   "author": { "name": "agent-whisker" },
   "license": "MIT",
   "network": { "hosts": [] }

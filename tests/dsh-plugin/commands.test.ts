@@ -60,6 +60,7 @@ test("the start line from hook dsh and the view from taskstate reach the context
     HOME: w.homeDir,
     AGENT_WHISKER_HOME: w.store,
     AGENT_WHISKER_RERANK: "off",
+    AGENT_WHISKER_TASK_STATE: "on",
     AGENT_WHISKER_TASK_HOME: taskHome,
     TZ: "UTC",
     PATH: "/usr/bin:/bin",
@@ -119,7 +120,7 @@ test("the start line from hook dsh and the view from taskstate reach the context
   await preStep({ agent: root, messages: [{}] }, async () => "next");
 
   const text = (name: string, of: unknown) => contexts.find((c) => c.name === name)?.text({ agent: of }) ?? "";
-  assert.match(text("agent-whisker:task", root), /taskstate open "goal" --expect/);
+  assert.equal(text("agent-whisker:task", root), "");
   assert.equal(text("agent-whisker:task", child), "");
   assert.ok(!existsSync(join(taskHome, "state.jsonl")));
   assert.equal(taskstate(["open", "prune the roses"], inRoot).trim(), "T1");

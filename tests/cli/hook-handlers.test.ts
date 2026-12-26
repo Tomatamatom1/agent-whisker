@@ -96,7 +96,11 @@ test("Antigravity: the committed file's POSIX lines and the cmd.exe file generat
 test("the Windows lines use cmd for redirection and return success even if a hook is missing", () => {
   for (const row of HANDLERS) {
     const redirect = row.args[0] === "nudge" ? ">nul 2>&1" : "2>nul";
-    assert.equal(windowsLine(row), `cmd.exe /d /c "call ${[row.call, ...row.args].join(" ")} ${redirect} & exit /b 0"`);
+    const guard = row.call === "taskstate" ? "if x%AGENT_WHISKER_TASK_STATE%==xon " : "";
+    assert.equal(
+      windowsLine(row),
+      `cmd.exe /d /c "${guard}call ${[row.call, ...row.args].join(" ")} ${redirect} & exit /b 0"`,
+    );
   }
 });
 
@@ -109,7 +113,7 @@ test("cmd.exe hooks are silent when missing, preserve hook stdout and silence nu
     const run = () =>
       spawnSync(shell, [windowsLine(row).slice("cmd.exe ".length)], {
         cwd,
-        env: { SystemRoot: process.env.SystemRoot, PATH: cwd, PATHEXT: ".CMD" },
+        env: { AGENT_WHISKER_TASK_STATE: "on", SystemRoot: process.env.SystemRoot, PATH: cwd, PATHEXT: ".CMD" },
         windowsVerbatimArguments: true,
         encoding: "utf8",
       });

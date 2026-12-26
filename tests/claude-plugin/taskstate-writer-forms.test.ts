@@ -89,7 +89,12 @@ function scriptVerdict(home: string, command: string): Verdict {
     tool_input: { command },
     tool_use_id: "toolu_1",
   });
-  const env: NodeJS.ProcessEnv = { ...process.env, AGENT_WHISKER_TASK_HOME: home, HOME: home };
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    AGENT_WHISKER_TASK_STATE: "on",
+    AGENT_WHISKER_TASK_HOME: home,
+    HOME: home,
+  };
   for (const k of Object.keys(env)) if (k.startsWith("GIT_")) delete env[k];
   delete env.AGENT_WHISKER_TASK_SESSION;
   delete env.AGENT_WHISKER_TASK_AGENT;
@@ -116,7 +121,7 @@ async function dshListener(): Promise<(shell: string, command: string) => Promis
   loaded.createPlugin({
     launcher: "/nonexistent/agent-whisker",
     taskstate: "/nonexistent/taskstate",
-    env: { PATH: "/usr/bin:/bin" },
+    env: { AGENT_WHISKER_TASK_STATE: "on", PATH: "/usr/bin:/bin" },
     limits: { hook: 1000 },
   })(ctx);
   const listener = listeners.get("tools/pre-execute");
@@ -176,7 +181,7 @@ test("a call that is not for the Bash tool or dsh's shell tools is left alone by
     encoding: "utf8",
     input,
     cwd: h,
-    env: { ...process.env, AGENT_WHISKER_TASK_HOME: h, HOME: h },
+    env: { ...process.env, AGENT_WHISKER_TASK_STATE: "on", AGENT_WHISKER_TASK_HOME: h, HOME: h },
   });
   assert.deepEqual([r.status, r.stdout], [0, ""]);
 });

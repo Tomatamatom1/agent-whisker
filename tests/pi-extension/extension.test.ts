@@ -165,6 +165,7 @@ function world(t: TestContext) {
     AGENT_WHISKER_HOME: home,
     AGENT_WHISKER_KEYSTORE: `file:${join(base, "keys")}`,
     AGENT_WHISKER_RERANK: "off",
+    AGENT_WHISKER_TASK_STATE: "on",
     AGENT_WHISKER_TASK_HOME: join(base, "task"),
   };
   const script = (name: string, body: string) => {
@@ -507,19 +508,34 @@ test("a turn-end nudge is never waited for, leaves no zombie and never holds pi'
   const quick = Number(readFileSync(pids, "utf8").trim());
   await until(() => !alive(quick), "the ended launcher to be reaped");
 
-  // A launcher that sleeps 5 seconds, then marks that it ended: session_shutdown returns before the mark, and a pi
-  // process that ends after it exits before it too, without waiting for the launcher, which goes on and ends by
-  // itself. Which came first is the check, not a time limit, since a loaded machine slows every start. Each sleeper
-  // has its own launcher, pid file and mark.
-  const sleepy = world(t);
-  sleepy.launcher(`echo $$ > '${sleepy.file("pid")}'; sleep 5; touch '${sleepy.file("ended")}'`);
+  // Release each launcher only after its host has returned. The finite loop bounds a broken host.
+  const gated = () => {
+    const app = world(t);
+    const pid = app.file("pid");
+    const release = app.file("release");
+    const ended = app.file("ended");
+    app.launcher(`echo $$ > '${pid}'
+i=0
+while [ ! -f '${release}' ] && [ "$i" -lt 150 ]; do sleep 0.05; i=$((i+1)); done
+touch '${ended}'`);
+    return {
+      ...app,
+      async finish() {
+        await until(() => existsSync(pid) && readFileSync(pid, "utf8").trim() !== "", "the launcher to start");
+        const child = Number(readFileSync(pid, "utf8").trim());
+        assert.equal(existsSync(ended), false, "the host returned before the launcher ended");
+        writeFileSync(release, "");
+        await until(() => !alive(child), "the launcher to be reaped");
+        assert.equal(existsSync(ended), true, "the launcher ran to its end");
+      },
+    };
+  };
+  const sleepy = gated();
   const late = fakePi(sleepy.base);
   createExtension(deps(sleepy))(late.pi);
   assert.equal(await late.shutdown(), undefined);
-  assert.equal(existsSync(sleepy.file("ended")), false, "session_shutdown returned before the launcher ended");
-  const orphan = world(t);
-  const pidFile = orphan.file("pid");
-  orphan.launcher(`echo $$ > '${pidFile}'; sleep 5; touch '${orphan.file("ended")}'`);
+  await sleepy.finish();
+  const orphan = gated();
   const script = join(orphan.base, "pi.mjs");
   const entry = pathToFileURL(join(REPO, "packages", "pi-extension", "src", "index.ts")).href;
   writeFileSync(
@@ -537,14 +553,7 @@ await handlers.session_shutdown({ type: "session_shutdown", reason: "quit" }, { 
   );
   const pi = spawnSync(process.execPath, [script, orphan.env.PATH ?? ""], { encoding: "utf8", timeout: 10_000 });
   assert.equal(pi.status, 0, pi.stderr);
-  assert.equal(existsSync(orphan.file("ended")), false, "pi's process exited before the launcher ended");
-  await until(
-    () => existsSync(pidFile) && readFileSync(pidFile, "utf8").trim() !== "",
-    "the orphaned launcher to start",
-  );
-  const sleeper = Number(readFileSync(pidFile, "utf8").trim());
-  await until(() => !alive(sleeper), "the orphaned launcher to end and be reaped", 15_000);
-  assert.equal(existsSync(orphan.file("ended")), true, "the orphaned launcher ran to its end");
+  await orphan.finish();
 });
 
 /** A launcher stub: `hook pi` records its stdin in hook-pi.in and prints the file text, else answers as initialised. */
@@ -553,6 +562,24 @@ function textLauncher(w: ReturnType<typeof world>, hookBody = `cat '${w.file("te
     `case "$1 $2" in "hook pi") cat > '${w.file("hook-pi.in")}'; ${hookBody};; "nudge --json") echo '{"nudged":true}';; esac`,
   );
 }
+
+test("by default pi never starts taskstate, including when the prompt names it", {
+  skip: PI_NOT_ON_WINDOWS,
+}, async (t) => {
+  const createExtension = await factory();
+  const w = world(t);
+  delete w.env.AGENT_WHISKER_TASK_STATE;
+  w.taskstate(`touch '${w.file("unwanted")}'`);
+  textLauncher(w, "echo 'search available'");
+  const fake = fakePi(w.base);
+  createExtension(deps(w))(fake.pi);
+  await fake.start();
+  assert.deepEqual(await fake.run(), { agent_whisker: "search available" });
+  await fake.bash("taskstate show");
+  await fake.settled();
+  await fake.run();
+  assert.equal(existsSync(w.file("unwanted")), false);
+});
 
 test("session start: agent-whisker hook pi's text is the agent_whisker section of every run, and nothing when it says nothing", {
   skip: PI_NOT_ON_WINDOWS,
@@ -683,7 +710,7 @@ test("idle changes reach the next pi run once, including binding-only changes", 
   createExtension(deps(w))(fake.pi);
   await fake.start();
   const hint = await fake.run();
-  assert.match(hint.agent_whisker_task ?? "", /taskstate open/);
+  assert.equal(hint.agent_whisker_task, undefined);
   assert.deepEqual(await fake.run(), hint);
   assert.equal(reads(), 1);
 
@@ -1327,9 +1354,9 @@ test("with this checkout's taskstate and agent-whisker as the commands pi's PATH
     const first = fakePi(w.base, "first-session");
     createExtension(deps(w))(first.pi);
     await first.start();
-    assert.match((await first.run()).agent_whisker_task ?? "", /taskstate open "goal" --expect/);
+    assert.equal((await first.run()).agent_whisker_task, undefined);
     await first.settled();
-    assert.deepEqual(await first.run(), {}, "the hint is only shown at startup");
+    assert.deepEqual(await first.run(), {}, "no task is proposed");
     const opened = taskstate("open", "A made-up goal");
     const task = /\bT\d+\b/.exec(opened)?.[0];
     assert.ok(task, opened);

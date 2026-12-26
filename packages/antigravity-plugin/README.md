@@ -1,5 +1,7 @@
 # @agent-whisker/antigravity-plugin
 
+Task hooks default to off. The task views, automatic attachment and writer hooks below apply only when the host starts with `AGENT_WHISKER_TASK_STATE=on`. Manual commands remain available.
+
 English · [简体中文](README.zh-CN.md)
 
 The Antigravity plugin `agent-whisker`, a native plugin of agy, the Antigravity CLI. agy saves the MCP server's instructions to a file instead of showing them to its model, so this plugin tells the model what agent-whisker holds and when to call it, in every turn. At session start it adds the earlier sessions recorded in the directory and the attached task's view, and it brings the task-state skill and a review agent. It carries no MCP server: `agent-whisker install --apply mcp-antigravity` registers the server through `agy mcp add`, and a server in the plugin would run beside it under a second name.
