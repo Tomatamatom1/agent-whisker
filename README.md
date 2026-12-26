@@ -40,9 +40,15 @@ The demo uses a temporary directory. For your own collection, unset `AGENT_WHISK
 - `sessions sync` collects Claude Code, Codex, pi and DeepSeek Harness logs. Use `AGENT_WHISKER_AGENTS` to restrict collection and visibility. Antigravity history can come from the offline transfer or exported JSONL. Search defaults to main-session dialogue. Pass `--role all --subagents` for tools and children.
 - `service run` keeps collecting in the foreground. `nudge` requests an early pass. `service stop` ends it. The CLI can also run without the service. `doctor` checks references and `index repair` rebuilds the search index from retained text.
 
+## Incremental updates
+
+Repeat `ingest` to pick up changed files. Unchanged files reuse their text and index. A timestamp change triggers a content hash check first. A title edit only updates the index for the title passage. Originals stay read-only. The fields `reused`, `updated` and `units` count reused documents, metadata changes and newly written passages or session entries.
+
+On macOS and Linux, `service run` lets all clients share one local database process. For an existing native launchd installation on macOS, run `python3 -I -B scripts/upgrade-macos.py` from the checkout. It builds the binary, retains the previous version, reloads the service and checks the database identity and integrity. Existing clients keep their launcher path.
+
 ## MCP
 
-Register the absolute path to the binary with the argument `mcp` in a stdio client. Point every process at the same collection. The server opens it read-only, sees newly published snapshots between requests and exposes no SQL execution tool.
+Register a stable absolute executable path with the argument `mcp` in every stdio client. Point each at the same library. The tools are read-only. Each call sees one consistent snapshot and cannot execute arbitrary SQL.
 
 ```json
 {
@@ -85,21 +91,29 @@ The server description gives pi the callable name even while connecting. Return 
 
 ## Transfer from 0.3
 
-The old launcher continues to use its own format. Run the exporter from a source checkout with the old Node dependencies available. Use a private temporary folder. The destination must be an empty initialized native collection. The export is plaintext and cannot restore the original store.
+For migration only, prepare the archived dependencies with `pnpm --dir archive/node-0.3 install --frozen-lockfile` in the checkout. Use a private temporary folder and an empty initialized native collection. The transfer is plaintext. Keep the old store for a complete rollback.
 
 ```sh
 transfer="$(mktemp -d)"
-node packages/core/export-native.ts "$HOME/.agent-whisker" "$transfer/records.jsonl"
+node archive/node-0.3/packages/core/export-native.ts "$HOME/.agent-whisker" "$transfer/records.jsonl"
 "$aw" --home "$HOME/.agent-whisker-duckdb" init
 "$aw" --home "$HOME/.agent-whisker-duckdb" import "$transfer/records.jsonl"
 "$aw" --home "$HOME/.agent-whisker-duckdb" doctor
 ```
 
-If the exporter reports a stale projection, run `node packages/cli/src/main.ts status` against the old store first. The transfer includes visible current open and personal documents, a local root for each mapped project, retained entries for enabled programs and forgotten-session markers. It skips sensitive and deleted documents, old document versions, unmapped projects, model indexes, task records and installer configuration. Keep the original store. Remove the private transfer file once finished.
+If the exporter reports a stale projection, run `node archive/node-0.3/packages/cli/src/main.ts status` against the old store first. The transfer includes visible current open and personal documents, a local root for each mapped project, retained entries for enabled programs and forgotten-session markers. It skips sensitive and deleted documents, old document versions, unmapped projects, model indexes, task records and installer configuration. Keep the original store. Remove the private transfer file once finished.
+
+For an earlier Rust import, link missing file hashes separately. This only updates previously unmarked rows matching both document ID and version. New transfers already carry these hashes.
+
+```sh
+transfer="$(mktemp -d)"
+node archive/node-0.3/packages/core/export-native.ts "$HOME/.agent-whisker" "$transfer/hashes.jsonl" --file-hashes
+"$aw" --home "$HOME/.agent-whisker-duckdb" import --file-hashes "$transfer/hashes.jsonl"
+```
 
 ## Development
 
-[Native design and checks](docs/native.md) · [Contributor guide](AGENTS.md) · [Older package guides](docs/README.md)
+[Native design and checks](docs/native.md) · [Contributor guide](AGENTS.md) · [Older package guides](archive/node-0.3/docs/README.md)
 
 ```sh
 cargo test --workspace --locked
@@ -107,7 +121,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 python3 -I -B scripts/bench-native.py
 ```
 
-The current release is `0.3.0` on npm. The Node edition in `packages/` retains the installer, TUI, CJK search and optional model integrations. The Rust edition runs independently. Task tracking is off by default. Only set `AGENT_WHISKER_TASK_STATE=on` to opt into the legacy host hooks. No task ledger is required.
+`archive/node-0.3` preserves the old installer, TUI, CJK retrieval and model integrations. Everyday builds and retrieval use the native workspace alone.
 
 ## License
 

@@ -256,11 +256,6 @@ pub fn cli() -> Command {
                     .map(retrieval),
                 ),
         )
-        .subcommand(
-            Command::new("hook")
-                .about("Return a host-specific retrieval hint on stdin events")
-                .arg(positional("host").value_parser(HARNESS_NAMES)),
-        )
         .subcommand(Command::new("nudge").about("Signal the running session collector"))
         .subcommand(
             Command::new("service")

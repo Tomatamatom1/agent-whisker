@@ -63,6 +63,16 @@ class Engine:
         return value
 
     def open(self):
+        self.service = None
+        if os.name == "posix" and self.command[0] != "node":
+            self.service = subprocess.Popen([*self.command, "service", "run", "--interval", "3600"],
+                                            env=self.env, cwd=ROOT, stdout=subprocess.DEVNULL)
+            until = time.monotonic() + 15
+            while not (self.path / "run/db.sock").exists():
+                if self.service.poll() is not None or time.monotonic() > until:
+                    self.stop_service()
+                    raise RuntimeError("native service did not start")
+                time.sleep(.01)
         self.child = subprocess.Popen([*self.command, "mcp"], env=self.env, cwd=ROOT,
                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
         self.send("initialize", {"capabilities": {}, "clientInfo": {"name": "bench", "version": "1"}, "protocolVersion": "2025-11-25"})
@@ -94,11 +104,24 @@ class Engine:
             raise ValueError(value)
         return value
 
+    def stop_service(self):
+        if self.service and self.service.poll() is None:
+            try:
+                self.cli("service", "stop")
+                self.service.wait(timeout=10)
+            finally:
+                if self.service.poll() is None:
+                    self.service.terminate()
+                    self.service.wait(timeout=10)
+
     def close(self):
-        self.child.stdin.close()
-        self.child.stdout.close()
-        if self.child.wait(timeout=10):
-            raise RuntimeError("MCP exited unsuccessfully")
+        try:
+            self.child.stdin.close()
+            self.child.stdout.close()
+            if self.child.wait(timeout=10):
+                raise RuntimeError("MCP exited unsuccessfully")
+        finally:
+            self.stop_service()
 
 
 def english(engine):
@@ -277,7 +300,7 @@ def main():
     parser.add_argument("--sessions", type=int, default=250)
     parser.add_argument("--english-only", action="store_true")
     opt = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="whisker-bench-") as directory:
+    with tempfile.TemporaryDirectory(prefix="aw-bench-") as directory:
         work = Path(directory).resolve()
         native = [str(Path(opt.binary).resolve())]
         library = Engine(native, work, "library")
@@ -290,7 +313,7 @@ def main():
         make_logs(work / "claude/projects/bench", opt.sessions)
         print(json.dumps({"rust": measure(Engine(native, work, "native"), opt.sessions, include_retrieve=True)}), flush=True)
         if opt.legacy:
-            command = ["node", str(ROOT / "packages/cli/src/main.ts")]
+            command = ["node", str(ROOT / "archive/node-0.3/packages/cli/src/main.ts")]
             print(json.dumps({"legacy": measure(Engine(command, work, "legacy"), opt.sessions)}), flush=True)
 
 

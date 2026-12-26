@@ -1,7 +1,5 @@
 # 架构
 
-Rust 版请看[新版设计与检查](native.zh-CN.md)。以下内容适用于 Node 版。
-
 [文档索引](README.zh-CN.md) · [English](architecture.md) · 简体中文
 
 本页描述当前的工作区。行为的细节见下面链接的各包指南。

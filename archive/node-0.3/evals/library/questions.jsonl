@@ -1,0 +1,61 @@
+{"id":"q01","lang":"en","style":"keyword","queries":["AGENT_STORE_HOME default data path"],"evidence":[{"source":"architecture.md","contains":"the default is `~/.agent-store`"}]}
+{"id":"q02","lang":"en","style":"question","queries":["Which workspace packages does the cli package depend on"],"evidence":[{"source":"architecture.md","contains":"| core, service, mcp |"}]}
+{"id":"q03","lang":"en","style":"keyword","queries":["catalog cache snapshot size limit"],"evidence":[{"source":"architecture.md","contains":"bounded to 64 snapshots and 16 MiB of serialized payload"}]}
+{"id":"q04","lang":"en","style":"question","queries":["What does service install report when it is not running on macOS"],"evidence":[{"source":"architecture.md","contains":"`service install` and `uninstall` report `NotAvailable`"}]}
+{"id":"q05","lang":"en","style":"keyword","queries":["installer shell probe fallback"],"evidence":[{"source":"architecture.md","contains":"or fall back to `/bin/zsh`"}]}
+{"id":"q06","lang":"mixed","style":"question","queries":["statementCache 为什么不按连接做键"],"evidence":[{"source":"architecture.md","contains":"is not keyed per connection, because a statement holds its connection alive"},{"source":"specs/shared-primitives.md","contains":"缓存不按连接放进 WeakMap：语句强引用连接，键永远收不回。"}]}
+{"id":"q07","lang":"zh","style":"question","queries":["服务锁遇到扩展的忙错误码时怎么判断"],"evidence":[{"source":"specs/shared-primitives.md","contains":"SQLite 错误码仅从 Error 读取并取低八位。"},{"source":"architecture.md","contains":"SQLite classification checks for an Error with a numeric code and uses its low eight bits."}]}
+{"id":"q08","lang":"zh","style":"keyword","queries":["开启事务失败 不回滚 调用方"],"evidence":[{"source":"specs/shared-primitives.md","contains":"共用只接管自己成功开启的事务；BEGIN 失败不回滚调用方已有事务。"}]}
+{"id":"q09","lang":"zh","style":"keyword","queries":["普通对象 判断 原型"],"evidence":[{"source":"specs/shared-primitives.md","contains":"普通对象的共用判断只排除 null 和数组，不新增原型限制。"}]}
+{"id":"q10","lang":"mixed","style":"question","queries":["旧的维护操作留下的 PENDING.json 现在怎么处理"],"evidence":[{"source":"specs/cut-core-infra.md","contains":"打开和维护都拒绝遗留的 `PENDING.json`，不论其格式或操作名"},{"source":"architecture.md","contains":"Legacy `PENDING.json` requests still return `RecoveryPending` rather than clearing the marker or continuing."}]}
+{"id":"q11","lang":"mixed","style":"keyword","queries":["review 命令 删除以后 再调用"],"evidence":[{"source":"specs/cut-core-infra.md","contains":"显式调用按未知命令返回用法错误"}]}
+{"id":"q12","lang":"en","style":"keyword","queries":["mergeMemory highestTier removed"],"evidence":[{"source":"specs/cut-core-infra.md","contains":"移除仅被它调用的 highestTier 和无生产调用的 memoryTextKey"}]}
+{"id":"q13","lang":"zh","style":"keyword","queries":["重放测试 合成旧事件"],"evidence":[{"source":"specs/cut-core-infra.md","contains":"重放测试用显式输入哈希的合成旧 merge/supersede 事件替代已退役写接口"}]}
+{"id":"q14","lang":"zh","style":"keyword","queries":["外部程序 期限 秒"],"evidence":[{"source":"specs/real-files.md","contains":"外部程序经 `Host.run` 跑，每次给期限（120 秒）。"}]}
+{"id":"q15","lang":"mixed","style":"question","queries":["PDF 没有文字层的时候会怎样"],"evidence":[{"source":"specs/real-files.md","contains":"这个文件失败，错误码 `NoTextLayer`，说明里写它需要 OCR。"}]}
+{"id":"q16","lang":"en","style":"keyword","queries":["pdftotext layout flag reading order"],"evidence":[{"source":"specs/real-files.md","contains":"不加 `-layout`（要的是阅读顺序，不是版面）"}]}
+{"id":"q17","lang":"zh","style":"question","queries":["转换来的文档标题从哪里来"],"evidence":[{"source":"specs/real-files.md","contains":"转换来的文档的标题是文件名去掉扩展名。"}]}
+{"id":"q18","lang":"mixed","style":"keyword","queries":["docx pandoc 抽取器"],"evidence":[{"source":"specs/real-files.md","contains":"`pandoc -f docx -t gfm <路径>`，结果是 Markdown 那种样子。"}]}
+{"id":"q19","lang":"zh","style":"question","queries":["目录里不认识的扩展名会让整批导入失败吗"],"evidence":[{"source":"specs/real-files.md","contains":"目录里别的扩展名不算失败：跳过，最后在标准错误写一行，按扩展名列出各跳过了几个。"}]}
+{"id":"q20","lang":"zh","style":"keyword","queries":["书签 嵌套 层级 上限"],"evidence":[{"source":"specs/real-files.md","contains":"`level` 是它的嵌套深度（超过 6 记 6）"}]}
+{"id":"q21","lang":"mixed","style":"question","queries":["SKILL.md 文件会被归成什么种类"],"evidence":[{"source":"specs/real-files.md","contains":"来源 basename 是 `SKILL.md` → skill"}]}
+{"id":"q22","lang":"zh","style":"keyword","queries":["论文 判定 佐证 参考文献"],"evidence":[{"source":"specs/real-files.md","contains":"末 64,000 字符有行首 References / Bibliography / 参考文献标题"}]}
+{"id":"q23","lang":"en","style":"keyword","queries":["reclassify-kinds maintenance barrier wait"],"evidence":[{"source":"specs/real-files.md","contains":"等待排他屏障（最多 30 秒）"}]}
+{"id":"q24","lang":"zh","style":"question","queries":["为什么不把书签写成井号标题插进抽取文本"],"evidence":[{"source":"specs/real-files.md","contains":"正文里本来就有以 `#` 开头的行（教材里的代码注释），会被当成标题；转义又改了原文。"}]}
+{"id":"q25","lang":"zh","style":"keyword","queries":["音频 视频 转写"],"evidence":[{"source":"specs/real-files.md","contains":"`ffmpeg` 取音轨，`mlx_whisper` 转写"}]}
+{"id":"q26","lang":"zh","style":"keyword","queries":["工具结果 不进索引 噪声"],"evidence":[{"source":"specs/sessions.md","contains":"占 73% 到 94% 的字节，是噪声，密钥也多在这里。"}]}
+{"id":"q27","lang":"zh","style":"keyword","queries":["后台服务 会话 出错 知识库 索引"],"evidence":[{"source":"specs/sessions.md","contains":"会话这一半出错只记日志，不影响知识库那一半，也不让这一轮算失败。"}]}
+{"id":"q28","lang":"zh","style":"keyword","queries":["去重 逐字节 相同 块"],"evidence":[{"source":"specs/context.md","contains":"原文逐字节相同的块只留排在最前面的那一个"}]}
+{"id":"q29","lang":"mixed","style":"keyword","queries":["Codex 会话目录 环境变量"],"evidence":[{"source":"specs/sessions.md","contains":"`CODEX_HOME`（其下的 `sessions`）"}]}
+{"id":"q30","lang":"zh","style":"question","queries":["用户的一条话最多索引多长"],"evidence":[{"source":"specs/sessions.md","contains":"每条最多索引前 32 KB（粘贴进来的大段内容后面的不要）"}]}
+{"id":"q31","lang":"zh","style":"question","queries":["正在写的会话文件末尾那半行怎么处理"],"evidence":[{"source":"specs/sessions.md","contains":"文件末尾没有换行的半行：这次不要，下次文件变了再解析。"}]}
+{"id":"q32","lang":"en","style":"keyword","queries":["session_search recent list cursor format"],"evidence":[{"source":"specs/sessions.md","contains":"游标是 JSON 字符串 `[last_ms, id]`"}]}
+{"id":"q33","lang":"zh","style":"question","queries":["为什么会话搜索缺省不按项目限制"],"evidence":[{"source":"specs/sessions.md","contains":"这个项目的目录改过两次名，按目录限制会把自己的旧会话挡在外面。"}]}
+{"id":"q34","lang":"en","style":"keyword","queries":["initialize instructions byte budget"],"evidence":[{"source":"specs/sessions.md","contains":"整段不超过 1500 字节"},{"source":"specs/context.md","contains":"工具说明保持 tools/list ≤6144 字节，initialize instructions 连地图 ≤1500 字节。"}]}
+{"id":"q35","lang":"mixed","style":"keyword","queries":["不做记忆 remember recall"],"evidence":[{"source":"specs/sessions.md","contains":"所以这一步没有 `remember`、`recall`、摘要注入、审批、整理。"}]}
+{"id":"q36","lang":"zh","style":"question","queries":["读一个会话一次最多返回多少"],"evidence":[{"source":"specs/sessions.md","contains":"整个返回不超过 24 KB，超了截断并说明。"}]}
+{"id":"q37","lang":"en","style":"question","queries":["How does the cwd filter treat sibling directories that share a prefix"],"evidence":[{"source":"specs/sessions.md","contains":"`cwd` 按路径段匹配，包含该目录及其子目录，不包括同前缀的兄弟目录。"}]}
+{"id":"q38","lang":"zh","style":"keyword","queries":["会话 按项目 隔离 否掉"],"evidence":[{"source":"specs/sessions.md","contains":"单用户、单机，agent 本来就能用 shell 读这些文件，隔离挡不住什么，只会挡住改过名的项目。"}]}
+{"id":"q39","lang":"mixed","style":"question","queries":["Claude Code 删掉会话文件之后还能搜到吗"],"evidence":[{"source":"specs/sessions-keep.md","contains":"原文件不在了的会话照样搜得到，命中和列表里这样的会话多一个 `sourceGone: true`。"}]}
+{"id":"q40","lang":"zh","style":"keyword","queries":["重新解析 条目变少 不替换"],"evidence":[{"source":"specs/sessions-keep.md","contains":"重新解析出来的条目比留着的少（同一个解析器版本下），不换，留着的不动，计一次数"}]}
+{"id":"q41","lang":"en","style":"keyword","queries":["sessions forget undo"],"evidence":[{"source":"specs/sessions-keep.md","contains":"`agent-store sessions forget <会话> --undo`：从记下的 id 里去掉。"}]}
+{"id":"q42","lang":"mixed","style":"question","queries":["为什么不让 agent 通过 MCP 忘记会话"],"evidence":[{"source":"specs/sessions-keep.md","contains":"不做：agent 不该能删用户的记录"}]}
+{"id":"q43","lang":"en","style":"keyword","queries":["session_prefixes sha256 parsed bytes"],"evidence":[{"source":"specs/sessions-keep.md","contains":"上一次解析到的字节、前面这些字节的 sha256、读到那里时最近一行的时间。"}]}
+{"id":"q44","lang":"zh","style":"question","queries":["为什么正文和全文索引不放在同一个库里"],"evidence":[{"source":"specs/sessions-keep.md","contains":"备份会带上能重建的索引，分词规则一变还要在事实源里重建。"}]}
+{"id":"q45","lang":"mixed","style":"keyword","queries":["Codex 子代理 父会话 读多少字节"],"evidence":[{"source":"specs/sessions-keep.md","contains":"最多读前 1 MiB 的完整行来提取 session_meta 的 parent_thread_id"}]}
+{"id":"q46","lang":"en","style":"keyword","queries":["Claude Code session retention cleanupPeriodDays"],"evidence":[{"source":"specs/sessions.md","contains":"Claude Code 默认只留 30 天的会话记录（设置项 `cleanupPeriodDays`，用户没设）"},{"source":"specs/sessions-keep.md","contains":"Claude Code 默认只留 30 天的会话记录。"}]}
+{"id":"q47","lang":"zh","style":"keyword","queries":["会话 日志事件 签名"],"evidence":[{"source":"specs/sessions-keep.md","contains":"会话不是这台机器的「决定」，不需要跨设备合并的那套保证"}]}
+{"id":"q48","lang":"zh","style":"question","queries":["重排的时候哪些候选不会发给判断模型"],"evidence":[{"source":"specs/context.md","contains":"只有级别是 `open` 的文档的块才发给判断模型。"}]}
+{"id":"q49","lang":"en","style":"keyword","queries":["AGENT_STORE_RERANK_KEY auth header"],"evidence":[{"source":"specs/context.md","contains":"可选的网关密钥；未设置或为空时不发认证头。"}]}
+{"id":"q50","lang":"zh","style":"keyword","queries":["重排 超时 退回"],"evidence":[{"source":"specs/context.md","contains":"整个重排超过 6 秒。"}]}
+{"id":"q51","lang":"zh","style":"question","queries":["打了分的候选全都不够阈值时返回什么"],"evidence":[{"source":"specs/context.md","contains":"打了分的一条都不够阈值时，留分数最高的 3 条，结果里标 `confident: false`。"}]}
+{"id":"q52","lang":"en","style":"keyword","queries":["duplicate chunk copies also field"],"evidence":[{"source":"specs/context.md","contains":"列出别的副本的文档 id 和来源（最多 3 个）"}]}
+{"id":"q53","lang":"zh","style":"question","queries":["为什么不先做向量检索"],"evidence":[{"source":"specs/context.md","contains":"而量出来的问题是排序，不是召回：答案已经在候选里了。"}]}
+{"id":"q54","lang":"mixed","style":"keyword","queries":["read page 参数 冲突"],"evidence":[{"source":"specs/context.md","contains":"它和 `section`、`start`、`end` 不能同时给。"}]}
+{"id":"q55","lang":"zh","style":"keyword","queries":["按文档 结果单 摘录 字节"],"evidence":[{"source":"specs/context.md","contains":"`excerpt`（那一块开头的 200 字节，空白压成一个空格）"}]}
+{"id":"q56","lang":"zh","style":"question","queries":["用户的中文原话为什么不放进全文检索"],"evidence":[{"source":"specs/context.md","contains":"只用英文关键词前三是 0.694，混进中文原话是 0.629（严的算法）。"}]}
+{"id":"q57","lang":"en","style":"keyword","queries":["search blob cache entry limit"],"evidence":[{"source":"specs/context.md","contains":"上限 128 项、按内容估算 64 MiB"}]}
+{"id":"q58","lang":"zh","style":"question","queries":["搜会话的时候会调用判断模型吗"],"evidence":[{"source":"specs/context.md","contains":"`session_search` 不调判断模型：会话是用户的私人对话。"}]}
+{"id":"q59","lang":"mixed","style":"question","queries":["weak CJK coverage 提示什么时候出现"],"evidence":[{"source":"specs/context.md","contains":"best < 0.5 时提示，恰好一半不提示。"}]}
+{"id":"q60","lang":"zh","style":"keyword","queries":["重排失败 搜索报错 否掉"],"evidence":[{"source":"specs/context.md","contains":"知识库在本机，网关不通时也应该能搜。"}]}
+{"id":"q61","lang":"en","style":"question","queries":["How many bytes may the tools/list result take"],"evidence":[{"source":"specs/context.md","contains":"tools/list 实测 6023 字节，预算为最小覆盖的 256 字节倍数 6144"}]}

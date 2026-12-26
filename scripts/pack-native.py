@@ -47,6 +47,8 @@ def main():
         stage.mkdir()
         shutil.copy2(binary, stage / name)
         shutil.copy2(ROOT / "LICENSE", stage)
+        if platform.system() == "Darwin":
+            shutil.copy2(ROOT / "scripts/upgrade-macos.py", stage)
         for doc in ["native.md", "native.zh-CN.md"]:
             source = (ROOT / "docs" / doc).read_text(encoding="utf-8")
             text = re.sub(r"\[([^\]]+)\]\((?!native(?:\.zh-CN)?\.md\))[^)]+\)", r"\1", source)
@@ -96,6 +98,13 @@ return r.structuredContent
 ```
 
 [Source and migration instructions](https://github.com/Tomatamatom1/agent-whisker)
+
+## Existing macOS service
+
+Run `python3 -I -B upgrade-macos.py` in the extracted macOS bundle to update a native
+launchd installation. It preserves the previous binary and checks the database after restart.
+已有原生 launchd 服务的 Mac 可以在解压后的目录里运行 `python3 -I -B upgrade-macos.py`。
+更新时会保留上一版程序，并在重启后检查数据库。
 """, encoding="utf-8")
         archive = Path(shutil.make_archive(str(Path(folder) / label), "gztar", folder, label))
         final = OUT / archive.name

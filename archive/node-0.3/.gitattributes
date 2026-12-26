@@ -1,0 +1,3 @@
+# No line-ending conversion in any checkout, whatever a machine's core.autocrlf says: the tests read their fixtures
+# byte for byte (some hold CRLF or a lone CR on purpose) and the linter expects LF in the sources.
+* -text

@@ -101,10 +101,6 @@ fn run(args: &ArgMatches) -> Result<Option<Value>> {
                 _ => lookup(&store, &ctx, "session", op, a)?,
             }
         }
-        "hook" => {
-            let _ = host::hook(&store, &ctx, arg(m, "host"));
-            return Ok(None);
-        }
         "service" => host::service(&store, &ctx, m)?,
         "nudge" => {
             let v = host::nudge(&store)?;

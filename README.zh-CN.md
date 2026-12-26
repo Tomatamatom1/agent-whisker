@@ -40,9 +40,15 @@ export AGENT_WHISKER_HOME="$(mktemp -d)"
 - `sessions sync` 采集 Claude Code、Codex、pi 和 DeepSeek Harness 日志。`AGENT_WHISKER_AGENTS` 可限制采集和显示的程序。Antigravity 历史可从旧库转存或从导出的 JSONL 导入。默认只搜索主会话对话。用 `--role all --subagents` 包含工具和子会话。
 - `service run` 在前台持续同步，`nudge` 提醒服务提前检查，`service stop` 停止服务。命令行也能独立工作。`doctor` 检查引用关系，`index repair` 从留存文本重建检索索引。
 
+## 增量更新
+
+重复运行 `ingest` 即可导入变化的文件。文件没有变化时复用原文和索引。只有时间变化时先核对内容哈希。只改标题时更新标题所在段落的索引。原文件始终只读。返回的 `reused`、`updated`、`units` 分别表示复用正文的文件数、元数据变动的文件数、新写入的段落或会话条目数。
+
+在 macOS 和 Linux 上，`service run` 让各客户端共用同一个本机数据库进程。已有原生 launchd 服务的 Mac 可以在源码仓库里运行 `python3 -I -B scripts/upgrade-macos.py`。脚本构建新程序、保留上一版、重新加载服务，并确认数据库文件身份与内容一致性。无需重装各家的客户端插件。
+
 ## MCP
 
-在 stdio 客户端里填写可执行文件的绝对路径，启动参数用 `mcp`。各个进程指向同一个库。服务只读打开数据库，在请求之间切换到最新快照，不提供任意 SQL 执行工具。
+在 stdio 客户端里填写稳定的二进制绝对路径，参数用 `mcp`。各客户端连接同一个库。MCP 只提供只读工具，每次请求读取一份一致快照，不执行任意 SQL。
 
 ```json
 {
@@ -85,21 +91,29 @@ return r.structuredContent
 
 ## 从 0.3 迁移
 
-旧启动器继续使用原来的存储格式。导出工具需要源码检出和旧版 Node 依赖。请使用私有临时目录，目标须为已初始化的空白新版库。转存文件是明文，无法用它还原整个旧库。
+旧版已归档。需要转存时，在源码仓库里运行 `pnpm --dir archive/node-0.3 install --frozen-lockfile` 准备旧版依赖。请使用私有临时目录，目标须为已初始化的空白新版库。明文转存文件用于迁移，完整回滚仍需保留旧库。
 
 ```sh
 transfer="$(mktemp -d)"
-node packages/core/export-native.ts "$HOME/.agent-whisker" "$transfer/records.jsonl"
+node archive/node-0.3/packages/core/export-native.ts "$HOME/.agent-whisker" "$transfer/records.jsonl"
 "$aw" --home "$HOME/.agent-whisker-duckdb" init
 "$aw" --home "$HOME/.agent-whisker-duckdb" import "$transfer/records.jsonl"
 "$aw" --home "$HOME/.agent-whisker-duckdb" doctor
 ```
 
-若导出工具报告投影过期，先在旧库运行 `node packages/cli/src/main.ts status`。转存包含当前可见的公开和个人文档、每个能映射的项目的一个本机目录、已启用程序的留存会话和已遗忘会话的标记。敏感或已删除的文档、历史文档版本、无法映射的项目、模型索引、任务记录及安装配置均跳过。保留旧库，完成后删除临时明文文件。
+若导出工具报告投影过期，先在旧库运行 `node archive/node-0.3/packages/cli/src/main.ts status`。转存包含当前可见的公开和个人文档、每个能映射的项目的一个本机目录、已启用程序的留存会话和已遗忘会话的标记。敏感或已删除的文档、历史文档版本、无法映射的项目、模型索引、任务记录及安装配置均跳过。保留旧库，完成后删除临时明文文件。
+
+如果已迁入早期 Rust 版，可单独补齐原文件哈希。只更新文档编号和版本都匹配、且尚无文件标记的记录。新转存默认包含这些哈希。
+
+```sh
+transfer="$(mktemp -d)"
+node archive/node-0.3/packages/core/export-native.ts "$HOME/.agent-whisker" "$transfer/hashes.jsonl" --file-hashes
+"$aw" --home "$HOME/.agent-whisker-duckdb" import --file-hashes "$transfer/hashes.jsonl"
+```
 
 ## 开发
 
-[新版设计与检查](docs/native.zh-CN.md) · [开发指南](AGENTS.md) · [旧版包指南](docs/README.zh-CN.md)
+[新版设计与检查](docs/native.zh-CN.md) · [开发指南](AGENTS.md) · [旧版包指南](archive/node-0.3/docs/README.zh-CN.md)
 
 ```sh
 cargo test --workspace --locked
@@ -107,7 +121,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 python3 -I -B scripts/bench-native.py
 ```
 
-当前版本为 `0.3.0`，发布在 npm 上。`packages/` 下的 Node 版保留安装器、终端界面、中日韩检索和可选的模型接入。Rust 版独立运行。任务追踪默认关闭，只有明确需要旧版宿主钩子时才设置 `AGENT_WHISKER_TASK_STATE=on`。日常工作不要求登记任务。
+`archive/node-0.3` 保留旧安装器、TUI、中日韩检索和模型接入。日常构建和检索只需原生工作区。
 
 ## 许可证
 

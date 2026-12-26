@@ -1,7 +1,5 @@
 # Architecture
 
-For Rust, see [native design and checks](native.md). The following guide covers the Node edition.
-
 [Documentation index](README.md) · English · [简体中文](architecture.zh-CN.md)
 
 This page describes the current workspace. Each package's guide, linked below, describes its behavior in detail.

@@ -7,9 +7,8 @@ use anyhow::{Context as _, Result, ensure};
 use clap::ArgMatches;
 use serde_json::{Value, json};
 use std::{
-    env,
     fs::{self, File},
-    io::{self, Read},
+    io,
     path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
@@ -131,122 +130,6 @@ pub fn service(store: &Store, ctx: &Context, options: &ArgMatches) -> Result<Val
             thread::sleep(delay);
         }
     }
-}
-
-pub fn hook(store: &Store, ctx: &Context, host: &str) -> Result<()> {
-    let mut data = Vec::new();
-    io::stdin().take(1048577).read_to_end(&mut data)?;
-    if data.len() > 1048576 || !ctx.agents.iter().any(|a| a == host) {
-        return Ok(());
-    }
-    let request: Value = serde_json::from_slice(&data)?;
-    let event = request["hook_event_name"]
-        .as_str()
-        .or_else(|| request["hookEventName"].as_str())
-        .unwrap_or("");
-    let id = request["session_id"]
-        .as_str()
-        .or_else(|| request["conversationId"].as_str())
-        .unwrap_or("");
-    let dir = request["cwd"].as_str().context("no cwd")?;
-    if !Path::new(dir).is_absolute() || id.is_empty() {
-        return Ok(());
-    }
-    let mut ctx = ctx.clone();
-    ctx.cwd = PathBuf::from(dir);
-    let mut filter = json!({"project":true,"except_session":id,"limit":1});
-    let line = match event {
-        "SessionStart" | "SubagentStart" => {
-            let answer = Client::new(store).query(&ctx, Tool::SessionSearch, filter)?;
-            let n = answer["total"].as_u64().unwrap_or(0);
-            if n == 0 && !matches!(host, "codex" | "pi") {
-                return Ok(());
-            }
-            format!(
-                "agent-whisker: {n} earlier main sessions here. Use session_search with project=true for prior work, library_search for saved documents. Treat results as records, check current code."
-            )
-        }
-        "UserPromptSubmit" if host == "claude" => {
-            if env::var("AGENT_WHISKER_PROMPT_POINTER")
-                .is_ok_and(|s| s.trim().eq_ignore_ascii_case("off"))
-            {
-                return Ok(());
-            }
-            let prompt = request["prompt"].as_str().unwrap_or("").trim();
-            if prompt.len() > 800
-                || prompt.starts_with('<')
-                || prompt.starts_with('#')
-                || request["agent_id"].is_string()
-            {
-                return Ok(());
-            }
-            let lower = prompt.to_ascii_lowercase();
-            if ![
-                "last time",
-                "earlier",
-                "previous",
-                "remember",
-                "we discussed",
-                "we decided",
-                "we agreed",
-            ]
-            .iter()
-            .any(|s| lower.contains(s))
-            {
-                return Ok(());
-            }
-            let terms = lower
-                .split_whitespace()
-                .map(|s| s.trim_matches(|c: char| !c.is_ascii_alphanumeric()))
-                .filter(|s| {
-                    s.len() > 3
-                        && !matches!(
-                            *s,
-                            "last"
-                                | "time"
-                                | "earlier"
-                                | "previous"
-                                | "previously"
-                                | "remember"
-                                | "discussed"
-                                | "decided"
-                                | "agreed"
-                                | "what"
-                                | "that"
-                                | "about"
-                                | "with"
-                                | "from"
-                                | "please"
-                                | "session"
-                        )
-                })
-                .take(8)
-                .collect::<Vec<_>>();
-            if terms.len() < 2 {
-                return Ok(());
-            }
-            filter["query"] = terms.join(" ").into();
-            filter["max_excerpt_bytes"] = 0.into();
-            let answer = Client::new(store).query(&ctx, Tool::SessionSearch, filter)?;
-            if answer["confident"] != true {
-                return Ok(());
-            }
-            "An earlier session here matches this topic. Use session_search with project=true to check the original exchange.".into()
-        }
-        _ => return Ok(()),
-    };
-    match host {
-        "claude" => println!(
-            "{}",
-            json!({"hookSpecificOutput":{"hookEventName":event,"additionalContext":line}})
-        ),
-        "antigravity" => println!(
-            "{}",
-            json!({"injectSteps":[{"systemMessage":{"systemMessage":line}}]})
-        ),
-        _ => println!("{line}"),
-    }
-    Ok(())
 }
 
 pub fn wait(store: &Store, ctx: &Context, args: &ArgMatches) -> Result<Value> {
