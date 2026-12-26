@@ -1,6 +1,6 @@
 //! Private per-collection transport. One round trip per command avoids holding
 //! database locks in idle clients. Never replay a command after a broken reply.
-use crate::operation::{Client, Operation, scans_text};
+use crate::operation::{Cancellation, Client, Operation, scans_text};
 use agent_whisker_core::{Context, Store};
 use anyhow::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -73,10 +73,19 @@ pub enum Route {
     Standalone(Option<fs::File>),
 }
 
-pub fn send(store: &Store, ctx: &Context, op: &Operation) -> Result<Route> {
+pub fn send(
+    store: &Store,
+    ctx: &Context,
+    op: &Operation,
+    cancel: Option<&Cancellation>,
+) -> Result<Route> {
     let path = socket(store);
     let started = Instant::now();
     let mut stream = loop {
+        ensure!(
+            !cancel.is_some_and(Cancellation::stopped),
+            "request cancelled"
+        );
         if let Some(s) = connect(store, &path)? {
             break s;
         }
@@ -101,6 +110,9 @@ pub fn send(store: &Store, ctx: &Context, op: &Operation) -> Result<Route> {
     };
     let body = serde_json::to_vec(&(ctx, op))?;
     ensure!(body.len() as u64 <= MAX, "local request too large");
+    if let Some(signal) = cancel {
+        signal.attach(&stream)?;
+    }
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
     stream.write_all(&body)?;
     stream.shutdown(Shutdown::Write)?;
@@ -139,7 +151,17 @@ fn read_requests(store: &Store, queue: mpsc::Receiver<Work>, quit: &AtomicBool) 
         if quit.load(Ordering::Acquire) {
             break;
         }
-        respond(stream, reader.execute(&ctx, op));
+        // A request always ends with a write half-close. Probe the reply side
+        // without sending data, so an abandoned scan can release its reader.
+        let cancelled = || {
+            quit.load(Ordering::Acquire)
+                || matches!(
+                    (&stream).write(&[]),
+                    Err(e) if matches!(e.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset | io::ErrorKind::NotConnected)
+                )
+        };
+        let result = reader.execute(&ctx, op, &cancelled);
+        respond(stream, result);
     }
 }
 
@@ -222,7 +244,9 @@ impl Server {
     // the exclusive lock, and the reader keeps serving the last committed view.
     pub fn poll(&mut self, timeout: Duration) -> Result<()> {
         match self.writes.recv_timeout(timeout) {
-            Ok((stream, Request(ctx, op))) => respond(stream, self.writer.execute(&ctx, op)),
+            Ok((stream, Request(ctx, op))) => {
+                respond(stream, self.writer.execute(&ctx, op, &|| false))
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => anyhow::bail!("local service exited"),
         }

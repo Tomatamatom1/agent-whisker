@@ -1,10 +1,10 @@
-use crate::operation::{Client, scans_text};
+use crate::operation::{Cancellation, Client, scans_text};
 use agent_whisker_core::{Context, Store, Tool};
 use anyhow::{Context as _, Result};
 use serde_json::{Value, json};
 use std::{
     io::{self, BufRead, Read, Write},
-    sync::mpsc,
+    sync::{Arc, Weak, mpsc},
     thread,
 };
 
@@ -37,9 +37,16 @@ struct Server<'a> {
 }
 
 impl Server<'_> {
-    fn call(&mut self, name: &str, arguments: Value) -> Result<Value> {
+    fn call(
+        &mut self,
+        name: &str,
+        arguments: Value,
+        signal: Option<&Cancellation>,
+    ) -> Result<Value> {
         let tool = Tool::named(name).ok_or_else(|| anyhow::anyhow!("unknown retrieval tool"))?;
-        let mut result = self.client.query(self.context, tool, arguments)?;
+        let mut result = self
+            .client
+            .query_with(self.context, tool, arguments, signal)?;
         if tool == Tool::LibraryRead
             && let Some(chunks) = result["chunks"].as_array()
             && let (Some(first), Some(last)) = (chunks.first(), chunks.last())
@@ -64,7 +71,7 @@ impl Server<'_> {
         }
         Ok(result)
     }
-    fn request(&mut self, v: Value) -> Option<Value> {
+    fn request(&mut self, v: Value, signal: Option<&Cancellation>) -> Option<Value> {
         let id = &v["id"];
         if !v.is_object()
             || v["jsonrpc"] != "2.0"
@@ -107,7 +114,7 @@ impl Server<'_> {
                     .get("arguments")
                     .cloned()
                     .unwrap_or_else(|| json!({}));
-                match self.call(name, args) {
+                match self.call(name, args, signal) {
                     Ok(value) if name == Tool::Retrieve.name() => {
                         json!({"content":[{"type":"text","text":value.to_string()}],"structuredContent":value,"isError":false})
                     }
@@ -144,13 +151,19 @@ fn write_frame(reply: &Value) -> Result<()> {
     Ok(())
 }
 
-fn read_frames(store: &Store, ctx: &Context, scans: mpsc::SyncSender<Value>) -> Result<()> {
+struct Scan {
+    request: Value,
+    cancelled: Arc<Cancellation>,
+}
+
+fn read_frames(store: &Store, ctx: &Context, scans: mpsc::SyncSender<Scan>) -> Result<()> {
     let mut input = io::stdin().lock();
     let mut server = Server {
         client: Client::new(store),
         context: ctx,
         initialized: false,
     };
+    let mut pending: Vec<(Value, Weak<Cancellation>)> = Vec::new();
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -167,13 +180,35 @@ fn read_frames(store: &Store, ctx: &Context, scans: mpsc::SyncSender<Value>) -> 
             failure(&Value::Null, -32600, "Request exceeds 1 MiB")
         } else {
             match serde_json::from_slice::<Value>(&line) {
-                Ok(v) if server.initialized && scan_call(&v) => match scans.try_send(v) {
-                    Ok(()) => continue,
-                    Err(mpsc::TrySendError::Full(v) | mpsc::TrySendError::Disconnected(v)) => {
-                        failure(&v["id"], -32001, "Scan queue unavailable")
+                Ok(v)
+                    if v["jsonrpc"] == "2.0"
+                        && v["method"] == "notifications/cancelled"
+                        && v.get("id").is_none() =>
+                {
+                    if let Some(id) = v["params"].get("requestId") {
+                        for (_, flag) in pending.iter().filter(|(key, _)| key == id) {
+                            if let Some(signal) = flag.upgrade() {
+                                signal.cancel();
+                            }
+                        }
                     }
-                },
-                Ok(v) => match server.request(v) {
+                    continue;
+                }
+                Ok(v) if server.initialized && scan_call(&v) => {
+                    pending.retain(|(_, flag)| flag.strong_count() > 0);
+                    let cancelled = Arc::new(Cancellation::default());
+                    pending.push((v["id"].clone(), Arc::downgrade(&cancelled)));
+                    match scans.try_send(Scan {
+                        request: v,
+                        cancelled,
+                    }) {
+                        Ok(()) => continue,
+                        Err(
+                            mpsc::TrySendError::Full(scan) | mpsc::TrySendError::Disconnected(scan),
+                        ) => failure(&scan.request["id"], -32001, "Scan queue unavailable"),
+                    }
+                }
+                Ok(v) => match server.request(v, None) {
                     Some(reply) => reply,
                     None => continue,
                 },
@@ -195,8 +230,13 @@ pub fn serve(store: &Store, ctx: &Context) -> Result<()> {
                 context: ctx,
                 initialized: true,
             };
-            for v in requests {
-                if let Some(reply) = server.request(v) {
+            for Scan { request, cancelled } in requests {
+                if cancelled.stopped() {
+                    continue;
+                }
+                if let Some(reply) = server.request(request, Some(&cancelled))
+                    && !cancelled.stopped()
+                {
                     write_frame(&reply)?;
                 }
             }

@@ -1,6 +1,6 @@
 use super::{Args, Selection, Tool, View, entry, metadata, store};
 use crate::prefix;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use duckdb::params;
 use regex::RegexBuilder;
 use serde_json::{Value, json};
@@ -108,7 +108,12 @@ impl View<'_> {
         let mut found = 0usize;
         let mut body = String::new();
         let mut offsets = Vec::new();
+        let mut visited = 0usize;
         store::visit_units(self.db, &sources, |s, uid, u| {
+            if visited.is_multiple_of(1024) {
+                ensure!(!(self.cancelled)(), "request cancelled");
+            }
+            visited += 1;
             if !session {
                 offsets.push(body.len());
                 body.push_str(&u.body);

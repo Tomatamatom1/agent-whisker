@@ -236,6 +236,16 @@ impl Reader {
         Ok(value)
     }
     pub fn call(&mut self, ctx: &Context, tool: Tool, input: Value) -> Result<Value> {
+        self.call_cancellable(ctx, tool, input, &|| false)
+    }
+    pub fn call_cancellable(
+        &mut self,
+        ctx: &Context,
+        tool: Tool,
+        input: Value,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Value> {
+        ensure!(!cancelled(), "request cancelled");
         let args = tool.decode(input)?;
         let mut connection = self.store.snapshot()?;
         let tx = connection.transaction()?;
@@ -243,6 +253,7 @@ impl Reader {
         View {
             reader: self,
             db: &tx,
+            cancelled,
         }
         .dispatch(ctx, tool, args)
     }
@@ -251,6 +262,7 @@ impl Reader {
 struct View<'a> {
     reader: &'a mut Reader,
     db: &'a Connection,
+    cancelled: &'a dyn Fn() -> bool,
 }
 impl std::ops::Deref for View<'_> {
     type Target = Reader;

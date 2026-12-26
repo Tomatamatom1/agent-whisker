@@ -4,10 +4,40 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(unix)]
+use std::{net::Shutdown, os::unix::net::UnixStream, sync::Mutex};
 
 pub fn scans_text(tool: Tool, args: &Value) -> bool {
     matches!(tool, Tool::LibraryGrep | Tool::SessionGrep)
         || (tool == Tool::SessionSearch && args.get("file").is_some())
+}
+
+#[derive(Default)]
+pub struct Cancellation {
+    stopped: AtomicBool,
+    #[cfg(unix)]
+    socket: Mutex<Option<UnixStream>>,
+}
+
+impl Cancellation {
+    pub fn cancel(&self) {
+        self.stopped.store(true, Ordering::Release);
+        #[cfg(unix)]
+        if let Some(stream) = self.socket.lock().unwrap().take() {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+    pub fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
+    #[cfg(unix)]
+    pub fn attach(&self, stream: &UnixStream) -> Result<()> {
+        let mut slot = self.socket.lock().unwrap();
+        ensure!(!self.stopped(), "request cancelled");
+        *slot = Some(stream.try_clone()?);
+        Ok(())
+    }
 }
 
 // Only Query is reachable from MCP. The local CLI sends typed operations, never SQL or shell commands.
@@ -45,19 +75,38 @@ impl Client {
     }
 
     pub fn run(&mut self, ctx: &Context, op: Operation) -> Result<Value> {
+        self.run_with(ctx, op, None)
+    }
+
+    fn run_with(
+        &mut self,
+        ctx: &Context,
+        op: Operation,
+        signal: Option<&Cancellation>,
+    ) -> Result<Value> {
         #[cfg(unix)]
-        let _lease = match crate::local::send(&self.store, ctx, &op)? {
+        let _lease = match crate::local::send(&self.store, ctx, &op, signal)? {
             crate::local::Route::Reply(reply) => {
                 self.reader = None;
                 return Ok(reply);
             }
             crate::local::Route::Standalone(lock) => lock,
         };
-        self.execute(ctx, op)
+        self.execute(ctx, op, &|| signal.is_some_and(Cancellation::stopped))
     }
 
     pub fn query(&mut self, ctx: &Context, tool: Tool, input: Value) -> Result<Value> {
-        self.run(ctx, Operation::Query(tool, input))
+        self.query_with(ctx, tool, input, None)
+    }
+
+    pub fn query_with(
+        &mut self,
+        ctx: &Context,
+        tool: Tool,
+        input: Value,
+        signal: Option<&Cancellation>,
+    ) -> Result<Value> {
+        self.run_with(ctx, Operation::Query(tool, input), signal)
     }
 
     fn reader(&mut self) -> Result<&mut Reader> {
@@ -67,11 +116,18 @@ impl Client {
         Ok(self.reader.as_mut().unwrap())
     }
 
-    pub(super) fn execute(&mut self, ctx: &Context, op: Operation) -> Result<Value> {
+    pub(super) fn execute(
+        &mut self,
+        ctx: &Context,
+        op: Operation,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Value> {
         use Operation::*;
         let store = &self.store;
         Ok(match op {
-            Query(tool, args) => self.reader()?.call(ctx, tool, args)?,
+            Query(tool, args) => self
+                .reader()?
+                .call_cancellable(ctx, tool, args, cancelled)?,
             Doctor => self.reader()?.check(ctx)?,
             Status | Projects | Exclusions | Active(_) => {
                 let r = self.reader()?;

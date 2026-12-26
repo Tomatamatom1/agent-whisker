@@ -49,6 +49,17 @@ fn grep_preserves_display_order_counts_and_lines_across_storage_ranges() -> Resu
     fs::write(&file, records.map(|r| r.to_string()).join("\n"))?;
     let report = store.import(&file)?;
     let mut reader = store.reader()?;
+    let probes = std::cell::Cell::new(0);
+    let stopped = reader.call_cancellable(
+        &ctx,
+        Tool::LibraryGrep,
+        json!({"pattern":"target"}),
+        &|| {
+            probes.set(probes.get() + 1);
+            probes.get() == 3
+        },
+    );
+    assert!(stopped.unwrap_err().to_string().contains("cancelled"));
     let grep = |pattern: &str| json!({"pattern":pattern,"kind":"note","limit":2,"per_document":1,"context":1});
     let rows = reader.call(&ctx, Tool::LibraryGrep, grep("^target$"))?;
     assert_eq!(rows["count"], 4);

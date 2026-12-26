@@ -283,6 +283,30 @@ fn a_pending_grep_does_not_block_the_same_mcp_connection() {
     let reply = c.receive();
     assert_eq!(reply["id"], "slow");
     assert_eq!(reply["result"]["isError"], false);
+
+    let grep = |id| {
+        json!({"jsonrpc":"2.0","method":"tools/call","id":id,
+        "params":{"name":"library_grep","arguments":{"pattern":"rank"}}})
+        .to_string()
+    };
+    c.send(&grep(3));
+    let abandoned = accept();
+    c.send(&grep(4));
+    for id in [4, 3] {
+        c.send(
+            &json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":id}})
+                .to_string(),
+        );
+    }
+    c.send(&grep(5));
+    // The pending call must close and the queued one must be skipped.
+    accept()
+        .write_all(br#"{"Ok":{"hits":[],"count":0}}"#)
+        .unwrap();
+    drop(abandoned);
+    let reply = c.receive();
+    assert_eq!(reply["id"], 5);
+    assert_eq!(reply["result"]["isError"], false);
 }
 
 #[cfg(unix)]

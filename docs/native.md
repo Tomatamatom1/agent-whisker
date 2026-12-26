@@ -25,6 +25,8 @@ Initialization creates the database once. Following [DuckDB's process concurrenc
 
 The service gives grep and session file scans a separate reader with a bounded queue. The stdio server also separates scans from ordinary requests. Match replies by JSON-RPC ID because a later lookup may finish first. Scans read disjoint ranges of unit IDs and retain the highest-priority rows in display order. Limits affect returned rows only. Counts still include every visible match.
 
+Send `notifications/cancelled` with the original `requestId` to drop a queued or running grep. The reader checks between batches of work. A disconnected client can also release its scan when the local socket reports disconnection. Writes always finish or roll back through the collector.
+
 Stop the service and wait for exit before backing up. Preserve `whisker.duckdb.wal` for recovery of committed changes after an abrupt stop. Startup waits for transient standalone reads. A disconnected client never automatically replays an operation after sending it.
 
 File ingestion checks path, scope and exclusions first. Unix file identity includes size, modification time, device, inode and status change time. Changed metadata prompts a source SHA-256 check. Matching bytes retain the document version and extracted text. Growing plain session logs verify their prior prefix before appending. Changed compressed logs are reparsed. Transferred logs reuse prior sizes and microsecond timestamps. Empty and truncated logs are remembered until they change again.
