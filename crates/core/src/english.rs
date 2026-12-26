@@ -104,7 +104,9 @@ impl Terms {
 pub(crate) struct Query {
     pub terms: Vec<String>,
     pub phrases: Vec<Vec<String>>,
-    pub needles: Vec<String>,
+    needles: Vec<String>,
+    pub labels: Vec<String>,
+    identifiers: u64,
     anchors: u64,
 }
 
@@ -117,6 +119,7 @@ impl Query {
         let mut terms = Vec::new();
         let mut phrases = Vec::new();
         let mut needles = Vec::new();
+        let mut labels = Vec::new();
         let mut seen = HashSet::new();
         let mut fallback = Vec::new();
         let mut quoted = false;
@@ -129,11 +132,12 @@ impl Query {
                 }
                 let key = stem(&token).into_owned();
                 if !quoted && STOP.contains(&token.as_str()) {
-                    fallback.push(key);
+                    fallback.push((key, raw));
                     continue;
                 }
                 if seen.insert(key.clone()) {
                     terms.push(key);
+                    labels.push(raw.to_owned());
                     needles.push(normalize(raw));
                 }
             }
@@ -143,9 +147,10 @@ impl Query {
             quoted = !quoted;
         }
         if terms.is_empty() {
-            for key in fallback {
+            for (key, raw) in fallback {
                 if seen.insert(key.clone()) {
                     terms.push(key);
+                    labels.push(raw.to_owned());
                 }
             }
         }
@@ -158,12 +163,57 @@ impl Query {
             "at most {MAX_WORDS} distinct words per query"
         );
         needles.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        let mut identifiers = 0;
+        for (i, label) in labels.iter().enumerate() {
+            if label.contains(['_', '+', '#'])
+                || label
+                    .as_bytes()
+                    .windows(2)
+                    .any(|p| p[0].is_ascii_lowercase() && p[1].is_ascii_uppercase())
+            {
+                identifiers |= 1 << i;
+            }
+        }
         Ok(Self {
             terms,
             phrases,
             needles,
+            labels,
+            identifiers,
             anchors: 0,
         })
+    }
+
+    pub fn weight(&self, i: usize, idf: f64) -> f64 {
+        // Ordinary words each count once. Add information only below 1%
+        // prevalence so a small spelling-frequency difference cannot dominate.
+        let identifier = if self.identifiers & (1 << i) != 0 {
+            3.0
+        } else {
+            0.0
+        };
+        1.0 + identifier + (idf - 100_f64.ln()).max(0.0)
+    }
+
+    pub fn missing(&self, matched: u64) -> Vec<&str> {
+        self.labels
+            .iter()
+            .enumerate()
+            .filter_map(|(i, word)| (matched & (1 << i) == 0).then_some(word.as_str()))
+            .collect()
+    }
+
+    pub fn prioritize_excerpt(&mut self, weights: &[f64]) {
+        let mut indices = (0..self.labels.len()).collect::<Vec<_>>();
+        indices.sort_by(|&a, &b| {
+            weights[b]
+                .total_cmp(&weights[a])
+                .then_with(|| self.labels[b].len().cmp(&self.labels[a].len()))
+        });
+        self.needles = indices
+            .iter()
+            .map(|&i| normalize(&self.labels[i]))
+            .collect();
     }
 
     pub fn mandatory(&self) -> HashSet<String> {

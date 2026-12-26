@@ -87,9 +87,36 @@ impl Cache {
 }
 
 #[derive(Default)]
+pub(super) struct Frequencies {
+    units: u64,
+    matches: Vec<usize>,
+}
+
+impl Frequencies {
+    pub(super) fn merge(&mut self, other: Self) {
+        self.units += other.units;
+        self.matches.resize(other.matches.len(), 0);
+        for (count, added) in self.matches.iter_mut().zip(other.matches) {
+            *count += added;
+        }
+    }
+
+    fn idf(&self, i: usize) -> f64 {
+        ((self.units as f64 + 1.) / (self.matches[i] as f64 + 0.5)).ln()
+    }
+
+    pub(super) fn weights(&self, query: &Query) -> Vec<f64> {
+        (0..query.terms.len())
+            .map(|i| query.weight(i, self.idf(i)))
+            .collect()
+    }
+}
+
+#[derive(Default)]
 struct Score {
     score: f64,
-    matched: usize,
+    weight: f64,
+    matched: u64,
     required: usize,
     ts: i64,
 }
@@ -100,6 +127,8 @@ pub(super) const RRF_K: f64 = 60.0;
 pub(super) struct Candidate {
     pub(super) uid: i64,
     pub(super) score: f64,
+    matched: u64,
+    weight: f64,
     ts: i64,
     full: bool,
     queries: Vec<usize>,
@@ -109,7 +138,7 @@ fn rank(
     query: &Query,
     lists: &HashMap<String, Rc<Vec<Posting>>>,
     selection: &Selection,
-    n: f64,
+    freq: &mut Frequencies,
     avg: f64,
     depth: usize,
     mut keep: impl FnMut(i64) -> bool,
@@ -129,13 +158,15 @@ fn rank(
             return Vec::new();
         }
     }
-    for term in &query.terms {
+    for (i, term) in query.terms.iter().enumerate() {
         let mandatory = required.contains(term);
         let matched = lists[term].iter().filter(visible).collect::<Vec<_>>();
+        freq.matches[i] = matched.len();
         if matched.is_empty() {
             continue;
         }
-        let idf = ((n + 1.) / (matched.len() as f64 + 0.5)).ln();
+        let idf = freq.idf(i);
+        let weight = query.weight(i, idf);
         for p in matched {
             let hit = if required.is_empty() {
                 scores.entry(p.uid).or_default()
@@ -158,7 +189,8 @@ fn rank(
                 _ => 1.,
             };
             hit.score += idf * normalized * boost * role;
-            hit.matched += 1;
+            hit.matched |= 1 << i;
+            hit.weight += weight;
             hit.required += usize::from(mandatory);
             hit.ts = p.ts;
         }
@@ -168,8 +200,8 @@ fn rank(
         .filter(|(_, score)| score.required == required.len())
         .collect::<Vec<_>>();
     let compare = |(aid, a): &(i64, Score), (bid, b): &(i64, Score)| {
-        b.matched
-            .cmp(&a.matched)
+        b.weight
+            .total_cmp(&a.weight)
             .then_with(|| b.score.total_cmp(&a.score))
             .then_with(|| b.ts.cmp(&a.ts))
             .then_with(|| aid.cmp(bid))
@@ -239,7 +271,7 @@ impl View<'_> {
         sel: &Selection,
         depth: usize,
         cap: usize,
-    ) -> Result<Vec<Candidate>> {
+    ) -> Result<(Vec<Candidate>, Frequencies)> {
         let (n, words) = sel.slots.iter().fold((0u64, 0u64), |(n, w), slot| {
             let s = &self.sources[slot];
             (n + u64::from(s.total), w + s.words)
@@ -251,19 +283,30 @@ impl View<'_> {
             self.reader.cache.get(self.db, queries)?
         };
         let mut fused = HashMap::<i64, Candidate>::new();
+        let mut first = Frequencies {
+            units: n,
+            matches: vec![0; queries[0].terms.len()],
+        };
         for (qno, query) in queries.iter().enumerate() {
             if n == 0 {
                 break;
             }
+            let mut freq = Frequencies {
+                units: n,
+                matches: vec![0; query.terms.len()],
+            };
             let ranked = rank(
                 query,
                 &lists,
                 sel,
-                n as f64,
+                &mut freq,
                 avg,
                 depth,
                 self.quota(cap, usize::MAX),
             );
+            if qno == 0 {
+                first = freq;
+            }
             let mut keep = self.quota(cap, usize::MAX);
             let mut position = 0;
             let mut found = 0;
@@ -295,7 +338,9 @@ impl View<'_> {
                     hit.uid = *uid;
                     hit.score += 1.0 / (RRF_K + position as f64);
                     hit.ts = score.ts;
-                    hit.full |= score.matched == query.terms.len();
+                    hit.full |= score.matched.count_ones() as usize == query.terms.len();
+                    hit.matched = score.matched;
+                    hit.weight = score.weight;
                     hit.queries.push(qno);
                     found += 1;
                     if found >= depth {
@@ -315,21 +360,18 @@ impl View<'_> {
                 .then_with(|| b.ts.cmp(&a.ts))
                 .then_with(|| a.uid.cmp(&b.uid))
         });
-        Ok(order)
+        Ok((order, first))
     }
 
     pub(super) fn search(&mut self, tool: Tool, args: &Args, sel: &Selection) -> Result<Value> {
-        let queries = args
+        let mut queries = args
             .query
             .iter()
             .chain(&args.queries)
             .chain(&args.question)
             .map(|q| Query::parse(q))
             .collect::<Result<Vec<_>>>()?;
-        if queries.is_empty() {
-            ensure!(tool.sessions(), "provide query or queries");
-            return self.list(tool, args, sel);
-        }
+        ensure!(!queries.is_empty(), "provide query or queries");
         let limit = args.limit.unwrap_or(8);
         let budget = args.max_excerpt_bytes.unwrap_or(480);
         let grouped = args.group.is_some();
@@ -346,7 +388,12 @@ impl View<'_> {
         } else {
             depth
         };
-        let mut order = self.candidates(&queries, sel, depth, cap)?;
+        let (mut order, freq) = self.candidates(&queries, sel, depth, cap)?;
+        let weights = freq.weights(&queries[0]);
+        let possible = weights.iter().sum::<f64>();
+        if queries.len() == 1 {
+            queries[0].prioritize_excerpt(&weights);
+        }
         let mut keep = self.quota(cap, if grouped { limit } else { usize::MAX });
         order.retain(|c| keep(c.uid));
         if !grouped {
@@ -380,7 +427,15 @@ impl View<'_> {
             if source.pdf() {
                 row["page"] = (u.section + 1).into();
             }
-            row["score"] = json!((candidate.score * 1e6).round() / 1e6);
+            let score = if queries.len() == 1 {
+                if !candidate.full {
+                    row["missing"] = json!(queries[0].missing(candidate.matched));
+                }
+                candidate.weight / possible
+            } else {
+                candidate.score
+            };
+            row["score"] = json!((score * 1e6).round() / 1e6);
             if budget > 0 {
                 row["text"] = excerpt(&u.body, &queries, budget).into();
             }

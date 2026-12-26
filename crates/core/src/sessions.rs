@@ -77,6 +77,50 @@ fn hidden(text: &str) -> bool {
     .any(|p| text.trim_start().starts_with(p))
 }
 
+pub(crate) fn wrapped_title(body: &str) -> Option<&str> {
+    let body = body.trim_start();
+    if body.starts_with("<realtime_delegation>") {
+        if body.contains("<source>transcript_tail_flush</source>") {
+            return Some(
+                body.split_once("<transcript_delta>")
+                    .and_then(|(_, tail)| tail.split_once("</transcript_delta>"))
+                    .and_then(|(delta, _)| {
+                        delta
+                            .lines()
+                            .rev()
+                            .find_map(|line| line.trim().strip_prefix("user:"))
+                    })
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Voice conversation"),
+            );
+        }
+        return Some(
+            body.split_once("<input>")
+                .and_then(|(_, s)| s.split_once("</input>"))
+                .map(|(s, _)| s.trim())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Voice conversation"),
+        );
+    }
+    if body.starts_with("# Files mentioned by the user:") {
+        return Some(
+            ["## My request:", "# My request for Codex:"]
+                .iter()
+                .find_map(|marker| body.split_once(marker))
+                .map(|(_, s)| s.trim_start())
+                .filter(|s| !s.is_empty() && !s.starts_with('<'))
+                .unwrap_or("File attachment"),
+        );
+    }
+    None
+}
+
+pub(crate) fn user_title(body: &str) -> String {
+    let text = wrapped_title(body).unwrap_or(body);
+    prefix(text.trim().lines().next().unwrap_or_default(), 200).into()
+}
+
 #[derive(Default)]
 struct Log {
     units: Vec<Unit>,
@@ -102,7 +146,7 @@ impl Log {
         let safe = redact(body);
         let body = safe.as_ref();
         if self.title.is_empty() && role == "user" && kind.is_empty() {
-            self.title = prefix(body.trim().lines().next().unwrap_or_default(), 200).into();
+            self.title = user_title(body);
         }
         let budget = if role == "tool" {
             MAX_TOOL

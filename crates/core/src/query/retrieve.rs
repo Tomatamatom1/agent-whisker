@@ -1,6 +1,6 @@
 use super::{
     Args, Context, Reader, Selection, Tool, View, entry,
-    rank::{Candidate, RRF_K},
+    rank::{Candidate, Frequencies, RRF_K},
 };
 use crate::{Source, Unit, english::Focus, iso, prefix};
 use anyhow::{Context as _, Result, ensure};
@@ -15,6 +15,8 @@ struct Passage {
     uid: i64,
     range: Range<usize>,
     matched: u64,
+    weight: f64,
+    example: bool,
     quality: f64,
 }
 
@@ -124,7 +126,7 @@ fn fingerprint(text: &str) -> String {
 impl View<'_> {
     pub(super) fn retrieve(&mut self, ctx: &Context, mut args: Args) -> Result<Value> {
         let raw = args.query.as_deref().context("missing query")?;
-        let focus = Focus::parse(raw)?;
+        let mut focus = Focus::parse(raw)?;
         let limited = args.harness.is_some()
             || args.role.is_some()
             || args.since.is_some()
@@ -148,25 +150,31 @@ impl View<'_> {
         let bytes = args.max_bytes.unwrap_or(4096);
         let depth = (limit * 4).max(16);
         let mut pool = Vec::new();
+        let mut frequencies = Frequencies::default();
         let mut sessions = None;
         let mut result =
             json!({"schema":1,"generation":self.generation,"coverage":"none","hits":[]});
         if corpus != "sessions" {
             let sel = self.select(ctx, Tool::LibrarySearch, &args)?;
             result["searched"]["documents"] = sel.slots.len().into();
-            pool.extend(self.candidates(slice::from_ref(&focus.query), &sel, depth, 6)?);
+            let (hits, freq) = self.candidates(slice::from_ref(&focus.query), &sel, depth, 6)?;
+            frequencies.merge(freq);
+            pool.extend(hits);
         }
         if corpus != "library" {
             let mut sel = self.select(ctx, Tool::SessionSearch, &args)?;
             sel.exclude_notices = sel.speaker.as_deref() == Some("dialogue");
             result["searched"]["sessions"] = sel.slots.len().into();
-            pool.extend(self.candidates(slice::from_ref(&focus.query), &sel, depth, 6)?);
+            let (hits, freq) = self.candidates(slice::from_ref(&focus.query), &sel, depth, 6)?;
+            frequencies.merge(freq);
+            pool.extend(hits);
             result["synced"] = json!((self.synced > 0).then(|| iso(self.synced)));
             sessions = Some(sel);
         }
+        focus.weights = frequencies.weights(&focus.query);
         let quote_bytes = (bytes / 3).min(672).max(raw.len().min(bytes - 448));
         let units = self.passage_units(&pool)?;
-        let passages = rerank(pool, &units, &focus, quote_bytes)?;
+        let passages = rerank(pool, &units, &focus, raw, quote_bytes)?;
         let packet = Packet {
             reader: self,
             units,
@@ -227,10 +235,26 @@ impl View<'_> {
     }
 }
 
+// A past agent may have pasted a tool's request into its report. Keep such
+// examples searchable without treating the copied question as its own answer.
+fn query_example(quote: &str, raw: &str) -> bool {
+    let Some((before, _)) = quote.split_once(raw.trim()) else {
+        return false;
+    };
+    let before = before.trim_end_matches([' ', '\t', '\'', '"', '\x60']);
+    let Some(label) = before.strip_suffix([':', '=']) else {
+        return false;
+    };
+    label
+        .trim_end_matches([' ', '\'', '"', '\x60'])
+        .ends_with("query")
+}
+
 fn rerank(
     pool: Vec<Candidate>,
     units: &HashMap<i64, Unit>,
     focus: &Focus,
+    raw: &str,
     quote_bytes: usize,
 ) -> Result<Vec<Passage>> {
     let mut passages = Vec::new();
@@ -251,27 +275,29 @@ fn rerank(
             };
         passages.push(Passage {
             uid: c.uid,
+            example: u.role == "assistant"
+                && focus.query.terms.len() >= 3
+                && query_example(&u.body[w.range.clone()], raw),
             range: w.range,
             matched: w.matched,
+            weight: w.weight,
             quality,
         });
     }
     passages.sort_unstable_by(|a, b| {
-        b.matched
-            .count_ones()
-            .cmp(&a.matched.count_ones())
+        a.example
+            .cmp(&b.example)
+            .then_with(|| b.weight.total_cmp(&a.weight))
             .then_with(|| b.quality.total_cmp(&a.quality))
             .then_with(|| units[&b.uid].ts_ms.cmp(&units[&a.uid].ts_ms))
             .then_with(|| a.uid.cmp(&b.uid))
     });
 
-    // Keep both kinds of evidence near the top when they cover the same
-    // number of terms. Copies in a single corpus should not bury the other.
+    // Keep both corpora near the top for equally complete evidence.
     if let Some(first) = passages.first() {
         let is_session = |p: &Passage| !units[&p.uid].role.is_empty();
         if let Some(other) = passages.iter().position(|p| {
-            is_session(p) != is_session(first)
-                && p.matched.count_ones() == first.matched.count_ones()
+            !p.example && is_session(p) != is_session(first) && p.matched == first.matched
         }) {
             passages[1..=other].rotate_right(1);
         }
@@ -320,8 +346,11 @@ impl Packet<'_> {
         let mut count = 0;
         let mut capped = false;
         for p in passages {
-            if count == limit || p.matched.count_ones() * 2 < best {
+            if count == limit {
                 break;
+            }
+            if p.matched.count_ones() * 2 < best {
+                continue;
             }
             let s = &self.reader.sources[&((p.uid >> 32) as u32)];
             if seen.contains(&p.uid) {
@@ -350,7 +379,7 @@ impl Packet<'_> {
                 next["docs"][&s.id] = json!({"source":s.path,"version":s.version});
             }
             if count == 0 {
-                let missing = self.focus.missing(p.matched);
+                let missing = self.focus.query.missing(p.matched);
                 next["coverage"] = if missing.is_empty() {
                     "all_terms"
                 } else {

@@ -1,7 +1,7 @@
 use crate::{
     HARNESS_NAMES, Source, Store, Tool, Unit,
     ingest::hash,
-    iso,
+    iso, sessions,
     store::{self, Stamp},
     tools::Args,
 };
@@ -11,10 +11,11 @@ use duckdb::Connection;
 use regex::Regex;
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
+mod list;
 mod rank;
 mod read;
 mod retrieve;
@@ -51,6 +52,7 @@ pub struct Reader {
     generation: i64,
     synced: i64,
     cache: rank::Cache,
+    lists: list::Orders,
 }
 
 struct Selection {
@@ -133,7 +135,30 @@ fn speaker(role: &str, origin: &str) -> u8 {
 
 impl Reader {
     pub(crate) fn open(store: Store, stamp: Stamp, db: &Connection) -> Result<Self> {
-        let sources = store::load_sources(db, true)?;
+        let mut sources = store::load_sources(db, true)?;
+        // Older imports kept a clipped attachment or voice envelope as the
+        // title. Read just the opening user messages, leaving the log intact.
+        let mut ids = Vec::new();
+        for s in sources.values_mut().filter(|s| s.harness == "codex") {
+            if sessions::wrapped_title(&s.title).is_some() {
+                s.title = sessions::user_title(&s.title);
+                ids.push(s.uid(0).to_string());
+            }
+        }
+        for group in ids.chunks(256) {
+            let mut stmt = db.prepare(&format!(
+                "SELECT uid,body FROM units WHERE uid IN ({}) AND role='user' AND origin=''",
+                group.join(",")
+            ))?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let slot = (row.get::<_, i64>(0)? >> 32) as u32;
+                let body: String = row.get(1)?;
+                if sessions::wrapped_title(&body).is_some() {
+                    sources.get_mut(&slot).unwrap().title = sessions::user_title(&body);
+                }
+            }
+        }
         let projects = store::projects(db)?;
         let (generation, synced) =
             db.query_row("SELECT generation,synced_ms FROM metadata", [], |r| {
@@ -147,13 +172,18 @@ impl Reader {
             generation,
             synced,
             cache: rank::Cache::default(),
+            lists: list::Orders::default(),
         })
     }
     fn update(&mut self, db: &Connection) -> Result<()> {
         let generation: i64 = db.query_row("SELECT generation FROM metadata", [], |r| r.get(0))?;
         let stamp = self.store.stamp()?;
         if generation != self.generation || !self.stamp.same_file(&stamp) {
-            *self = Self::open(self.store.clone(), stamp, db)?;
+            let mut next = Self::open(self.store.clone(), stamp, db)?;
+            if self.stamp.same_file(&next.stamp) {
+                next.lists = std::mem::take(&mut self.lists);
+            }
+            *self = next;
         }
         Ok(())
     }
@@ -272,11 +302,17 @@ impl std::ops::Deref for View<'_> {
 }
 impl View<'_> {
     fn dispatch(&mut self, ctx: &Context, tool: Tool, args: Args) -> Result<Value> {
+        if tool == Tool::LibraryCatalog
+            || (tool == Tool::SessionSearch && args.query.is_none() && args.queries.is_empty())
+        {
+            let sel = self.select(ctx, tool, &args)?;
+            return self.list(ctx, tool, args, &sel);
+        }
         let selection = || self.select(ctx, tool, &args);
         match tool {
             Tool::Retrieve => self.retrieve(ctx, args),
             Tool::LibrarySearch | Tool::SessionSearch => self.search(tool, &args, &selection()?),
-            Tool::LibraryCatalog => self.list(tool, &args, &selection()?),
+            Tool::LibraryCatalog => unreachable!(),
             Tool::LibraryRead | Tool::SessionRead => self.read(tool, &args, &selection()?),
             Tool::LibraryGrep | Tool::SessionGrep => self.grep(tool, &args, &selection()?),
             Tool::SessionStats => self.stats(&args, &selection()?),
@@ -425,79 +461,5 @@ impl View<'_> {
             speaker,
             exclude_notices: false,
         })
-    }
-
-    fn list(&self, tool: Tool, args: &Args, selection: &Selection) -> Result<Value> {
-        let mut items = selection
-            .slots
-            .iter()
-            .map(|slot| &self.sources[slot])
-            .collect::<Vec<_>>();
-        if let Some(group) = &args.count_by {
-            let mut kinds = BTreeMap::new();
-            let mut folders = BTreeMap::new();
-            for s in &items {
-                *kinds.entry(&s.kind).or_insert(0usize) += 1;
-                let path = Path::new(&s.path)
-                    .parent()
-                    .unwrap_or(Path::new(""))
-                    .to_string_lossy();
-                *folders.entry(path).or_insert(0usize) += 1;
-            }
-            let mut counts = json!({"count":items.len()});
-            if group != "kind" {
-                counts["by_folder"] = json!(folders);
-            }
-            if group != "folder" {
-                counts["by_kind"] = json!(kinds);
-            }
-            return Ok(counts);
-        }
-        if tool.sessions() {
-            items.sort_unstable_by_key(|s| (std::cmp::Reverse(s.last_ms), &s.id));
-        } else {
-            items.sort_unstable_by_key(|s| (&s.title, &s.id));
-        }
-        let limit = args.limit.unwrap_or(if tool.sessions() { 8 } else { 50 });
-        let tag = &hash(
-            format!(
-                "{}-{}-{:?}",
-                tool.name(),
-                self.generation,
-                items.iter().map(|s| s.slot).collect::<Vec<_>>()
-            )
-            .as_bytes(),
-        )[..16];
-        let start = match &args.cursor {
-            Some(after) => {
-                let (stamp, num) = after.split_once('.').context("invalid cursor")?;
-                ensure!(tag == stamp, "results changed, start a new listing");
-                num.parse::<usize>().context("invalid cursor")?
-            }
-            None => 0,
-        };
-        ensure!(start <= items.len(), "invalid cursor");
-        let end = (start + limit).min(items.len());
-        let rows = items[start..end]
-            .iter()
-            .map(|s| {
-                let mut row = metadata(s);
-                if !args.fields.is_empty() {
-                    row.as_object_mut()
-                        .unwrap()
-                        .retain(|key, _| key == "doc" || args.fields.contains(key));
-                }
-                row
-            })
-            .collect::<Vec<_>>();
-        let mut result = if tool.sessions() {
-            json!({"sessions":rows,"total":items.len()})
-        } else {
-            json!({"documents":rows,"total":items.len()})
-        };
-        if end < items.len() {
-            result["next"] = format!("{tag}.{end}").into();
-        }
-        Ok(result)
     }
 }

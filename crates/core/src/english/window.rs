@@ -9,13 +9,15 @@ static TICKET: LazyLock<Regex> =
 pub(crate) struct Focus {
     pub query: Query,
     index: HashMap<String, usize>,
-    labels: Vec<String>,
+    forms: Vec<String>,
+    pub weights: Vec<f64>,
     tickets: Vec<(String, String)>,
 }
 
 pub(crate) struct Window {
     pub range: Range<usize>,
     pub matched: u64,
+    pub weight: f64,
     pub span: usize,
 }
 
@@ -33,13 +35,9 @@ impl Focus {
             .enumerate()
             .map(|(i, s)| (s, i))
             .collect::<HashMap<_, _>>();
-        let mut labels = query.terms.clone();
-        for word in words(raw) {
-            if let Some(&i) = index.get(stem(&key(word)).as_ref()) {
-                labels[i] = word.to_owned();
-                if word.contains(['_', '+', '#']) || word.bytes().any(|c| c.is_ascii_digit()) {
-                    query.anchors |= 1 << i;
-                }
+        for (i, word) in query.labels.iter().enumerate() {
+            if word.contains(['_', '+', '#']) || word.bytes().any(|c| c.is_ascii_digit()) {
+                query.anchors |= 1 << i;
             }
         }
         let tickets = TICKET
@@ -48,18 +46,11 @@ impl Focus {
             .collect();
         Ok(Self {
             tickets,
+            weights: vec![1.0; query.terms.len()],
+            forms: query.labels.iter().map(|s| key(s)).collect(),
             query,
             index,
-            labels,
         })
-    }
-
-    pub fn missing(&self, matched: u64) -> Vec<&str> {
-        self.labels
-            .iter()
-            .enumerate()
-            .filter_map(|(i, word)| (matched & (1 << i) == 0).then_some(word.as_str()))
-            .collect()
     }
 
     // Ignore context that explicitly names a different issue in the same series.
@@ -82,6 +73,7 @@ impl Focus {
         // For each possible right edge the last occurrence of each term gives the
         // shortest span containing every term still in range.
         let mut last = [None; 64];
+        let mut exact = [None; 64];
         let mut phrases = vec![None; self.query.phrases.len()];
         let mut history = std::collections::VecDeque::new();
         let longest = self.query.phrases.iter().map(Vec::len).max().unwrap_or(0);
@@ -94,6 +86,9 @@ impl Focus {
             let mut record = |part: &str| {
                 if let Some(i) = self.index.get(stem(part).as_ref()) {
                     last[*i] = Some(start);
+                    if part == self.forms[*i] {
+                        exact[*i] = Some(start);
+                    }
                     found = true;
                 }
             };
@@ -121,24 +116,35 @@ impl Focus {
             }
             let mut lo = phrases.iter().flatten().copied().min().unwrap_or(start);
             let mut matched = 0u64;
-            for (i, &pos) in last[..self.labels.len()].iter().enumerate() {
+            let mut weight = 0.0;
+            for (i, &pos) in last[..self.query.terms.len()].iter().enumerate() {
                 if let Some(p) = pos
                     && p >= min
                 {
                     matched |= 1 << i;
-                    lo = lo.min(p);
+                    // A shared stem still counts for coverage. Prefer the
+                    // requested spelling when choosing evidence to quote.
+                    if let Some(surface) = exact[i].filter(|&at| at >= min) {
+                        weight += self.weights[i];
+                        lo = lo.min(surface);
+                    } else {
+                        weight += self.weights[i] * 0.65;
+                        lo = lo.min(p);
+                    }
                 }
             }
             if matched == 0 || matched & self.query.anchors != self.query.anchors {
                 continue;
             }
             let span = end - lo;
-            if best.as_ref().is_none_or(|old| {
-                (matched.count_ones(), old.span) > (old.matched.count_ones(), span)
-            }) {
+            if best
+                .as_ref()
+                .is_none_or(|old| (weight, old.span) > (old.weight, span))
+            {
                 best = Some(Window {
                     range: lo..end,
                     matched,
+                    weight,
                     span,
                 });
             }
