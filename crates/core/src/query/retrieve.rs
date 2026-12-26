@@ -1,5 +1,5 @@
 use super::{
-    Args, Context, Reader, Selection, Tool, View, entry,
+    Args, Context, Notices, Reader, Selection, Tool, View, entry,
     rank::{Candidate, Frequencies, RRF_K},
 };
 use crate::{Source, Unit, english::Focus, iso, prefix};
@@ -105,6 +105,12 @@ fn quote(s: &Source, p: &Passage, u: &Unit) -> Value {
     if s.session() {
         let mut hit = session_quote(p.uid, u, p.range.clone());
         hit["session"] = s.id.clone().into();
+        if s.child {
+            hit["subagent"] = true.into();
+            if !s.parent.is_empty() {
+                hit["parent"] = s.parent.clone().into();
+            }
+        }
         return hit;
     }
     let mut hit = json!({"doc":s.id,"chunk":p.uid as u32,
@@ -130,6 +136,7 @@ impl View<'_> {
         let limited = args.harness.is_some()
             || args.role.is_some()
             || args.subagents.is_some()
+            || args.include_notices
             || args.since.is_some()
             || args.until.is_some();
         let corpus = args
@@ -138,7 +145,12 @@ impl View<'_> {
             .unwrap_or(if limited { "sessions" } else { "all" });
         ensure!(
             !limited || corpus == "sessions",
-            "harness, role, subagents and time filters require corpus=sessions"
+            "session filters require corpus=sessions"
+        );
+        ensure!(
+            !args.include_notices
+                || matches!(args.role.as_deref(), None | Some("dialogue" | "all")),
+            "include_notices requires dialogue or all"
         );
         ensure!(
             corpus != "library" || args.except_session.is_none(),
@@ -170,17 +182,28 @@ impl View<'_> {
         }
         if corpus != "library" {
             let mut sel = self.select(ctx, Tool::SessionSearch, &args)?;
-            sel.exclude_notices = sel.speaker.as_deref() == Some("dialogue");
-            if sel.exclude_notices && !sel.slots.is_empty() {
+            let dialogue = sel.speaker.as_deref() == Some("dialogue");
+            if dialogue && !sel.slots.is_empty() {
+                sel.notices = Notices::Exclude;
                 sel.summaries = Some(self.reader.cache.summaries(self.db)?);
             }
             result["searched"]["sessions"] = sel.slots.len().into();
             result["searched"]["subagents"] = args.subagents.unwrap_or(false).into();
-            result["searched"]["notices"] = (sel.speaker.as_deref() == Some("all")).into();
+            result["searched"]["notices"] =
+                (args.include_notices || sel.speaker.as_deref() == Some("all")).into();
             let cap = if why { 12 } else { 6 };
             let (hits, freq) = self.candidates(slice::from_ref(&focus.query), &sel, depth, cap)?;
             frequencies.merge(freq);
             pool.extend(hits);
+            if dialogue && args.include_notices {
+                // Repeated background reports must not displace the original
+                // dialogue before we can compare the actual quotations.
+                sel.notices = Notices::Only;
+                let (reports, _) =
+                    self.candidates(slice::from_ref(&focus.query), &sel, limit.max(8), 2)?;
+                pool.extend(reports);
+                sel.notices = Notices::Include;
+            }
             result["synced"] = json!((self.synced > 0).then(|| iso(self.synced)));
             sessions = Some(sel);
         }
@@ -305,7 +328,9 @@ fn rerank(
             };
         let quote = &u.body[w.range.clone()];
         let inventory = !raw.contains("mcp__") && quote.match_indices("mcp__").nth(2).is_some();
-        let weight = if u.origin == "summary" || (u.role == "assistant" && inventory) {
+        let weight = if matches!(u.origin.as_str(), "summary" | "task-notification")
+            || (u.role == "assistant" && inventory)
+        {
             w.weight * 0.35
         } else {
             w.weight

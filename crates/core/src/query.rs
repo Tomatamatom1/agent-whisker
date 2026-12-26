@@ -61,13 +61,23 @@ struct Selection {
     since: i64,
     until: i64,
     speaker: Option<String>,
-    exclude_notices: bool,
+    notices: Notices,
+}
+
+enum Notices {
+    Include,
+    Exclude,
+    Only,
 }
 
 impl Selection {
     fn accepts(&self, speaker: u8, time: i64) -> bool {
         speaker != 5
-            && !(self.exclude_notices && speaker == 4)
+            && match self.notices {
+                Notices::Include => true,
+                Notices::Exclude => speaker != 4,
+                Notices::Only => speaker == 4,
+            }
             && time >= self.since
             && time < self.until
             && match self.speaker.as_deref() {
@@ -461,7 +471,7 @@ impl View<'_> {
             since,
             until,
             speaker,
-            exclude_notices: false,
+            notices: Notices::Include,
         })
     }
 }

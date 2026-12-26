@@ -139,6 +139,13 @@ fn retrieval_marks_scope_and_prefers_dialogue_over_compaction_and_tool_lists() -
         "Another Claude session sent a message: relaynotice",
     )?;
     for i in 0..20 {
+        message(
+            &logs,
+            &format!("task{i}"),
+            "user",
+            30 + i,
+            "<task-notification>MCP cancel a running grep request</task-notification>",
+        )?;
         let summary = json!({"type":"user","sessionId":format!("s{i}"),"isCompactSummary":true,"timestamp":42,
             "message":{"role":"user","content":"MCP cancel a running grep request"}});
         fs::write(logs.join(format!("s{i}.jsonl")), format!("{summary}\n"))?;
@@ -169,6 +176,9 @@ fn retrieval_marks_scope_and_prefers_dialogue_over_compaction_and_tool_lists() -
     );
     assert_eq!(reply["searched"]["subagents"], false);
     assert_eq!(reply["searched"]["notices"], false);
+    let with_reports = r.call(&ctx, Tool::Retrieve,
+        json!({"query":"how does MCP cancel a running grep request","include_notices":true,"limit":2}))?;
+    assert_eq!(reply["hits"][0], with_reports["hits"][0]);
     let hidden = r.call(&ctx, Tool::Retrieve, json!({"query":"relaynotice"}))?;
     assert_eq!(hidden["hits"], json!([]));
     let reports = r.call(
@@ -178,6 +188,21 @@ fn retrieval_marks_scope_and_prefers_dialogue_over_compaction_and_tool_lists() -
     )?;
     assert_eq!(reports["searched"]["notices"], true);
     assert_eq!(reports["hits"][0]["origin"], "agent-message");
+    let messages = r.call(
+        &ctx,
+        Tool::Retrieve,
+        json!({"query":"relaynotice","include_notices":true}),
+    )?;
+    assert_eq!(messages["searched"]["notices"], true);
+    assert_eq!(messages["hits"][0]["origin"], "agent-message");
+    assert!(
+        r.call(
+            &ctx,
+            Tool::Retrieve,
+            json!({"query":"relaynotice","role":"tool","include_notices":true})
+        )
+        .is_err()
+    );
     let child = r.call(
         &ctx,
         Tool::Retrieve,
@@ -185,6 +210,8 @@ fn retrieval_marks_scope_and_prefers_dialogue_over_compaction_and_tool_lists() -
     )?;
     assert_eq!(child["searched"]["subagents"], true);
     assert_eq!(child["coverage"], "all_terms");
+    assert_eq!(child["hits"][0]["subagent"], true);
+    assert!(child["hits"][0]["parent"].is_string());
     Ok(())
 }
 
