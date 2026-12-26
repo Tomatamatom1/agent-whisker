@@ -197,6 +197,17 @@ fn cli_and_mcp_agree_on_hits_and_legacy_home_is_never_converted_in_place() {
     );
     let mut c = Client::new(root);
     c.rpc("initialize", json!({}));
+    let recent = cli(
+        root,
+        &["sessions", "search", "--no-subagents", "--limit", "32"],
+    );
+    assert!(
+        recent["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["cwd"].is_string() && s["subagent"] != true)
+    );
     let value = c.call(
         "session_search",
         json!({"query":"wet lube","role":"assistant","limit":1}),
@@ -212,4 +223,109 @@ fn cli_and_mcp_agree_on_hits_and_legacy_home_is_never_converted_in_place() {
         c.call("session_stats", json!({"group":"role"}))["sessions"],
         2
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn service_keeps_one_file_across_clients_writes_and_a_crash() {
+    use std::{
+        os::unix::fs::{MetadataExt, PermissionsExt},
+        thread,
+        time::Duration,
+    };
+    struct Service(Child);
+    impl Drop for Service {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let tmp = tempfile::Builder::new()
+        .prefix("aw-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = tmp.path();
+    let start = || {
+        Service(
+            cmd(root)
+                .args(["service", "run", "--interval", "600"])
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap(),
+        )
+    };
+    let db = root.join("store/whisker.duckdb");
+    let socket = root.join("store/run/db.sock");
+    cli(root, &["init"]);
+    let inode = fs::metadata(&db).unwrap().ino();
+    let mut client = Client::new(root);
+    client.rpc("initialize", json!({}));
+    let mut service = start();
+    for _ in 0..200 {
+        if socket.exists() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        fs::metadata(&socket).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        client.call("retrieve", json!({"query":"sunflower"}))["coverage"],
+        "none"
+    );
+    let mut imports = Vec::new();
+    for n in 0..4 {
+        let path = root.join(format!("sample{n}.txt"));
+        fs::write(&path, format!("sunflower production region {n}")).unwrap();
+        imports.push(
+            cmd(root)
+                .arg("ingest")
+                .arg(path)
+                .arg("--json")
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+    }
+    cli(root, &["nudge"]);
+    for mut child in imports {
+        assert!(child.wait().unwrap().success());
+    }
+    assert_eq!(
+        client.call("retrieve", json!({"query":"sunflower"}))["hits"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    drop(service);
+    // Hold a standalone read lease while the service is coming back up.
+    let lease = fs::File::open(root.join("store/run/service.lock")).unwrap();
+    lease.lock_shared().unwrap();
+    service = start();
+    thread::sleep(Duration::from_millis(70));
+    assert!(service.0.try_wait().unwrap().is_none());
+    drop(lease);
+    for _ in 0..200 {
+        if cli(root, &["service", "status"])["running"] == true {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(cli(root, &["service", "status"])["running"], true);
+    assert_eq!(
+        client.call("retrieve", json!({"query":"sunflower"}))["hits"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    assert_eq!(cli(root, &["doctor"])["ok"], true);
+    cli(root, &["service", "stop"]);
+    assert!(service.0.wait().unwrap().success());
+    assert!(!socket.exists());
+    assert_eq!(fs::metadata(db).unwrap().ino(), inode);
+    assert_eq!(client.call("library_catalog", json!({}))["total"], 4);
 }

@@ -9,5 +9,6 @@ license.workspace = true
 agent-whisker-core = { path = "../core" }
 anyhow.workspace = true
 clap = { version = "4", features = ["string", "env"] }
+serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

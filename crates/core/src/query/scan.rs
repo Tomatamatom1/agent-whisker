@@ -1,11 +1,11 @@
-use super::{Args, Reader, Selection, Tool, entry, metadata, store};
+use super::{Args, Selection, Tool, View, entry, metadata, store};
 use crate::prefix;
 use anyhow::{Context, Result};
 use duckdb::params;
 use regex::RegexBuilder;
 use serde_json::{Value, json};
 
-impl Reader {
+impl View<'_> {
     pub(super) fn stats(&self, args: &Args, sel: &Selection) -> Result<Value> {
         let group = args.group.as_deref().unwrap_or("harness");
         if sel.slots.is_empty() {
@@ -81,7 +81,7 @@ impl Reader {
         let mut found = 0usize;
         let mut body = String::new();
         let mut offsets = Vec::new();
-        store::visit_units(&self.db, &sources, |s, uid, u| {
+        store::visit_units(self.db, &sources, |s, uid, u| {
             if !session {
                 offsets.push(body.len());
                 body.push_str(&u.body);

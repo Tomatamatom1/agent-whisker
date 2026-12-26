@@ -20,7 +20,7 @@ mod read;
 mod retrieve;
 mod scan;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Context {
     pub cwd: PathBuf,
     pub home: PathBuf,
@@ -46,7 +46,6 @@ impl Context {
 pub struct Reader {
     store: Store,
     stamp: Stamp,
-    db: Connection,
     sources: HashMap<u32, Source>,
     projects: Vec<(String, String)>,
     generation: i64,
@@ -133,9 +132,9 @@ fn speaker(role: &str, origin: &str) -> u8 {
 }
 
 impl Reader {
-    pub(crate) fn open(store: Store, stamp: Stamp, db: Connection) -> Result<Self> {
-        let sources = store::load_sources(&db, true)?;
-        let projects = store::projects(&db)?;
+    pub(crate) fn open(store: Store, stamp: Stamp, db: &Connection) -> Result<Self> {
+        let sources = store::load_sources(db, true)?;
+        let projects = store::projects(db)?;
         let (generation, synced) =
             db.query_row("SELECT generation,synced_ms FROM metadata", [], |r| {
                 Ok((r.get(0)?, r.get(1)?))
@@ -143,7 +142,6 @@ impl Reader {
         Ok(Self {
             store,
             stamp,
-            db,
             sources,
             projects,
             generation,
@@ -151,11 +149,18 @@ impl Reader {
             cache: rank::Cache::default(),
         })
     }
-    pub fn refresh(&mut self) -> Result<()> {
-        if self.store.stamp()? != self.stamp {
-            *self = self.store.reader()?;
+    fn update(&mut self, db: &Connection) -> Result<()> {
+        let generation: i64 = db.query_row("SELECT generation FROM metadata", [], |r| r.get(0))?;
+        let stamp = self.store.stamp()?;
+        if generation != self.generation || !self.stamp.same_file(&stamp) {
+            *self = Self::open(self.store.clone(), stamp, db)?;
         }
         Ok(())
+    }
+    pub fn refresh(&mut self) -> Result<()> {
+        let mut db = self.store.snapshot()?;
+        let tx = db.transaction()?;
+        self.update(&tx)
     }
     fn project(&self, ctx: &Context) -> Option<&str> {
         self.projects
@@ -183,7 +188,8 @@ impl Reader {
     }
     pub fn exclusions(&self) -> Result<Vec<String>> {
         Ok(self
-            .db
+            .store
+            .snapshot()?
             .prepare("SELECT path FROM exclusions ORDER BY path")?
             .query_map([], |row| row.get(0))?
             .collect::<duckdb::Result<_>>()?)
@@ -210,8 +216,11 @@ impl Reader {
             "documents":docs,"chunks":chunks,"sessions":sessions,"entries":entries,
             "synced":(self.synced>0).then(||iso(self.synced))})
     }
-    pub fn check(&self, ctx: &Context) -> Result<Value> {
-        let errors: i64 = self.db.query_row(
+    pub fn check(&mut self, ctx: &Context) -> Result<Value> {
+        let mut db = self.store.snapshot()?;
+        let tx = db.transaction()?;
+        self.update(&tx)?;
+        let errors: i64 = tx.query_row(
             "SELECT count(*) FROM (
             SELECT s.slot FROM sources s LEFT JOIN units u ON s.slot=(u.uid >> 32)
             GROUP BY s.slot,s.total HAVING count(u.uid)<>s.total OR min(u.uid)<>(s.slot::BIGINT<<32)
@@ -228,7 +237,29 @@ impl Reader {
     }
     pub fn call(&mut self, ctx: &Context, tool: Tool, input: Value) -> Result<Value> {
         let args = tool.decode(input)?;
-        self.refresh()?;
+        let mut connection = self.store.snapshot()?;
+        let tx = connection.transaction()?;
+        self.update(&tx)?;
+        View {
+            reader: self,
+            db: &tx,
+        }
+        .dispatch(ctx, tool, args)
+    }
+}
+
+struct View<'a> {
+    reader: &'a mut Reader,
+    db: &'a Connection,
+}
+impl std::ops::Deref for View<'_> {
+    type Target = Reader;
+    fn deref(&self) -> &Reader {
+        self.reader
+    }
+}
+impl View<'_> {
+    fn dispatch(&mut self, ctx: &Context, tool: Tool, args: Args) -> Result<Value> {
         let selection = || self.select(ctx, tool, &args);
         match tool {
             Tool::Retrieve => self.retrieve(ctx, args),

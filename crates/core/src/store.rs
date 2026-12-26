@@ -6,6 +6,7 @@ use std::{
     fmt,
     fs::{self, File},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     time::SystemTime,
 };
 
@@ -23,6 +24,7 @@ impl std::error::Error for NotInitialized {}
 #[derive(Clone)]
 pub struct Store {
     pub(crate) home: PathBuf,
+    resident: Option<Arc<Mutex<Connection>>>,
 }
 
 #[derive(PartialEq, Eq, Clone, Debug)]
@@ -31,6 +33,19 @@ pub(crate) struct Stamp {
     length: u64,
     #[cfg(unix)]
     inode: u64,
+}
+
+impl Stamp {
+    pub(crate) fn same_file(&self, other: &Self) -> bool {
+        #[cfg(unix)]
+        {
+            self.inode == other.inode
+        }
+        #[cfg(not(unix))]
+        {
+            self == other
+        }
+    }
 }
 
 fn regular(path: &Path) -> Result<Option<fs::Metadata>> {
@@ -76,7 +91,10 @@ impl Store {
             home.is_absolute() && home.parent().is_some(),
             "choose an absolute directory below the filesystem root"
         );
-        Ok(Self { home })
+        Ok(Self {
+            home,
+            resident: None,
+        })
     }
     pub fn file(&self) -> PathBuf {
         self.home.join(FILE)
@@ -93,13 +111,38 @@ impl Store {
         })
     }
     pub fn reader(&self) -> Result<Reader> {
-        let stamp = self.stamp()?;
-        Reader::open(self.clone(), stamp, self.snapshot()?)
+        let mut db = self.snapshot()?;
+        let tx = db.transaction()?;
+        Reader::open(self.clone(), self.stamp()?, &tx)
     }
 
+    /// Keep one DuckDB instance for the service. Cloned connections have
+    /// independent transactions and share the same bounded buffer manager.
+    pub fn resident(&self) -> Result<Self> {
+        let _lock = self.writer_lock()?;
+        let db = self.connection(AccessMode::ReadWrite)?;
+        Ok(Self {
+            home: self.home.clone(),
+            resident: Some(Arc::new(Mutex::new(db))),
+        })
+    }
     pub(crate) fn snapshot(&self) -> Result<Connection> {
+        self.connection(AccessMode::ReadOnly)
+    }
+    fn connection(&self, mode: AccessMode) -> Result<Connection> {
+        if let Some(db) = &self.resident {
+            let handle = db
+                .lock()
+                .map_err(|_| anyhow::anyhow!("database unavailable"))?;
+            return Ok(handle.try_clone()?);
+        }
         self.stamp()?;
-        let db = connect(&self.file(), AccessMode::ReadOnly)?;
+        ensure!(
+            !self.home.is_symlink(),
+            "the collection root cannot be a symlink"
+        );
+        regular(&self.home.join("whisker.duckdb.wal"))?;
+        let db = connect(&self.file(), mode)?;
         check(&db)?;
         Ok(db)
     }
@@ -132,24 +175,40 @@ impl Store {
                 "choose an empty directory for --home"
             );
         }
-        self.publish(true, |db| {
-            db.execute_batch(include_str!("schema.sql"))?;
-            Ok((true, true))
-        })
+        let _guard = self.writer_lock()?;
+        if regular(&self.file())?.is_some() {
+            self.snapshot()?;
+            return Ok(false);
+        }
+        ensure!(
+            regular(&self.home.join("whisker.duckdb.wal"))?.is_none(),
+            "orphaned DuckDB log"
+        );
+        let stage = tempfile::Builder::new()
+            .prefix(".init-")
+            .tempdir_in(&self.home)?;
+        let next = stage.path().join(FILE);
+        let db = connect(&next, AccessMode::ReadWrite)?;
+        db.execute_batch(include_str!("schema.sql"))?;
+        db.execute_batch("UPDATE metadata SET generation=1; CHECKPOINT")?;
+        db.close().map_err(|(_, e)| e)?;
+        ensure!(
+            !stage.path().join("whisker.duckdb.wal").try_exists()?,
+            "incomplete initial checkpoint"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&next, fs::Permissions::from_mode(0o600))?;
+        }
+        File::open(&next)?.sync_all()?;
+        fs::rename(&next, self.file())?;
+        #[cfg(unix)]
+        File::open(&self.home)?.sync_all()?;
+        Ok(true)
     }
 
-    pub(crate) fn write<T>(&self, f: impl FnOnce(&Connection) -> Result<(T, bool)>) -> Result<T> {
-        self.stamp()?;
-        self.publish(false, f)
-    }
-
-    // A reader always holds an immutable generation. Publish only after the private
-    // writer has checkpointed and closed, so even an idle MCP client cannot block it.
-    fn publish<T>(
-        &self,
-        init: bool,
-        f: impl FnOnce(&Connection) -> Result<(T, bool)>,
-    ) -> Result<T> {
+    fn writer_lock(&self) -> Result<File> {
         ensure!(
             !self.home.is_symlink(),
             "the collection root cannot be a symlink"
@@ -165,50 +224,20 @@ impl Store {
         writer
             .try_lock()
             .context("another writer is updating this collection")?;
-        let target = self.file();
-        let found = regular(&target)?.is_some();
-        ensure!(
-            found != init,
-            "store changed while opening it. Retry the command"
-        );
-        ensure!(
-            regular(&self.home.join("whisker.duckdb.wal"))?.is_none(),
-            "unexpected WAL beside published database"
-        );
-        let stage = tempfile::Builder::new()
-            .prefix(".write-")
-            .tempdir_in(&self.home)?;
-        let next = stage.path().join(FILE);
-        if !init {
-            fs::copy(&target, &next)?;
-        }
-        let mut db = connect(&next, AccessMode::ReadWrite)?;
-        if !init {
-            check(&db)?;
-        }
+        Ok(writer)
+    }
+
+    pub(crate) fn write<T>(&self, f: impl FnOnce(&Connection) -> Result<(T, bool)>) -> Result<T> {
+        let _guard = self.writer_lock()?;
+        let mut db = self.connection(AccessMode::ReadWrite)?;
         let tx = db.transaction()?;
         let (value, changed) = f(&tx)?;
-        if !changed {
+        if changed {
+            tx.execute_batch("UPDATE metadata SET generation=generation+1")?;
+            tx.commit()?;
+        } else {
             tx.rollback()?;
-            return Ok(value);
         }
-        tx.execute_batch("UPDATE metadata SET generation=generation+1")?;
-        tx.commit()?;
-        db.execute_batch("CHECKPOINT")?;
-        db.close().map_err(|(_, e)| e)?;
-        ensure!(
-            !stage.path().join("whisker.duckdb.wal").try_exists()?,
-            "database checkpoint incomplete"
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&next, fs::Permissions::from_mode(0o600))?;
-        }
-        File::open(&next)?.sync_all()?;
-        fs::rename(&next, target)?;
-        #[cfg(unix)]
-        File::open(&self.home)?.sync_all()?;
         Ok(value)
     }
 

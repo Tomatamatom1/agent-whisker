@@ -1,5 +1,5 @@
 use super::{
-    Args, Context, Reader, Selection, Tool, entry,
+    Args, Context, Reader, Selection, Tool, View, entry,
     rank::{Candidate, RRF_K},
 };
 use crate::{Source, Unit, english::Focus, iso, prefix};
@@ -121,7 +121,7 @@ fn fingerprint(text: &str) -> String {
         .to_ascii_lowercase()
 }
 
-impl Reader {
+impl View<'_> {
     pub(super) fn retrieve(&mut self, ctx: &Context, mut args: Args) -> Result<Value> {
         let raw = args.query.as_deref().context("missing query")?;
         let focus = Focus::parse(raw)?;

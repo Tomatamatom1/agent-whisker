@@ -3,7 +3,11 @@
 mod commands;
 mod convert;
 mod host;
+#[cfg(unix)]
+mod local;
 mod mcp;
+mod operation;
+use operation::{Client, Operation as Op};
 
 use agent_whisker_core::{Context, DocumentOptions, NotInitialized, Store, Tool};
 use anyhow::{Context as _, Result};
@@ -31,15 +35,17 @@ fn run(args: &ArgMatches) -> Result<Option<Value>> {
         return Ok(Some(mcp::pi_config(&store)?));
     }
     let path = |s: &str| commands::absolute(&ctx.cwd, s);
+    let execute = |op| Client::new(&store).run(&ctx, op);
     let mut value = match name {
-        "init" => json!({"created":store.init()?,"database":store.file()}),
-        "import" => json!(store.import(&path(arg(m, "archive")))?),
-        "doctor" => store.reader()?.check(&ctx)?,
-        "status" => store.reader()?.status(&ctx),
+        "init" => execute(Op::Init)?,
+        "import" if m.get_flag("file-hashes") => execute(Op::FileHashes(path(arg(m, "archive"))))?,
+        "import" => execute(Op::Import(path(arg(m, "archive"))))?,
+        "doctor" => execute(Op::Doctor)?,
+        "status" => execute(Op::Status)?,
         "project" => {
             let (op, a) = m.subcommand().unwrap();
             if op == "list" {
-                json!({"projects":store.reader()?.projects()})
+                execute(Op::Projects)?
             } else {
                 let root = a
                     .get_one::<String>("root")
@@ -52,26 +58,26 @@ fn run(args: &ArgMatches) -> Result<Option<Value>> {
                     .map(String::as_str)
                     .or_else(|| root.file_name()?.to_str())
                     .unwrap_or("project");
-                store.project(&root, (op == "add").then_some(name))?;
-                json!({"project":root,"action":op})
+                execute(Op::Project(
+                    root.clone(),
+                    (op == "add").then(|| name.to_owned()),
+                ))?
             }
         }
         "exclude" => {
             let (op, a) = m.subcommand().unwrap();
             if op == "list" {
-                json!({"paths":store.reader()?.exclusions()?})
+                execute(Op::Exclusions)?
             } else {
-                store.exclude(&path(arg(a, "path")), op == "add")?;
-                json!({"path":arg(a,"path"),"action":op})
+                execute(Op::Exclude(path(arg(a, "path")), op == "add"))?
             }
         }
         "document" => {
             let (op, a) = m.subcommand().unwrap();
-            store.set_removed(arg(a, "doc"), &ctx.cwd, op == "remove")?;
-            json!({"doc":arg(a,"doc"),"action":op})
+            execute(Op::Remove(arg(a, "doc").into(), op == "remove"))?
         }
-        "index" if m.subcommand_name() == Some("repair") => json!({"indexed":store.rebuild()?}),
-        "index" => store.reader()?.status(&ctx),
+        "index" if m.subcommand_name() == Some("repair") => execute(Op::Repair)?,
+        "index" => execute(Op::Status)?,
         "ingest" => {
             let opts = DocumentOptions {
                 title: m.get_one::<String>("title").cloned(),
@@ -83,21 +89,15 @@ fn run(args: &ArgMatches) -> Result<Option<Value>> {
                 .unwrap()
                 .map(|s| path(s))
                 .collect::<Vec<_>>();
-            json!(store.ingest_with(
-                &paths,
-                &opts,
-                Some(&convert::Local {
-                    ocr: m.get_flag("ocr")
-                })
-            )?)
+            execute(Op::Ingest(paths, opts, m.get_flag("ocr")))?
         }
         "sessions" => {
             let (op, a) = m.subcommand().unwrap();
             match op {
                 "wait" => host::wait(&store, &ctx, a)?,
-                "sync" => json!(store.sync(&commands::roots(&ctx, a)?)?),
-                "status" => store.reader()?.status(&ctx),
-                "forget" => json!({"forgotten":store.forget(arg(a,"session"),&ctx.agents)?}),
+                "sync" => execute(Op::Sync(commands::roots(&ctx, a)?))?,
+                "status" => execute(Op::Status)?,
+                "forget" => execute(Op::Forget(arg(a, "session").into()))?,
                 _ => lookup(&store, &ctx, "session", op, a)?,
             }
         }
@@ -144,7 +144,7 @@ fn lookup(
     if inputs.get("cwd").is_some() {
         inputs["cwd"] = json!(ctx.cwd);
     }
-    store.reader()?.call(ctx, tool, inputs)
+    Client::new(store).query(ctx, tool, inputs)
 }
 
 fn plain(s: &str) -> String {

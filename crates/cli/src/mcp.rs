@@ -1,4 +1,5 @@
-use agent_whisker_core::{Context, Reader, Store, Tool};
+use crate::operation::Client;
+use agent_whisker_core::{Context, Store, Tool};
 use anyhow::{Context as _, Result};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Read, Write};
@@ -26,20 +27,15 @@ fn response(id: &Value, result: Value) -> Value {
 }
 
 struct Server<'a> {
-    store: &'a Store,
+    client: Client,
     context: &'a Context,
     initialized: bool,
-    reader: Option<Reader>,
 }
 
 impl Server<'_> {
     fn call(&mut self, name: &str, arguments: Value) -> Result<Value> {
         let tool = Tool::named(name).ok_or_else(|| anyhow::anyhow!("unknown retrieval tool"))?;
-        if self.reader.is_none() {
-            self.reader = Some(self.store.reader()?);
-        }
-        let reader = self.reader.as_mut().unwrap();
-        let mut result = reader.call(self.context, tool, arguments)?;
+        let mut result = self.client.query(self.context, tool, arguments)?;
         if tool == Tool::LibraryRead
             && let Some(chunks) = result["chunks"].as_array()
             && let (Some(first), Some(last)) = (chunks.first(), chunks.last())
@@ -129,10 +125,9 @@ pub fn serve(store: &Store, ctx: &Context) -> Result<()> {
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
     let mut server = Server {
-        store,
+        client: Client::new(store),
         context: ctx,
         initialized: false,
-        reader: None,
     };
     let mut line = Vec::new();
     loop {

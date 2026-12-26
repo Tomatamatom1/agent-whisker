@@ -1,4 +1,4 @@
-use super::{Args, Reader, Selection, Tool, entry, metadata, store::unit_row};
+use super::{Args, Selection, Tool, View, entry, metadata, store::unit_row};
 use crate::{
     Unit,
     english::{Query, excerpt},
@@ -196,7 +196,7 @@ fn rank(
     ranked
 }
 
-impl Reader {
+impl View<'_> {
     pub(super) fn bodies(&self, ids: &[i64]) -> Result<HashMap<i64, Unit>> {
         if ids.is_empty() {
             return Ok(HashMap::new());
@@ -224,7 +224,7 @@ impl Reader {
         let lists = if n == 0 {
             HashMap::new()
         } else {
-            self.cache.get(&self.db, queries)?
+            self.reader.cache.get(self.db, queries)?
         };
         let mut fused = HashMap::<i64, Candidate>::new();
         for (qno, query) in queries.iter().enumerate() {

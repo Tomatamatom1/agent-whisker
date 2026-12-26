@@ -29,6 +29,9 @@ fn retrieval(tool: Tool) -> Command {
     if name == "search" {
         cmd = cmd.arg(Arg::new("terms").num_args(0..=8).value_name("QUERY"));
     }
+    if tool == Tool::SessionSearch {
+        cmd = cmd.arg(flag("no-subagents").conflicts_with("subagents").hide(true));
+    }
     for (key, spec) in definition["inputSchema"]["properties"].as_object().unwrap() {
         if key == "cwd" {
             continue;
@@ -91,6 +94,9 @@ pub fn tool_args(m: &ArgMatches, tool: Tool) -> Value {
             _ => json!(m.get_one::<String>(key)),
         };
     }
+    if tool == Tool::SessionSearch && m.get_flag("no-subagents") {
+        args["subagents"] = false.into();
+    }
     if matches!(tool, Tool::LibrarySearch | Tool::SessionSearch)
         && let Some(terms) = m.get_many::<String>("terms")
     {
@@ -137,6 +143,9 @@ pub fn cli() -> Command {
         .subcommand(
             Command::new("import")
                 .about("Read an offline 0.3 transfer file into an empty collection")
+                .arg(flag("file-hashes").help(
+                    "Only link missing source hashes for matching imported document versions",
+                ))
                 .arg(positional("archive")),
         )
         .subcommand(Command::new("doctor").about("Check collection consistency"))

@@ -20,14 +20,14 @@ use std::{
 };
 use walkdir::WalkDir;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, serde::Deserialize)]
 pub struct DocumentOptions {
     pub project: Option<PathBuf>,
     pub kind: Option<String>,
     pub title: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub struct SessionRoot {
     pub harness: String,
     pub path: PathBuf,
@@ -35,6 +35,9 @@ pub struct SessionRoot {
 
 #[derive(Debug, Default, Serialize)]
 pub struct ImportReport {
+    pub linked: usize,
+    pub reused: usize,
+    pub updated: usize,
     pub failures: Vec<String>,
     pub indexed: usize,
     pub units: usize,
@@ -61,6 +64,33 @@ fn timestamp(path: &Path) -> Result<(String, u64, i64)> {
         meta.len(),
         duration.as_millis() as i64,
     ))
+}
+
+// An identity change triggers a content check, not a conversion. A replaced file
+// with a preserved mtime is still detected by inode and ctime on Unix.
+fn document_stamp(path: &Path) -> Result<(String, u64, i64)> {
+    let (stamp, size, ms) = timestamp(path)?;
+    #[cfg(unix)]
+    let stamp = {
+        use std::os::unix::fs::MetadataExt;
+        let meta = fs::symlink_metadata(path)?;
+        format!(
+            "file1:{stamp}:{}:{}:{}:{}",
+            meta.dev(),
+            meta.ino(),
+            meta.ctime(),
+            meta.ctime_nsec()
+        )
+    };
+    Ok((stamp, size, ms))
+}
+
+fn digest(s: &Source) -> &str {
+    s.stamp
+        .rsplit_once('|')
+        .map(|(_, hash)| hash)
+        .or_else(|| s.stamp.strip_prefix("sha256:"))
+        .unwrap_or(&s.version)
 }
 
 fn marked(dir: &Path) -> bool {
@@ -299,6 +329,7 @@ struct Batch<'a> {
     old: HashMap<String, Source>,
     seen: HashSet<String>,
     replace: Vec<u32>,
+    stamps: Vec<(u32, String)>,
     report: ImportReport,
 }
 
@@ -319,6 +350,7 @@ impl<'a> Batch<'a> {
             old,
             seen: HashSet::new(),
             replace: Vec::new(),
+            stamps: Vec::new(),
             report: ImportReport::default(),
         })
     }
@@ -414,13 +446,68 @@ impl<'a> Batch<'a> {
         Ok(())
     }
 
+    fn reuse(
+        &mut self,
+        db: &Connection,
+        id: &str,
+        opts: &DocumentOptions,
+        stamp: String,
+    ) -> Result<()> {
+        let s = &self.old[id];
+        self.report.reused += 1;
+        if s.stamp != stamp {
+            self.stamps.push((s.slot, stamp));
+        }
+        let title = opts.title.as_ref().unwrap_or(&s.title);
+        let kind = opts.kind.as_ref().unwrap_or(&s.kind);
+        if *title == s.title && *kind == s.kind {
+            self.report.unchanged += 1;
+            return Ok(());
+        }
+        if *title != s.title {
+            let (uid, unit) = db.query_row(
+                "SELECT * FROM units WHERE uid=?",
+                [s.uid(0)],
+                crate::store::unit_row,
+            )?;
+            db.execute("DELETE FROM postings WHERE uid=?", [uid])?;
+            self.index.add(
+                &Source {
+                    title: title.clone(),
+                    ..s.clone()
+                },
+                uid,
+                &unit,
+            )?;
+        }
+        db.execute(
+            "UPDATE sources SET title=?,kind=? WHERE slot=?",
+            params![title, kind, s.slot],
+        )?;
+        self.report.updated += 1;
+        Ok(())
+    }
+
     fn finish(mut self, db: &Connection, sessions: bool) -> Result<(ImportReport, bool)> {
         self.records.flush()?;
         self.units.flush()?;
         self.index.flush()?;
         drop((self.records, self.units, self.index));
         delete_slots(db, &self.replace, !sessions)?;
-        let changed = self.report.indexed != 0;
+        if !self.stamps.is_empty() {
+            db.execute_batch("CREATE TEMP TABLE changed_files(slot UINTEGER,stamp VARCHAR)")?;
+            let mut app = db.appender("changed_files")?;
+            for (slot, stamp) in &self.stamps {
+                app.append_row(params![slot, stamp])?;
+            }
+            app.flush()?;
+            drop(app);
+            db.execute_batch(
+                "UPDATE sources SET stamp=f.stamp FROM changed_files f WHERE sources.slot=f.slot",
+            )?;
+        }
+        let changed =
+            self.report.indexed != 0 || self.report.updated > 0 || !self.stamps.is_empty();
         if changed && sessions {
             db.execute(
                 "UPDATE metadata SET synced_ms=?",
@@ -500,7 +587,21 @@ impl Store {
                     if !batch.seen.insert(id.clone()) {
                         continue;
                     }
-                    let (stamp, bytes, ms) = timestamp(&path)?;
+                    if batch.old.get(&id).is_some_and(|old| old.removed) {
+                        batch.report.skipped += 1;
+                        continue;
+                    }
+                    let (identity, bytes, ms) = document_stamp(&path)?;
+                    #[cfg(unix)]
+                    if let Some(old) = batch.old.get(&id)
+                        && old
+                            .stamp
+                            .split_once('|')
+                            .is_some_and(|(prior, _)| prior == identity)
+                    {
+                        batch.reuse(db, &id, opts, old.stamp.clone())?;
+                        continue;
+                    }
                     if bytes > 64 * 1024 * 1024 {
                         if single {
                             bail!("text file exceeds 64 MiB");
@@ -510,23 +611,15 @@ impl Store {
                     }
                     let raw = fs::read(&path)?;
                     ensure!(
-                        timestamp(&path)?.0 == stamp,
+                        document_stamp(&path)?.0 == identity,
                         "file changed while reading {}",
                         path.display()
                     );
                     let version = hash(&raw);
-                    if let Some(old) = batch.old.get(&id) {
-                        if old.removed {
-                            batch.report.skipped += 1;
-                            continue;
-                        }
-                        if old.version == version
-                            && opts.kind.as_ref().is_none_or(|k| old.kind == *k)
-                            && opts.title.as_ref().is_none_or(|t| old.title == *t)
-                        {
-                            batch.report.unchanged += 1;
-                            continue;
-                        }
+                    let stamp = format!("{identity}|{version}");
+                    if batch.old.get(&id).is_some_and(|old| digest(old) == version) {
+                        batch.reuse(db, &id, opts, stamp)?;
+                        continue;
                     }
                     let converted;
                     let text = if let Some(converter) = extractor {

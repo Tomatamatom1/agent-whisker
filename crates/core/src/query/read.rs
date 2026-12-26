@@ -1,4 +1,4 @@
-use super::{Args, Reader, Selection, Tool, entry, metadata, store};
+use super::{Args, Selection, Tool, View, entry, metadata, store};
 use crate::{Source, Unit, prefix};
 use anyhow::{Context, Result, ensure};
 use duckdb::params;
@@ -14,7 +14,7 @@ fn render(session: bool, uid: i64, unit: &Unit, text: &str) -> Value {
     value
 }
 
-impl Reader {
+impl View<'_> {
     pub(super) fn read(&self, tool: Tool, args: &Args, sel: &Selection) -> Result<Value> {
         let session = tool.sessions();
         let id = sel.slots.iter().next().context("not found in this scope")?;
@@ -22,7 +22,7 @@ impl Reader {
         let historical;
         let source = if let Some(version) = args.version.as_ref().filter(|v| *v != &current.version)
         {
-            historical = store::load_sources(&self.db, false)?;
+            historical = store::load_sources(self.db, false)?;
             historical
                 .values()
                 .filter(|s| s.id == current.id && s.version == *version && s.scope == current.scope)

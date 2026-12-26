@@ -13,12 +13,26 @@ use std::{
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 enum Record {
+    Hashes {
+        format: u32,
+    },
+    Hash {
+        id: String,
+        version: String,
+        digest: String,
+    },
     Whisker {
         format: u32,
     },
     Project {
         root: String,
         name: String,
+    },
+    Observed {
+        id: String,
+        path: String,
+        size: u64,
+        mtime_us: u64,
     },
     Document {
         id: String,
@@ -27,6 +41,8 @@ enum Record {
         kind: String,
         title: String,
         version: String,
+        #[serde(default)]
+        digest: Option<String>,
         time: i64,
         text: String,
     },
@@ -84,6 +100,42 @@ fn valid_id(id: &str) -> bool {
 }
 
 impl Store {
+    pub fn import_file_hashes(&self, path: &Path) -> Result<ImportReport> {
+        ensure!(
+            std::fs::symlink_metadata(path)?.is_file(),
+            "archive must be a regular file"
+        );
+        let mut reader = BufReader::new(File::open(path)?);
+        let mut line = Vec::new();
+        ensure!(
+            matches!(
+                next(&mut reader, &mut line)?,
+                Some(Record::Hashes { format: 1 })
+            ),
+            "expected file hashes"
+        );
+        self.write(|db| {
+            db.execute_batch("CREATE TEMP TABLE file_hashes(id VARCHAR PRIMARY KEY,version VARCHAR,digest VARCHAR)")?;
+            let mut app=db.appender("file_hashes")?;
+            let mut count=0;
+            loop {
+                match next(&mut reader,&mut line)? {
+                    Some(Record::Hash{id,version,digest}) if valid_id(&id) && valid_digest(&digest) => {
+                        app.append_row(params![id,version,digest])?;
+                        count+=1;
+                    }
+                    Some(Record::Complete{records}) if records==count && next(&mut reader,&mut line)?.is_none() => break,
+                    _=>bail!("incomplete file hash archive"),
+                }
+            }
+            app.flush()?;
+            drop(app);
+            let attached=db.execute("UPDATE sources SET stamp='sha256:' || h.digest FROM file_hashes h
+              WHERE sources.id=h.id AND sources.version=h.version AND active AND harness='' AND stamp=''",[])?;
+            Ok((ImportReport{linked:attached,skipped:count-attached,..Default::default()},attached>0))
+        })
+    }
+
     pub fn import(&self, path: &Path) -> Result<ImportReport> {
         ensure!(
             std::fs::symlink_metadata(path)?.is_file(),
@@ -102,6 +154,10 @@ impl Store {
     }
 }
 
+fn valid_digest(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 fn import_records(
     db: &duckdb::Connection,
     reader: &mut impl BufRead,
@@ -112,12 +168,30 @@ fn import_records(
         empty,
         "import into an empty DuckDB collection to avoid overwriting existing data"
     );
+    db.execute_batch(super::sync::OBSERVED)?;
+    let mut files = db.appender("observed")?;
     let mut batch = Batch::new(db)?;
     let mut projects = HashSet::new();
     let mut received = 0;
     let mut has_sessions = false;
     loop {
         match next(reader, line)?.context("incomplete archive")? {
+            Record::Observed {
+                id,
+                path,
+                size,
+                mtime_us,
+            } => {
+                ensure!(
+                    valid_id(&id) && Path::new(&path).is_absolute(),
+                    "invalid file observation"
+                );
+                files.append_row(params![
+                    id,
+                    super::hash(path.as_bytes()),
+                    format!("us:{size}:{mtime_us}")
+                ])?;
+            }
             Record::Complete { records } => {
                 ensure!(
                     received == records && next(reader, line)?.is_none(),
@@ -139,6 +213,7 @@ fn import_records(
                 kind,
                 title,
                 version,
+                digest,
                 time,
                 text,
             } => {
@@ -155,6 +230,12 @@ fn import_records(
                     "invalid document"
                 );
                 let units = split_document(&text, path.to_ascii_lowercase().ends_with(".pdf"));
+                let stamp = if let Some(digest) = digest {
+                    ensure!(valid_digest(&digest), "bad document hash");
+                    format!("sha256:{digest}")
+                } else {
+                    String::new()
+                };
                 batch.push(
                     Source {
                         id,
@@ -166,6 +247,7 @@ fn import_records(
                         first_ms: time,
                         last_ms: time,
                         bytes: text.len() as u64,
+                        stamp,
                         ..Source::default()
                     },
                     units,
@@ -272,6 +354,8 @@ fn import_records(
             _ => bail!("unexpected archive record"),
         }
     }
+    files.flush()?;
+    drop(files);
     let (report, _) = batch.finish(db, has_sessions)?;
     Ok((report, true))
 }

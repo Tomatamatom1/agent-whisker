@@ -1,7 +1,7 @@
 use super::{Batch, ImportReport, SessionRoot, Source, Store, exclusions, files, hash, timestamp};
 use crate::{HARNESS_NAMES, sessions};
 use anyhow::{Context, Result, ensure};
-use duckdb::Connection;
+use duckdb::{Connection, params};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -12,6 +12,29 @@ struct Plan {
     changed: Vec<(PathBuf, Source, i64)>,
     forgotten: HashSet<(String, String)>,
     report: ImportReport,
+    observations: HashMap<String, (String, String)>,
+}
+
+pub(super) const OBSERVED: &str =
+    "CREATE TABLE IF NOT EXISTS observed(id VARCHAR PRIMARY KEY, path_hash VARCHAR, stamp VARCHAR)";
+
+fn matches_observation(old: &str, stamp: &str) -> bool {
+    if old == stamp {
+        return true;
+    }
+    // Node stored rounded microseconds. Native file stamps retain nanoseconds.
+    let Some((size, micros)) = old.strip_prefix("us:").and_then(|s| s.split_once(':')) else {
+        return false;
+    };
+    let Some((bytes, nanos)) = stamp.split_once('-') else {
+        return false;
+    };
+    size == bytes
+        && micros
+            .parse::<u128>()
+            .ok()
+            .zip(nanos.parse::<u128>().ok())
+            .is_some_and(|(us, ns)| (us * 1000).abs_diff(ns) <= 1000)
 }
 
 fn generation(db: &Connection) -> Result<i64> {
@@ -39,6 +62,23 @@ impl Store {
         let mut forgotten = HashSet::new();
         let mut report = ImportReport::default();
         let mut changed = Vec::new();
+        let mut observations = HashMap::new();
+        let scanned: bool = db.query_row(
+            "SELECT EXISTS(FROM duckdb_tables() WHERE table_name='observed')",
+            [],
+            |r| r.get(0),
+        )?;
+        if scanned {
+            observations = db
+                .prepare("SELECT id,path_hash,stamp FROM observed")?
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        (r.get::<_, String>(1)?, r.get::<_, String>(2)?),
+                    ))
+                })?
+                .collect::<duckdb::Result<_>>()?;
+        }
         let home = self.home.canonicalize()?;
         for row in db
             .prepare("SELECT id,harness,native_id FROM forgotten")?
@@ -93,7 +133,14 @@ impl Store {
                     continue;
                 }
                 let (stamp, bytes, ms) = timestamp(&path)?;
-                if known
+                if let Some((prev, was)) = observations.get(&id) {
+                    if matches_observation(was, &stamp)
+                        && *prev == hash(path.to_string_lossy().as_bytes())
+                    {
+                        report.unchanged += 1;
+                        continue;
+                    }
+                } else if known
                     .get(&id)
                     .is_some_and(|(prev, was)| *was == stamp && Path::new(prev) == path)
                 {
@@ -117,6 +164,7 @@ impl Store {
             changed,
             forgotten,
             report,
+            observations,
         })
     }
 
@@ -130,8 +178,10 @@ impl Store {
                 generation(db)? == plan.generation,
                 "collection changed during discovery. Retry sync"
             );
+            db.execute_batch(OBSERVED)?;
             let mut batch = Batch::new(db)?;
             batch.report = plan.report;
+            let mut remembered = false;
             for (path, mut source, ms) in plan.changed {
                 let previous = batch.old.get(&source.id);
                 let update = match sessions::parse(
@@ -162,6 +212,9 @@ impl Store {
                     batch.report.skipped += 1;
                     continue;
                 }
+                let id = source.id.clone();
+                let stamp = source.stamp.clone();
+                let before = batch.report.indexed;
                 match update {
                     sessions::Update::Append(items) => batch.extend(db, source, items)?,
                     sessions::Update::Replace(items) if items.is_empty() => {
@@ -169,8 +222,19 @@ impl Store {
                     }
                     sessions::Update::Replace(items) => batch.push(source, items)?,
                 }
+                if batch.report.indexed == before {
+                    // Empty logs and truncated histories must not force the next sync to copy the store.
+                    db.execute(
+                        "INSERT OR REPLACE INTO observed VALUES (?,?,?)",
+                        params![id, hash(path.to_string_lossy().as_bytes()), stamp],
+                    )?;
+                    remembered = true;
+                } else if plan.observations.contains_key(&id) {
+                    db.execute("DELETE FROM observed WHERE id=?", [id])?;
+                }
             }
-            batch.finish(db, true)
+            let (report, changed) = batch.finish(db, true)?;
+            Ok((report, changed || remembered))
         })
     }
 }

@@ -1,4 +1,7 @@
-use crate::commands;
+use crate::{
+    commands,
+    operation::{Client, Operation},
+};
 use agent_whisker_core::{Context, Store, Tool};
 use anyhow::{Context as _, Result, ensure};
 use clap::ArgMatches;
@@ -33,6 +36,10 @@ fn take(dir: &Path, name: &str) -> Result<bool> {
     }
 }
 fn running(dir: &Path) -> Result<bool> {
+    ensure!(
+        !dir.is_symlink() && !dir.join("service.lock").is_symlink(),
+        "invalid service directory"
+    );
     let f = match File::open(dir.join("service.lock")) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -66,7 +73,10 @@ pub fn service(store: &Store, ctx: &Context, options: &ArgMatches) -> Result<Val
         }
         return Ok(json!({"requested":active}));
     }
-    store.reader()?;
+    if args.get_flag("once") {
+        return Client::new(store).run(ctx, Operation::Sync(commands::roots(ctx, args)?));
+    }
+    ensure!(store.file().is_file(), "initialize the collection first");
     ensure!(!dir.is_symlink(), "invalid service directory");
     fs::create_dir_all(&dir)?;
     let path = dir.join("service.lock");
@@ -77,17 +87,27 @@ pub fn service(store: &Store, ctx: &Context, options: &ArgMatches) -> Result<Val
         .create(true)
         .truncate(false)
         .open(path)?;
-    lock.try_lock().context("a service is already running")?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(fs::TryLockError::WouldBlock) if !running(&dir)? && Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(25))
+            }
+            Err(e) => return Err(e).context("a service is already running"),
+        }
+    }
     take(&dir, "stop")?;
+    #[cfg(unix)]
+    let store = store.resident()?;
+    #[cfg(unix)]
+    let mut server = crate::local::Server::start(&store, ctx)?;
     let delay = Duration::from_secs(*args.get_one::<u64>("interval").unwrap());
     let mut rounds = 0usize;
     loop {
         take(&dir, "nudge")?;
         let result = store.sync(&commands::roots(ctx, args)?);
         rounds += 1;
-        if args.get_flag("once") {
-            return Ok(json!(result?));
-        }
         match result {
             Ok(report) if !report.failures.is_empty() => {
                 eprintln!("session sync skipped {} files", report.skipped)
@@ -103,7 +123,12 @@ pub fn service(store: &Store, ctx: &Context, options: &ArgMatches) -> Result<Val
             if dir.join("nudge").exists() || Instant::now() >= until {
                 break;
             }
-            thread::sleep(Duration::from_millis(250));
+            let delay =
+                Duration::from_millis(250).min(until.saturating_duration_since(Instant::now()));
+            #[cfg(unix)]
+            server.poll(delay)?;
+            #[cfg(not(unix))]
+            thread::sleep(delay);
         }
     }
 }
@@ -132,7 +157,7 @@ pub fn hook(store: &Store, ctx: &Context, host: &str) -> Result<()> {
     let mut filter = json!({"project":true,"except_session":id,"limit":1});
     let line = match event {
         "SessionStart" | "SubagentStart" => {
-            let answer = store.reader()?.call(&ctx, Tool::SessionSearch, filter)?;
+            let answer = Client::new(store).query(&ctx, Tool::SessionSearch, filter)?;
             let n = answer["total"].as_u64().unwrap_or(0);
             if n == 0 && !matches!(host, "codex" | "pi") {
                 return Ok(());
@@ -202,7 +227,7 @@ pub fn hook(store: &Store, ctx: &Context, host: &str) -> Result<()> {
             }
             filter["query"] = terms.join(" ").into();
             filter["max_excerpt_bytes"] = 0.into();
-            let answer = store.reader()?.call(&ctx, Tool::SessionSearch, filter)?;
+            let answer = Client::new(store).query(&ctx, Tool::SessionSearch, filter)?;
             if answer["confident"] != true {
                 return Ok(());
             }
@@ -226,20 +251,23 @@ pub fn hook(store: &Store, ctx: &Context, host: &str) -> Result<()> {
 
 pub fn wait(store: &Store, ctx: &Context, args: &ArgMatches) -> Result<Value> {
     let deadline = Instant::now() + Duration::from_secs(*args.get_one::<u64>("timeout").unwrap());
-    let mut reader = store.reader()?;
+    let mut reader = Client::new(store);
     let until_change = || {
         thread::sleep(
             Duration::from_millis(500).min(deadline.saturating_duration_since(Instant::now())),
         )
     };
     if args.get_flag("new") {
-        let harness = args.get_one::<String>("harness").map(String::as_str);
-        let seen = reader.main_sessions(ctx, harness);
+        let harness = args.get_one::<String>("harness").cloned();
+        let mut sessions = || -> Result<std::collections::HashMap<String, u32>> {
+            Ok(serde_json::from_value(
+                reader.run(ctx, Operation::Active(harness.clone()))?,
+            )?)
+        };
+        let seen = sessions()?;
         while Instant::now() < deadline {
             until_change();
-            reader.refresh()?;
-            if let Some((id, entries)) = reader
-                .main_sessions(ctx, harness)
+            if let Some((id, entries)) = sessions()?
                 .into_iter()
                 .filter(|(id, _)| !seen.contains_key(id))
                 .min_by(|a, b| a.0.cmp(&b.0))
@@ -256,7 +284,7 @@ pub fn wait(store: &Store, ctx: &Context, args: &ArgMatches) -> Result<Value> {
         .get_one::<u64>("quiet")
         .copied()
         .map(Duration::from_secs);
-    let mut last = reader.call(ctx, Tool::SessionSearch, options.clone())?["sessions"][0].clone();
+    let mut last = reader.query(ctx, Tool::SessionSearch, options.clone())?["sessions"][0].clone();
     ensure!(!last.is_null(), "session not found");
     let mut since = Instant::now();
     let baseline = args
@@ -265,7 +293,7 @@ pub fn wait(store: &Store, ctx: &Context, args: &ArgMatches) -> Result<Value> {
         .or_else(|| last["entries"].as_u64())
         .unwrap_or_default();
     loop {
-        let now = reader.call(ctx, Tool::SessionSearch, options.clone())?["sessions"][0].clone();
+        let now = reader.query(ctx, Tool::SessionSearch, options.clone())?["sessions"][0].clone();
         ensure!(!now.is_null(), "session is no longer available");
         if now != last {
             since = Instant::now();
