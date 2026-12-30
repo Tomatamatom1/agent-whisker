@@ -192,6 +192,15 @@ impl Tool {
                     "One question or keywords. Mix Chinese and English freely. Double quotes require adjacent words or literal Chinese text.",
                 );
                 props["corpus"] = choices(&["all", "library", "sessions"]);
+                props["evidence"] = flag(
+                    "Experimental session context. Include relevant question/answer pairs and possible changes with separate source offsets. These are leads, not verified conclusions.",
+                );
+                props["windows"] = flag(
+                    "Experimental session ranking. Compare overlapping passages before limiting the candidate list.",
+                );
+                props["rephrase"] = text(
+                    "Optional caller-supplied wording, e.g. a translation. Fill spare session results only. Not for quoted or identifier-constrained queries. No model is called.",
+                );
                 props["project"] = flag("Only this project's documents and sessions.");
                 props["subagents"] = flag("Include child sessions.");
                 props["include_notices"] = flag(
@@ -387,10 +396,16 @@ fn validate(name: &str, prop: &Value, v: &Value) -> Result<()> {
     Ok(())
 }
 
-#[derive(Default, Deserialize, serde::Serialize)]
+#[derive(Clone, Default, Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Args {
     pub corpus: Option<String>,
+    #[serde(skip_serializing)]
+    pub evidence: bool,
+    #[serde(skip_serializing)]
+    pub windows: bool,
+    #[serde(skip_serializing)]
+    pub rephrase: Option<String>,
     pub query: Option<String>,
     pub queries: Vec<String>,
     pub question: Option<String>,

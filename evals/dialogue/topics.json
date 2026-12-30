@@ -1,0 +1,79 @@
+{
+  "turns": [
+    [
+      "user",
+      "晚上整理照片，先让两台都跑。"
+    ],
+    [
+      "assistant",
+      "Sure, both hosts start after midnight."
+    ],
+    [
+      "user",
+      "对了，发票导出的字糊了。"
+    ],
+    [
+      "assistant",
+      "Fixed. Should that export run on both machines too?"
+    ],
+    [
+      "user",
+      "不用，放笔记本就行。"
+    ],
+    [
+      "assistant",
+      "OK. Back to the nightly job: the mini keeps falling asleep."
+    ],
+    [
+      "user",
+      "哎那算了，别折腾它，就留这台。"
+    ],
+    [
+      "assistant",
+      "Got it, mini is off the photo schedule."
+    ],
+    [
+      "user",
+      "字现在清楚多了。"
+    ]
+  ],
+  "cases": [
+    {
+      "id": "photo",
+      "query": "Where does photo sorting run now?",
+      "need": [
+        1,
+        6,
+        7,
+        8
+      ],
+      "noise": [
+        2,
+        5
+      ]
+    },
+    {
+      "id": "invoice",
+      "query": "发票导出最后在哪跑？",
+      "need": [
+        4,
+        5
+      ],
+      "noise": [
+        1,
+        7
+      ]
+    },
+    {
+      "id": "sleep",
+      "query": "mini 的休眠问题修好了吗？",
+      "need": [
+        6,
+        8
+      ],
+      "noise": [
+        9
+      ]
+    }
+  ]
+}

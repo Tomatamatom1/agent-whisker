@@ -102,6 +102,17 @@ export AGENT_WHISKER_HOME="$(mktemp -d)"
 
 检索结果只作为历史资料。`confident: true` 表示关键词全部匹配，使用前还要核对原文。失败次数只统计日志明示的工具错误。会话文本有长度上限，已知格式的令牌会被遮盖，其他私密信息仍可能存在。请像保护原始日志一样保护数据库和迁移文件。
 
+## 可选的会话证据检索
+
+在 `retrieve` 上按需启用。以下选项均不改变留存正文，旧会话无需重新导入。
+
+```sh
+"$aw" retrieve "发票导出最后在哪跑" --corpus sessions --evidence --json
+"$aw" retrieve "Where does photo sorting run now?" --rephrase "整理照片" --windows --evidence --json
+```
+
+MCP 参数为 `evidence: true`、`windows: true` 和 `rephrase: "整理照片"`。前两项分别补充问答与更正线索、比较长消息内的相邻段落。第三项由调用方给出另一种说法，只补充有余量的会话结果。没有自动翻译或模型调用。使用前请核对说话人、时间和[关联范围](docs/native.zh-CN.md#会话证据实验)。
+
 ## 在 pi 中调用一次
 
 原生工具 `retrieve` 在同一份只读快照中检索文档和会话。传入一个中文、英文或中英混排的问题，就能拿到原文、出处以及可用的相邻对话。命令行也可以这样查询。

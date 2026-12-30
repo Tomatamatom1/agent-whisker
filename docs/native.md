@@ -62,6 +62,27 @@ With `library_catalog` and `count_by` set to `folder` or `both`, `limit` applies
 - `coverage` describes the first quote. `all_terms` means the quote covers all retained query terms, including Han characters covered by overlapping pairs. `partial` lists the `missing` terms. `none` means no eligible quote survived the bounded search. `budget` means the first result could not fit. These values do not establish factual accuracy or exhaustiveness.
 - `limit` defaults to six passages. `max_bytes` defaults to 4096 UTF-8 bytes for the compact JSON object including locators and context, excluding the transport wrapper and pi's script header. `budget_limited` signals omitted material due to this cap. Use the separate restricted session analysis tool for metadata queries.
 
+## Session evidence experiments
+
+All options below are off by default. They share one read snapshot and keep existing project, time, role and source filters. A call can combine them. Nothing is written to the collection. Quoted bytes belong to retained entries and remain subject to their original redaction and clipping.
+
+- `evidence` adds separately located quotes under a session hit's `context`. A `relation` such as `possible_answer` or `possible_change` describes a candidate connection. Check its actual scope before treating a decision as superseded. The parent supplies the session ID. Each quote has its own `at`, UTF-8 `offset`, `who` and `time`. A change in the same entry can share `at` with the hit. The first two hits may also bring back a later question and short answer for a matching user request. That search checks up to 96 short dialogue entries in the next 384 positions. It can miss a paraphrase or associate a nearby topic incorrectly.
+- `context_limited` means the group did not fit the byte budget. Where space permits, `context_at` lists the positions to inspect with `session_read`. A `cut` value of `retained` means the entry itself was clipped during collection. Reading it again cannot recover missing original text.
+- `windows` considers additional session candidates before choosing quotations. It scores overlapping pairs of paragraphs and uses sentence groups for long prose. Short messages still compete. Each message counts once in term statistics. The supplementary pass examines up to 512 lexical candidates and 2 MiB of text. `window_limited` reports a bound reached. The pass is approximate. It uses no new tables, backfill, cloud service or persistent scores.
+- `rephrase` supplies a second wording for sessions only. The original results take priority. Additional groups are marked `via: "rephrase"`. If the first quote came from that route, `coverage_query: "rephrase"` identifies the wording used for `coverage` and `missing`. A full first page can leave no room. The original question cannot contain required terms such as numbers, underscores or quoted phrases when using this option. Library-only calls reject it.
+
+Run [the evidence benchmark](../scripts/bench-evidence.py) against a release binary. It uses temporary collections and compares the actual MCP output on [mixed topics](../evals/dialogue/topics.json), [40 short replies](../evals/dialogue/replies.jsonl) and nine long-message challenges. The scripted reader makes at most one additional read on incomplete reply cases. Its byte totals include one compact JSON result per call. These synthetic cases measure evidence retention and give no estimate of real task success or model token savings.
+
+```sh
+python3 -I -B scripts/bench-evidence.py --binary target/release/agent-whisker
+```
+
+The optional [offline scoring experiment](../scripts/bench-semantic.py) reads only its fixed synthetic data and local model files. To reproduce it in a separate environment use NumPy, ONNX Runtime and tokenizers 0.22.2. Put `tokenizer.json` and either `model.onnx` or `model_qint8_avx512_vnni.onnx` from the [pinned multilingual-e5-small export](https://huggingface.co/intfloat/multilingual-e5-small/tree/614241f622f53c4eeff9890bdc4f31cfecc418b3) in one directory. The script verifies their hashes. It compares independently embedded utterances, turns and human-written alternatives, then tries one versus two questions for line selection. It does not run Spotlight. Human alternatives were written with the topic in view.
+
+```sh
+python3 -I -B scripts/bench-semantic.py --binary target/release/agent-whisker --model-dir "$MODEL_DIR" --precision fp32
+```
+
 ## Session analysis
 
 `session_tools`, `session_files`, `session_failures` and `session_sql` apply visibility in the same read transaction as the query. Filters include `harness`, `session`, `parent`, `except_session`, `cwd` or `project`, `subagents`, `since` and `until`. By default all enabled harnesses and child sessions are included. Times include the lower bound and exclude the upper bound. The sessions view uses overlapping sessions. Other views and failure context use event times.

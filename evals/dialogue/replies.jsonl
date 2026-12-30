@@ -1,0 +1,40 @@
+{"query":"旧照片去重","topic":"整理旅行相册里的旧照片去重规则。","question":"重名但大小不同的文件也删掉吗？","answer":"这种保留，两份都放着。","cross":"Which duplicates from the travel album can I discard?","rewrite":"旅行相册 重复 保留"}
+{"query":"班车提醒","topic":"把班车提醒排好吧。","question":"你希望提前多久通知？","answer":"十五分钟就好。","cross":"How early should I get the bus notification?","rewrite":"班车 通知 提前"}
+{"query":"气象站采样","topic":"请把气象站采样计划写清楚。","question":"需要在夜里继续采吗？","answer":"日落以后就停。","cross":"When do the weather sensors stop recording?","rewrite":"气象站 夜里 采集"}
+{"query":"行李寄存","topic":"再核对一下行李寄存。","question":"我们用机场的柜子还是车站的？","answer":"放车站。","cross":"Where should we leave our bags?","rewrite":"行李 存放 机场"}
+{"query":"月刊校样","topic":"月刊校样要发给编辑。","question":"请确认是黑白还是彩色。","answer":"彩色的。","cross":"What colour version of the magazine proof goes to the editor?","rewrite":"月刊 编辑 颜色"}
+{"query":"笔记加密","topic":"我想给笔记加密。","question":"是否同时处理附件？","answer":"附件暂时不动。","cross":"Are attachments protected together with the notes?","rewrite":"笔记 附件 保护"}
+{"query":"窗台浇水","topic":"窗台浇水安排到几点了？","question":"晨起还是傍晚比较方便？","answer":"天黑前。","cross":"When should the plants by the window get water?","rewrite":"窗台 植物 浇水"}
+{"query":"海报印刷","topic":"海报印刷能交给厂里了吗？","question":"请确认纸张和份数","answer":"哑光纸二十份。","cross":"Which paper stock and quantity were chosen for the posters?","rewrite":"海报 纸张 份数"}
+{"query":"闹钟铃声","topic":"想重新配闹钟铃声。","question":"沿用系统默认吗？","answer":"不用了，选轻柔的。","cross":"What should wake me up in the morning?","rewrite":"闹钟 声音"}
+{"query":"地图瓦片","topic":"地图瓦片离线缓存有点大。","question":"可以删掉最远的区域吗？","answer":"别删海边那一块。","cross":"Can we shrink the offline maps near the coast?","rewrite":"离线 地图 海边"}
+{"query":"出勤统计","topic":"需要出勤统计报表。","question":"要把节假日算入吗？","answer":"排除掉。","cross":"Do public holidays count as attendance?","rewrite":"出勤 节假日"}
+{"query":"邮件抄送","topic":"讨论邮件抄送的默认设置。","question":"所有人都抄送吗？","answer":"只给项目组。","cross":"Who gets copied into outgoing email?","rewrite":"邮件 收件人 抄送"}
+{"query":"蛋糕预订","topic":"蛋糕预订那件事继续。","question":"两层加草莓如何？","answer":"一层就行，还是芒果。","cross":"What flavour is the birthday dessert?","rewrite":"蛋糕 口味"}
+{"query":"字幕颜色","topic":"字幕颜色可以定下来了。","question":"浅黄配深色描边行吗？","answer":"字用白色，边留着。","cross":"What tint and outline should the captions have?","rewrite":"字幕 描边 配色"}
+{"query":"内测邀请","topic":"内测邀请今天安排一下。","question":"这一批开放多少名额？","answer":"先给十个。","cross":"How many people may join the beta?","rewrite":"内测 人数"}
+{"query":"交换机机架","topic":"交换机机架得换个位置。","question":"要放进过道的柜子吗？","answer":"不，那儿太热，放在南边。","cross":"Where can the network cabinet stay cool?","rewrite":"交换机 机柜 温度"}
+{"query":"培训录屏","topic":"培训录屏怎么处理？","question":"允许旁听的同事下载么？","answer":"仅限在线观看。","cross":"Are recordings of the workshop downloadable?","rewrite":"培训 录像 下载"}
+{"query":"优先队列","topic":"帮我确认优先队列的分流。","question":"重试也能插队吗？","answer":"第二次起走普通通道。","cross":"How do repeated requests get queued?","rewrite":"重试 排队"}
+{"query":"图书归还","topic":"图书归还在周末办。","question":"需要续借借来的工具书吗？","answer":"词典再留一个礼拜。","cross":"Which borrowed handbook gets an extension?","rewrite":"借书 续借"}
+{"query":"数据留存","topic":"数据留存改一下。","question":"要不要清理旧的临时输出","answer":"一个月后自动移除。","cross":"How long should disposable files be kept?","rewrite":"临时文件 保留 多久"}
+{"query":"展览照明","topic":"聊聊展览照明方案。","question":"门口能不能用高亮灯？","answer":"不要，入口得柔和。","cross":"Is a bright lamp appropriate for the gallery entrance?","rewrite":"展览 门口 照明"}
+{"query":"剪辑代理","topic":"剪辑代理文件先生成。","question":"用哪一种编码？","answer":"选兼容性好的那种。","cross":"What codec should the editing proxy use?","rewrite":"剪辑 文件 编码"}
+{"query":"渲染分辨率","topic":"渲染分辨率该怎么选？","question":"Should the preview use the full size?","answer":"预览只用一半。","cross":"How big should the preview frames be?","rewrite":"渲染 预览 大小"}
+{"query":"车库通风","topic":"车库通风接入定时器。","question":"请决定夜间开关状态。","answer":"晚上十一点关。","cross":"When do the fans in the garage turn off?","rewrite":"车库 风扇 时间"}
+{"query":"转账凭条","topic":"转账凭条整理一下。","question":"按日期还是收款方分文件夹？","answer":"按月份放。","cross":"How should payment receipts be grouped?","rewrite":"凭条 分类"}
+{"query":"演算精度","topic":"演算精度这块需要调整。","question":"Do you want four decimals?","answer":"保留六位。","cross":"How many decimal places are required in the calculations?","rewrite":"计算 精度 保留"}
+{"query":"水族箱灯光","topic":"水族箱灯光想改一改。","question":"每天开足八小时么？","answer":"夏天缩到六小时。","cross":"How long is the fish tank illuminated during summer?","rewrite":"水族箱 夏天 光照"}
+{"query":"植物标签","topic":"帮我做一套植物标签。","question":"要附上每盆的来源吗？","answer":"背面写上产地就好。","cross":"Where do I record a plant's origin?","rewrite":"植物 来源 标签"}
+{"query":"故障通知","topic":"故障通知准备好了吗？","question":"是否需要电话和短信同时发。","answer":"后者就够了。","cross":"Which channels are used for outage alerts?","rewrite":"故障 警报 电话 短信"}
+{"query":"周报图例","topic":"周报图例我想再检查下。","question":"颜色和排序保持上个月那样？","answer":"顺序对调，配色别改。","cross":"Does the weekly chart need a new colour scheme?","rewrite":"周报 图表 颜色"}
+{"query":"mailbox cleanup","topic":"Please review the mailbox cleanup plan.","question":"Shall we keep all flagged items?","answer":"Keep the starred threads for a month.","cross":"打星的电子邮件能留多久？","rewrite":"flagged mail retention"}
+{"query":"museum opening","topic":"Let's finalize the museum opening.","question":"Which entrance should we unlock first?","answer":"Start at the courtyard.","cross":"展馆从哪个门开始放行？","rewrite":"museum entrance"}
+{"query":"roller calibration","topic":"Set up the roller calibration.","question":"Please confirm which unit we should use.","answer":"Millimetres only.","cross":"校准滚筒用什么长度单位？","rewrite":"roller unit"}
+{"query":"shuttle pickup","topic":"The shuttle pickup needs a plan.","question":"Where should the group meet?","answer":"Use the south gate.","cross":"接驳车在哪里集合？","rewrite":"shuttle meeting place"}
+{"query":"staging rollout","topic":"Plan our staging rollout carefully.","question":"Ready to enable every region?","answer":"Only the western cluster for now.","cross":"预发布先在哪个地区启用？","rewrite":"staging region"}
+{"query":"camera mounting","topic":"We should decide on camera mounting.","question":"Should it face the street?","answer":"Aim it toward the shelves.","cross":"摄像头应该朝向哪里？","rewrite":"camera direction"}
+{"query":"roster export","topic":"Please set up roster export.","question":"要附带私人号码吗？","answer":"去掉，留下姓名就够了。","cross":"人员清单导出需要哪些联系方式？","rewrite":"roster phone details"}
+{"query":"search pagination","topic":"Look at search pagination again.","question":"Do we show twenty rows?","answer":"Just ten on small displays.","cross":"手机每页显示多少条检索结果？","rewrite":"mobile search page size"}
+{"query":"garden lighting","topic":"Can you handle the garden lighting?","question":"Should I include the water feature?","answer":"Leave that dark.","cross":"花园里的水池也要开灯吗？","rewrite":"garden lights water"}
+{"query":"invoice watermark","topic":"We need an invoice watermark.","question":"Please choose the draft or paid label.","answer":"Use Draft until approval.","cross":"发票上盖什么标志？","rewrite":"invoice draft label"}

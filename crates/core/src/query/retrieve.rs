@@ -1,3 +1,5 @@
+mod evidence;
+mod windows;
 use super::{
     Args, Context, Notices, Reader, Selection, Tool, View, entry,
     rank::{Candidate, Frequencies, RRF_K},
@@ -158,6 +160,34 @@ fn fingerprint(text: &str) -> String {
 
 impl View<'_> {
     pub(super) fn retrieve(&mut self, ctx: &Context, mut args: Args) -> Result<Value> {
+        let Some(alternate) = args.rephrase.take() else {
+            return self.retrieve_one(ctx, args);
+        };
+        ensure!(
+            args.corpus.as_deref() != Some("library"),
+            "rephrase applies only to sessions"
+        );
+        let original = Focus::parse(args.query.as_deref().context("missing query")?)?;
+        ensure!(
+            !original.query.quoted() && original.query.mandatory().is_empty(),
+            "rephrase cannot relax a quoted phrase or a required identifier"
+        );
+        Focus::parse(&alternate)?;
+        let mut packet = self.retrieve_one(ctx, args.clone())?;
+        let limit = args.limit.unwrap_or(6);
+        let budget = args.max_bytes.unwrap_or(4096);
+        if packet["hits"].as_array().unwrap().len() == limit || packet["budget_limited"] == true {
+            return Ok(packet);
+        }
+        ensure!(!(self.cancelled)(), "request cancelled");
+        args.corpus = Some("sessions".into());
+        args.query = Some(alternate);
+        let extra = self.retrieve_one(ctx, args)?;
+        append_rephrased(&mut packet, extra, limit, budget)?;
+        Ok(packet)
+    }
+
+    fn retrieve_one(&mut self, ctx: &Context, mut args: Args) -> Result<Value> {
         let raw = args.query.as_deref().context("missing query")?;
         let mut focus = Focus::parse(raw)?;
         let limited = args.harness.is_some()
@@ -188,6 +218,7 @@ impl View<'_> {
         }
         let limit = args.limit.unwrap_or(6);
         let bytes = args.max_bytes.unwrap_or(4096);
+        let quote_bytes = (bytes / 3).min(672).max(raw.len().min(bytes - 448));
         let depth = (limit * 4).max(16);
         let why = raw.split_whitespace().any(|word| {
             matches!(
@@ -225,6 +256,12 @@ impl View<'_> {
             let (hits, freq) = self.candidates(slice::from_ref(&focus.query), &sel, depth, cap)?;
             frequencies.merge(freq);
             pool.extend(hits);
+            if args.windows {
+                focus.weights = frequencies.weights(&focus.query);
+                if self.supplement(&focus, &sel, &mut pool, quote_bytes, depth, cap)? {
+                    result["window_limited"] = true.into();
+                }
+            }
             if dialogue && args.include_notices {
                 // Repeated background reports must not displace the original
                 // dialogue before we can compare the actual quotations.
@@ -238,9 +275,16 @@ impl View<'_> {
             sessions = Some(sel);
         }
         focus.weights = frequencies.weights(&focus.query);
-        let quote_bytes = (bytes / 3).min(672).max(raw.len().min(bytes - 448));
-        let units = self.passage_units(&pool)?;
-        let mut passages = rerank(pool, &units, &focus, raw, quote_bytes)?;
+        let units = self.passage_units(&pool, args.evidence)?;
+        let mut passages = rerank(pool, &units, &focus, raw, quote_bytes, args.windows)?;
+        if args.evidence
+            && passages
+                .iter()
+                .any(|p| !units[&p.uid].role.is_empty() && evidence::topical(&focus, p.matched))
+        {
+            passages
+                .retain(|p| units[&p.uid].role.is_empty() || evidence::topical(&focus, p.matched));
+        }
         if focus.query.han && limit >= 3 {
             related_rule(&mut passages, &units, &focus, quote_bytes);
         }
@@ -263,15 +307,17 @@ impl View<'_> {
         }
         let packet = Packet {
             reader: self,
+            db: self.db,
             units,
             sessions,
             focus,
             quote_bytes,
+            evidence: args.evidence,
         };
         packet.fill(result, passages, limit, bytes)
     }
 
-    fn passage_units(&self, pool: &[Candidate]) -> Result<HashMap<i64, Unit>> {
+    fn passage_units(&self, pool: &[Candidate], evidence: bool) -> Result<HashMap<i64, Unit>> {
         let mut ids = Vec::new();
         for c in pool {
             ids.push(c.uid);
@@ -279,6 +325,9 @@ impl View<'_> {
             if source.session() {
                 if c.uid as u32 > 0 {
                     ids.push(c.uid - 1);
+                }
+                if evidence && c.uid as u32 > 1 {
+                    ids.push(c.uid - 2);
                 }
                 for offset in 1..=2 {
                     if (c.uid as u32).saturating_add(offset) < source.total {
@@ -300,7 +349,7 @@ impl View<'_> {
             }
             for step in [-1, 1] {
                 let gap = |i: i64| units.get(&(c.uid + i)).is_some_and(|u| u.role == "tool");
-                if !gap(step) && !(step == 1 && gap(2)) {
+                if !gap(step) && !(step == 1 && gap(2)) && !(evidence && step == -1 && gap(-2)) {
                     continue;
                 }
                 for i in 2..=TOOL_GAP + 2 {
@@ -342,11 +391,17 @@ fn rerank(
     focus: &Focus,
     raw: &str,
     quote_bytes: usize,
+    use_windows: bool,
 ) -> Result<Vec<Passage>> {
     let mut passages = Vec::new();
     for c in pool {
         let u = units.get(&c.uid).context("missing indexed passage")?;
-        let Some(w) = focus.locate(&u.body, quote_bytes) else {
+        let located = if use_windows && !u.role.is_empty() {
+            windows::locate(focus, &u.body, quote_bytes)
+        } else {
+            focus.locate(&u.body, quote_bytes)
+        };
+        let Some(w) = located else {
             continue;
         };
         let quality = c.score * RRF_K + 0.18 / (1.0 + w.span as f64 / 80.0)
@@ -474,10 +529,12 @@ fn related_rule(
 
 struct Packet<'a> {
     reader: &'a Reader,
+    db: &'a duckdb::Connection,
     units: HashMap<i64, Unit>,
     sessions: Option<Selection>,
     focus: Focus,
     quote_bytes: usize,
+    evidence: bool,
 }
 
 impl Packet<'_> {
@@ -544,7 +601,9 @@ impl Packet<'_> {
             }
             let u = &self.units[&p.uid];
             let mut row = quote(s, &p, u);
-            let mut context = if s.session() {
+            let mut context = if s.session() && self.evidence {
+                self.evidence(&p, &seen, count < 2)?
+            } else if s.session() {
                 self.context(p.uid, &seen)
             } else {
                 Vec::new()
@@ -581,7 +640,26 @@ impl Packet<'_> {
             next["budget_limited"] = true.into();
             if serde_json::to_vec(&next)?.len() > bytes {
                 capped = true;
-                // Drop the earlier question before dropping a later correction.
+                // Never detach a short answer from the question it qualifies.
+                if self.evidence && !context.is_empty() {
+                    let hit = &mut next["hits"][count];
+                    hit.as_object_mut().unwrap().remove("context");
+                    hit["context_limited"] = true.into();
+                    hit["context_at"] = json!(
+                        context
+                            .iter()
+                            .map(|(uid, _)| *uid as u32)
+                            .collect::<Vec<_>>()
+                    );
+                    if serde_json::to_vec(&next)?.len() > bytes {
+                        next["hits"][count]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("context_at");
+                    }
+                    context.clear();
+                }
+                // Legacy policy drops the earlier question first.
                 while !context.is_empty() && serde_json::to_vec(&next)?.len() > bytes {
                     context.remove(0);
                     let hit = &mut next["hits"][count];
@@ -611,4 +689,73 @@ impl Packet<'_> {
         }
         Ok(result)
     }
+}
+
+// A second wording can add evidence without displacing a single primary citation.
+// Preserve the original grouping of a question and its possible answer.
+fn append_rephrased(
+    packet: &mut Value,
+    mut extra: Value,
+    limit: usize,
+    budget: usize,
+) -> Result<()> {
+    let mut seen = HashSet::new();
+    let ids = |hit: &Value| {
+        let mut ids = Vec::new();
+        if let Some(session) = hit["session"].as_str() {
+            for q in std::iter::once(hit).chain(hit["context"].as_array().into_iter().flatten()) {
+                ids.push((
+                    session.to_owned(),
+                    q["at"].as_u64().unwrap(),
+                    q["offset"].as_u64().unwrap(),
+                ));
+            }
+        }
+        ids
+    };
+    for hit in packet["hits"].as_array().unwrap() {
+        seen.extend(ids(hit));
+    }
+    let hits = extra["hits"].take();
+    let mut limited = extra["budget_limited"] == true;
+    for mut hit in hits.as_array().unwrap().iter().cloned() {
+        if packet["hits"].as_array().unwrap().len() >= limit {
+            break;
+        }
+        let current = ids(&hit);
+        if current.iter().any(|k| seen.contains(k)) {
+            continue;
+        }
+        let mut trial = packet.clone();
+        if trial["hits"].as_array().unwrap().is_empty() {
+            trial["coverage_query"] = "rephrase".into();
+            trial["coverage"] = extra["coverage"].clone();
+            if let Some(missing) = extra.get("missing") {
+                trial["missing"] = missing.clone();
+            }
+        }
+        if extra["window_limited"] == true {
+            trial["window_limited"] = true.into();
+        }
+        hit["via"] = "rephrase".into();
+        trial["hits"].as_array_mut().unwrap().push(hit);
+        trial["budget_limited"] = true.into();
+        if serde_json::to_vec(&trial)?.len() > budget {
+            limited = true;
+            if packet["hits"].as_array().unwrap().is_empty() {
+                // Coverage belongs to the first alternative and must not migrate to a runner-up.
+                packet["coverage"] = "budget".into();
+                break;
+            }
+            continue;
+        }
+        seen.extend(current);
+        *packet = trial;
+    }
+    if limited {
+        packet["budget_limited"] = true.into();
+    } else {
+        packet.as_object_mut().unwrap().remove("budget_limited");
+    }
+    Ok(())
 }

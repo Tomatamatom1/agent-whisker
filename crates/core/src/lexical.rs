@@ -10,7 +10,7 @@ use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 pub(crate) mod han;
 mod window;
-pub(crate) use window::Focus;
+pub(crate) use window::{Focus, Window};
 
 static ENGLISH: LazyLock<Stemmer> = LazyLock::new(|| Stemmer::create(Algorithm::English));
 const MAX_TERM: usize = 96;

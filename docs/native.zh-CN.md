@@ -62,6 +62,27 @@
 - `coverage` 描述首条引文。`all_terms` 表示引文覆盖了全部有效查询词，汉字可由重叠的字对覆盖。`partial` 会用 `missing` 列出缺词。`none` 表示在有限候选中没有找到符合条件的引文。`budget` 表示首条结果超过预算。这些值无法证明事实准确或资料完整。
 - `limit` 默认六段。`max_bytes` 默认给紧凑 JSON 对象 4096 个 UTF-8 字节，包含出处和相邻对话，协议外层和 pi 脚本头另计。`budget_limited` 表示受这个上限影响有内容省略。查询会话元数据时请使用独立的受限分析工具。
 
+## 会话证据实验
+
+下列选项默认关闭，可在一次调用中组合使用。它们共享同一读取快照，遵守已有项目、时间、角色和来源限制，不向集合写入数据。引用仍以入库时脱敏、裁剪后的留存正文为准。
+
+- `evidence` 在会话命中的 `context` 中加入独立定位的引文。`relation` 的 `possible_answer` 或 `possible_change` 等值表示可能的关联，判断旧决定是否已被推翻前应核对作用范围。会话 ID 取自父命中，每段引文有独立的 `at`、UTF-8 字节 `offset`、`who` 和 `time`。同一条消息内的更正可与主引文共用 `at`。前两条命中若包含用户请求，还可从之后 384 个位置内的最多 96 条短对话中找相关问题与短答。可能漏掉同义改写，也可能混入相近话题。
+- `context_limited` 表示整组上下文超出预算。有余量时，`context_at` 列出可以通过 `session_read` 回读的位置。`cut` 为 `retained` 表示入库时已裁剪，回读不能恢复丢失的原文。
+- `windows` 在选择引文前增加一路会话候选。它对相邻两段组成的重叠窗口评分，长篇连续正文按句子分组，短消息照常参选。词项统计仍按原消息计算。补充检索最多检查 512 条词法候选和 2 MiB 正文，达到上限时报告 `window_limited`。这是有界近似检索，无需新表、回填、云服务或持久化分数。
+- `rephrase` 由调用方提供第二种说法，仅补充会话。原结果优先，补充组标有 `via: "rephrase"`。若首条来自第二种问法，`coverage_query: "rephrase"` 指明 `coverage` 和 `missing` 的计算依据。首页已满时可能没有补充结果。原问题包含数字、下划线、引号短语等必需词时不可使用，仅检索资料库时也会拒绝。
+
+[证据评测脚本](../scripts/bench-evidence.py) 使用发布版本、临时库和实际 MCP 输出，对比[混合话题](../evals/dialogue/topics.json)、[40 组短答](../evals/dialogue/replies.jsonl)及 9 道长消息干扰题。短答题未取齐时，脚本最多再回读一次，每次只统计一份紧凑 JSON 结果。合成用例用于测量原话是否出现，无法推算真实任务成功率或模型 token 节省。
+
+```sh
+python3 -I -B scripts/bench-evidence.py --binary target/release/agent-whisker
+```
+
+可选的[离线评分实验](../scripts/bench-semantic.py)只读固定合成数据和本地模型文件。独立环境需要 NumPy、ONNX Runtime 和 tokenizers 0.22.2。将[固定版本的 multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small/tree/614241f622f53c4eeff9890bdc4f31cfecc418b3) 的 `tokenizer.json` 以及 `model.onnx` 或 `model_qint8_avx512_vnni.onnx` 放在同一目录。脚本会验证文件哈希，对比单句向量、整轮向量和人工改写，再试用一问或两问选句。实验未使用 Spotlight，撰写人工改写时已知题材。
+
+```sh
+python3 -I -B scripts/bench-semantic.py --binary target/release/agent-whisker --model-dir "$MODEL_DIR" --precision fp32
+```
+
 ## 会话分析
 
 `session_tools`、`session_files`、`session_failures` 和 `session_sql` 共用一次读取事务内的范围筛选。可传 `harness`、`session`、`parent`、`except_session`、`cwd` 或 `project`、`subagents`、`since` 和 `until`。默认为所有启用的宿主，包含子会话。时间区间左闭右开，按对应记录的时间筛选。会话表使用与区间相交的会话。相邻消息也受时间筛选。

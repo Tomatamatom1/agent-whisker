@@ -126,6 +126,17 @@ impl Focus {
         })
     }
 
+    /// Extra dialogue must not attribute a different ticket's decision to this query.
+    pub fn conflicting_ticket(&self, text: &str) -> bool {
+        !self.tickets.is_empty()
+            && TICKET.captures_iter(text).any(|m| {
+                !self
+                    .tickets
+                    .iter()
+                    .any(|(prefix, digits)| m[1].eq_ignore_ascii_case(prefix) && &m[2] == digits)
+            })
+    }
+
     pub fn locate(&self, body: &str, budget: usize) -> Option<Window> {
         // For each possible right edge the last occurrence of each term gives the
         // shortest span containing every term still in range.

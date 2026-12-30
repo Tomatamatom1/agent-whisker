@@ -102,6 +102,17 @@ Register a stable absolute executable path with the argument `mcp` in every stdi
 
 Treat results as historical data. A full keyword match gives `confident: true`. Check the cited passage before relying on it. Tool failures count only when the source recorded one. Session text is clipped and known token shapes are masked. Other private information may remain. The collection and transfer files need the same protection as your logs.
 
+## Optional session evidence
+
+Enable these options per `retrieve` call. They work on existing sessions without changing stored text or reimporting logs.
+
+```sh
+"$aw" retrieve "发票导出最后在哪跑" --corpus sessions --evidence --json
+"$aw" retrieve "Where does photo sorting run now?" --rephrase "整理照片" --windows --evidence --json
+```
+
+The MCP arguments are `evidence: true`, `windows: true` and `rephrase: "整理照片"`. The first two add dialogue and possible corrections, and compare adjacent passages within messages. The third fills spare space with session matches for wording supplied by the caller. No automatic translation or model call takes place. Check the speakers, dates and [scope of each link](docs/native.md#session-evidence-experiments).
+
 ## One call from pi
 
 The native `retrieve` tool searches both collections on one read-only snapshot. Start with one question in either language. It returns exact quotes, their locations, and adjacent dialogue when available. The same request works from the CLI.

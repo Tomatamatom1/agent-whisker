@@ -1,0 +1,337 @@
+use agent_whisker_core::{Context, SessionRoot, Store, Tool};
+use anyhow::Result;
+use serde_json::{Value, json};
+use std::{fs, path::PathBuf};
+
+struct Logs {
+    temp: tempfile::TempDir,
+    path: PathBuf,
+    store: Store,
+    ctx: Context,
+}
+
+impl Logs {
+    fn new() -> Result<Self> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let store = Store::new(root.join("db"))?;
+        store.init()?;
+        let path = root.join("logs");
+        fs::create_dir(&path)?;
+        Ok(Self {
+            temp,
+            path,
+            store,
+            ctx: Context::new(root.clone(), root),
+        })
+    }
+    fn log(&self, name: &str, turns: &[(&str, &str)]) -> Result<()> {
+        let mut text = String::new();
+        for (i, (role, body)) in turns.iter().enumerate() {
+            text+=&json!({"type":role,"sessionId":name,"cwd":self.temp.path(),
+             "timestamp":1_700_000_000_000_i64+i as i64*1000,"message":{"role":role,"content":body}}).to_string();
+            text.push('\n');
+        }
+        fs::write(self.path.join(format!("{name}.jsonl")), text)?;
+        Ok(())
+    }
+    fn sync(&self) -> Result<()> {
+        self.store.sync(&[SessionRoot {
+            harness: "claude".into(),
+            path: self.path.clone(),
+        }])?;
+        Ok(())
+    }
+    fn get(&self, args: Value) -> Result<Value> {
+        let limit = args["max_bytes"].as_u64().unwrap_or(4096);
+        let r = self.store.reader()?.call(&self.ctx, Tool::Retrieve, args)?;
+        assert!(serde_json::to_vec(&r)?.len() <= limit as usize);
+        Ok(r)
+    }
+}
+fn quotes(packet: &Value) -> impl Iterator<Item = &Value> {
+    packet["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|h| std::iter::once(h).chain(h["context"].as_array().into_iter().flatten()))
+}
+fn has(packet: &Value, text: &str) -> bool {
+    quotes(packet).any(|q| q["text"].as_str().unwrap().contains(text))
+}
+
+#[test]
+fn mixed_topics_keep_the_right_answer_and_unchanged_default() -> Result<()> {
+    let f = Logs::new()?;
+    let fixture: Value = serde_json::from_str(include_str!("../../../evals/dialogue/topics.json"))?;
+    let turns = fixture["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| (t[0].as_str().unwrap(), t[1].as_str().unwrap()))
+        .collect::<Vec<_>>();
+    f.log("mixed", &turns)?;
+    f.sync()?;
+    let query = &fixture["cases"][1]["query"];
+    let old = f.get(json!({"query":query}))?;
+    let off = f.get(json!({"query":query,"evidence":false,"windows":false}))?;
+    assert_eq!(serde_json::to_vec(&old)?, serde_json::to_vec(&off)?);
+    assert!(!has(&old, "笔记本"));
+    let invoice = f.get(json!({"query":query,"evidence":true}))?;
+    assert!(has(&invoice, "笔记本"), "{invoice}");
+    assert!(has(&invoice, "that export"));
+    assert!(!has(&invoice, "就留这台"));
+    let photo = f.get(json!({"query":fixture["cases"][0]["query"],"evidence":true}))?;
+    assert!(has(&photo, "photo schedule"));
+    assert!(has(&photo, "就留这台"));
+    assert!(has(&photo, "falling asleep"), "{photo}");
+    assert!(!has(&photo, "笔记本"));
+    let mini = f.get(json!({"query":fixture["cases"][2]["query"],"evidence":true}))?;
+    assert!(has(&mini, "falling asleep") && has(&mini, "off the photo"));
+    assert!(!has(&mini, "笔记本"));
+    for p in [&invoice, &photo, &mini] {
+        for q in quotes(p) {
+            let (role, text) = turns[q["at"].as_u64().unwrap() as usize];
+            let i = q["offset"].as_u64().unwrap() as usize;
+            let s = q["text"].as_str().unwrap();
+            assert_eq!(q["who"], role);
+            assert_eq!(s, &text[i..i + s.len()]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn answers_obey_time_role_visibility_and_topic_boundaries() -> Result<()> {
+    let f = Logs::new()?;
+    let query = "WREN_42";
+    for (answer, wanted) in [
+        ("两台都启用。", true),
+        ("另一个项目换成蓝色。", false),
+        ("WREN_43 改成绿色。", false),
+        ("换个话题，咖啡豆还有吗？", false),
+    ] {
+        f.log(
+            "case",
+            &[
+                ("user", "安排 WREN_42 的月报归档。"),
+                ("assistant", "请确认是否在两台机器启用。"),
+                ("user", answer),
+            ],
+        )?;
+        f.sync()?;
+        let p = f.get(json!({"query":query,"evidence":true}))?;
+        assert_eq!(has(&p, answer), wanted, "{p}");
+        for mut args in [
+            json!({"role":"user"}),
+            json!({"until":"2023-11-14T22:13:22Z"}),
+            json!({"except_session":"case"}),
+        ] {
+            args["query"] = query.into();
+            args["evidence"] = true.into();
+            args["windows"] = true.into();
+            let r = f.get(args)?;
+            assert!(!has(&r, answer), "{r}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn retain_distinct_correction_ranges_and_skip_unrelated_changes() -> Result<()> {
+    let f = Logs::new()?;
+    let pad = "校验中间产物。".repeat(130);
+    let statement = "🟢 SHIP_73 的夜间任务在两台运行。";
+    let change = "更正，上述安排取消，只保留一台。";
+    let body = format!("另一个项目的打印计划已作废。\n\n{pad}\n\n{statement}\n\n{pad}\n\n{change}");
+    f.log("long", &[("assistant", &body)])?;
+    f.sync()?;
+    for windows in [false, true] {
+        let p = f.get(json!({"query":"SHIP_73 夜间任务","evidence":true,"windows":windows}))?;
+        assert!(has(&p, statement) && has(&p, change), "{p}");
+        assert!(!has(&p, "打印计划"));
+        for q in quotes(&p) {
+            let i = q["offset"].as_u64().unwrap() as usize;
+            assert!(body[i..].starts_with(q["text"].as_str().unwrap()));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn windows_compete_before_the_cut_and_keep_cross_paragraph_ids() -> Result<()> {
+    let f = Logs::new()?;
+    let query = "harbor copper buffer migration";
+    let target = "harbor copper buffer approved for rollout.";
+    f.log("answer", &[("assistant", target)])?;
+    for i in 0..40 {
+        let body = query
+            .split_whitespace()
+            .map(|w| format!("{w} report {i}. {}", "routine observation. ".repeat(40)))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        f.log(&format!("noise-{i}"), &[("assistant", &body)])?;
+    }
+    f.log(
+        "cross",
+        &[("assistant", "NOVA_15 执行说明\n\n镜像两台都部署。")],
+    )?;
+    f.sync()?;
+    assert!(!has(&f.get(json!({"query":query}))?, target));
+    let p = f.get(json!({"query":query,"windows":true}))?;
+    assert!(has(&p, target), "{p}");
+    let r = f.get(json!({"query":"NOVA_15 镜像","windows":true}))?;
+    assert!(has(&r, "NOVA_15") && has(&r, "两台都部署"));
+    let r = f.get(json!({"query":"\"harbor copper\"","windows":true}))?;
+    assert_eq!(r["hits"].as_array().unwrap().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn rephrasing_only_fills_spare_slots_without_changing_primary_quotes() -> Result<()> {
+    let f = Logs::new()?;
+    f.log(
+        "source",
+        &[
+            ("user", "交付前需要校对清单。"),
+            ("assistant", "要检查装箱记录吗？"),
+            ("user", "只查托盘标签。"),
+        ],
+    )?;
+    f.log(
+        "other",
+        &[("assistant", "Inspect manifest before shipping.")],
+    )?;
+    f.sync()?;
+    let q = "inspect manifest";
+    let original = f.get(json!({"query":q,"evidence":true}))?;
+    let extended = f.get(json!({"query":q,"evidence":true,"rephrase":"校对清单"}))?;
+    assert_eq!(original["hits"][0], extended["hits"][0]);
+    assert!(has(&extended, "托盘标签"));
+    assert_eq!(extended["hits"][1]["via"], "rephrase");
+    let one = f.get(json!({"query":q,"evidence":true,"rephrase":"校对清单","limit":1}))?;
+    assert_eq!(one["hits"].as_array().unwrap().len(), 1);
+    let alt=f.get(json!({"query":"inspection","rephrase":"校对清单","except_session":"other","evidence":true}))?;
+    assert_eq!(alt["coverage_query"], "rephrase");
+    assert!(has(&alt, "托盘标签"));
+    for query in ["WREN_42", "\"exact text\"", "version 777"] {
+        assert!(f.get(json!({"query":query,"rephrase":"校对清单"})).is_err());
+    }
+    let skip =
+        f.get(json!({"query":q,"rephrase":"校对清单","except_session":"source","evidence":true}))?;
+    assert!(!has(&skip, "清单"));
+    for budget in [768, 810, 900, 1024] {
+        f.get(json!({"query":q,"rephrase":"校对清单","max_bytes":budget,"evidence":true}))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn late_decisions_need_their_own_subject_and_visible_pair() -> Result<()> {
+    let f = Logs::new()?;
+    let mut turns = vec![("user", "计划为 WREN_42 配置夜间备份，启用两个节点。")];
+    turns.extend(vec![("assistant", "准备工作进行中。"); 200]);
+    turns.extend([
+        ("assistant", "夜间备份的远端也要启动吗？"),
+        ("user", "就留这台吧。"),
+        ("assistant", "另一个项目的夜间备份也启动吗？"),
+        ("user", "只在外面跑。"),
+    ]);
+    f.log("one", &turns)?;
+    f.sync()?;
+    let q = "WREN_42 夜间备份";
+    let get = |params: Value| {
+        let mut args = params;
+        args["query"] = q.into();
+        args["evidence"] = true.into();
+        f.get(args)
+    };
+    let all = get(json!({}))?;
+    assert!(has(&all, "就留这台"), "{all}");
+    assert!(has(&all, "远端"));
+    assert!(!has(&all, "外面"));
+    assert!(!has(
+        &get(json!({"until":"2023-11-14T22:16:42Z"}))?,
+        "就留这台"
+    ));
+    assert!(!has(&get(json!({"role":"user"}))?, "就留这台"));
+    let tight = get(json!({"max_bytes":768}))?;
+    assert_eq!(has(&tight, "就留这台"), has(&tight, "远端"));
+    f.store.forget("one", &f.ctx.agents)?;
+    assert!(
+        get(json!({"windows":true}))?["hits"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[test]
+fn mixed_tickets_do_not_inherit_answers_and_tiny_budgets_keep_pairs_atomic() -> Result<()> {
+    let f = Logs::new()?;
+    let title = "NOVA_15 请确认部署计划";
+    let q = "NOVA_15";
+    f.log(
+        "a",
+        &[
+            ("user", title),
+            ("assistant", "NOVA_16 也同步上线吗？"),
+            ("user", "两台都启动。"),
+        ],
+    )?;
+    f.sync()?;
+    let p = f.get(json!({"query":q,"evidence":true,"windows":true}))?;
+    assert!(!has(&p, "NOVA_16") && !has(&p, "两台"));
+    let prompt = format!("{}是否两台都启动？", "请检查备份。".repeat(20));
+    f.log(
+        "b",
+        &[
+            ("user", "NOVA_17 明天如何处理？"),
+            ("assistant", &prompt),
+            ("user", "只启用一台。"),
+        ],
+    )?;
+    f.sync()?;
+    let p = f.get(json!({"query":"NOVA_17","max_bytes":768,"evidence":true}))?;
+    assert!(has(&p, "NOVA_17"));
+    assert!(!has(&p, "只启用一台"));
+    assert_eq!(p["budget_limited"], true);
+    assert_eq!(p["hits"][0]["context_limited"], true);
+    Ok(())
+}
+
+#[test]
+fn window_mode_honors_source_boundaries_and_cancellation() -> Result<()> {
+    let f = Logs::new()?;
+    let mut turns = vec![
+        (
+            "assistant",
+            "aurora\n\nfirst\n\nsailing\n\nlast\n\nmanifest"
+        );
+        540
+    ];
+    turns.push(("assistant", "unrelated"));
+    f.log("queue", &turns)?;
+    f.sync()?;
+    let calls = std::cell::Cell::new(0);
+    let err = f
+        .store
+        .reader()?
+        .call_cancellable(
+            &f.ctx,
+            Tool::Retrieve,
+            json!({"query":"aurora sailing","windows":true}),
+            &|| {
+                calls.set(calls.get() + 1);
+                calls.get() > 1
+            },
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("cancelled"));
+    let p = f.get(json!({"query":"aurora sailing","windows":true}))?;
+    assert_eq!(p["window_limited"], true);
+    let r = f.get(json!({"query":"aurora sailing","windows":true,"except_session":"queue"}))?;
+    assert_eq!(r["hits"], json!([]));
+    Ok(())
+}
