@@ -18,7 +18,7 @@ struct Plan {
 pub(super) const OBSERVED: &str =
     "CREATE TABLE IF NOT EXISTS observed(id VARCHAR PRIMARY KEY, path_hash VARCHAR, stamp VARCHAR)";
 
-fn matches_observation(old: &str, stamp: &str) -> bool {
+pub(super) fn matches_observation(old: &str, stamp: &str) -> bool {
     if old == stamp {
         return true;
     }
@@ -41,13 +41,22 @@ fn generation(db: &Connection) -> Result<i64> {
     Ok(db.query_row("SELECT generation FROM metadata", [], |r| r.get(0))?)
 }
 
-fn log_file(harness: &str, path: &Path) -> bool {
+pub(super) fn session_id(harness: &str, rel: &str) -> String {
+    let rel = rel.strip_suffix(".zst").unwrap_or(rel);
+    format!("{harness}-{}", &hash(rel.as_bytes())[..16])
+}
+pub(super) fn log_file(harness: &str, path: &Path) -> bool {
+    supported(harness, path)
+        && !(harness == "codex"
+            && path.extension().is_some_and(|e| e == "zst")
+            && path.with_extension("").is_file())
+}
+pub(super) fn supported(harness: &str, path: &Path) -> bool {
     let name = path.file_name().and_then(|p| p.to_str()).unwrap_or("");
     match harness {
         "codex" => {
             name.starts_with("rollout-")
-                && (name.ends_with(".jsonl")
-                    || (name.ends_with(".jsonl.zst") && !path.with_extension("").is_file()))
+                && (name.ends_with(".jsonl") || name.ends_with(".jsonl.zst"))
         }
         "dsh" => name == "session.v4.jsonl.zstd",
         _ => name.ends_with(".jsonl"),
@@ -126,8 +135,7 @@ impl Store {
                     .to_str()
                     .context("path must be UTF-8")?
                     .replace('\\', "/");
-                let rel = rel.strip_suffix(".zst").unwrap_or(&rel);
-                let id = format!("{harness}-{}", &hash(rel.as_bytes())[..16]);
+                let id = session_id(harness, &rel);
                 if !ignored.insert(id.clone()) {
                     report.skipped += 1;
                     continue;
@@ -215,13 +223,7 @@ impl Store {
                 let id = source.id.clone();
                 let stamp = source.stamp.clone();
                 let before = batch.report.indexed;
-                match update {
-                    sessions::Update::Append(items) => batch.extend(db, source, items)?,
-                    sessions::Update::Replace(items) if items.is_empty() => {
-                        batch.report.skipped += 1
-                    }
-                    sessions::Update::Replace(items) => batch.push(source, items)?,
-                }
+                batch.session(db, source, update)?;
                 if batch.report.indexed == before {
                     // Empty logs and truncated histories must not force the next sync to copy the store.
                     db.execute(

@@ -9,8 +9,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::{net::Shutdown, os::unix::net::UnixStream, sync::Mutex};
 
 pub fn scans_text(tool: Tool, args: &Value) -> bool {
-    matches!(tool, Tool::LibraryGrep | Tool::SessionGrep)
-        || (tool == Tool::SessionSearch && args.get("file").is_some())
+    matches!(
+        tool,
+        Tool::LibraryGrep
+            | Tool::SessionGrep
+            | Tool::SessionSql
+            | Tool::SessionTools
+            | Tool::SessionFiles
+            | Tool::SessionFailures
+    ) || (tool == Tool::SessionSearch && args.get("file").is_some())
 }
 
 #[derive(Default)]
@@ -40,7 +47,7 @@ impl Cancellation {
     }
 }
 
-// Only Query is reachable from MCP. The local CLI sends typed operations, never SQL or shell commands.
+// Only Query is reachable from MCP. Only the constrained session_sql grammar is compiled to a query.
 #[derive(Serialize, Deserialize)]
 pub enum Operation {
     Query(Tool, Value),
@@ -59,6 +66,9 @@ pub enum Operation {
     Upgrade,
     Ingest(Vec<PathBuf>, DocumentOptions, bool),
     Sync(Vec<SessionRoot>),
+    LinkTools(Vec<SessionRoot>),
+    Archive(Option<String>, Option<String>, Vec<SessionRoot>, PathBuf),
+    Restore(PathBuf, PathBuf),
     Forget(String),
 }
 
@@ -161,6 +171,13 @@ impl Client {
             Ingest(paths, opts, ocr) => {
                 json!(store.ingest_with(&paths, &opts, Some(&convert::Local { ocr }))?)
             }
+            LinkTools(roots) => {
+                ensure!(
+                    roots.iter().all(|r| ctx.agents.contains(&r.harness)),
+                    "disabled harness"
+                );
+                store.link_tools(&roots)?
+            }
             Sync(roots) => {
                 ensure!(
                     roots.iter().all(|r| ctx.agents.contains(&r.harness)),
@@ -168,6 +185,16 @@ impl Client {
                 );
                 json!(store.sync(&roots)?)
             }
+            Archive(id, harness, roots, out) => {
+                let enabled = ctx
+                    .agents
+                    .iter()
+                    .filter(|name| harness.as_ref().is_none_or(|h| *name == h))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                store.archive_sessions(&enabled, &roots, id.as_deref(), &out)?
+            }
+            Restore(path, out) => store.restore_sessions(&ctx.agents, &path, &out)?,
             Forget(id) => json!({"forgotten":store.forget(&id,&ctx.agents)?}),
         })
     }

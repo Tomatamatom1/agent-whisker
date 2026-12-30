@@ -60,7 +60,38 @@
 - 寻找相邻对话时可以跳过最多八条工具事件。检查下一条用户消息里常见的中英文纠正用语，仍可能遗漏后续决定。使用前请比对发言人、日期和当前资料。
 - 中文问题可从相邻列表或相关段落补全规则。若靠前的引文提到具体错误标识符或另一种表述，最多再补一条同文档内含有相同文字的引文。`related_by` 标出共有文字。这条引文本身也必须命中原查询。
 - `coverage` 描述首条引文。`all_terms` 表示引文覆盖了全部有效查询词，汉字可由重叠的字对覆盖。`partial` 会用 `missing` 列出缺词。`none` 表示在有限候选中没有找到符合条件的引文。`budget` 表示首条结果超过预算。这些值无法证明事实准确或资料完整。
-- `limit` 默认六段。`max_bytes` 默认给紧凑 JSON 对象 4096 个 UTF-8 字节，包含出处和相邻对话，协议外层和 pi 脚本头另计。`budget_limited` 表示受这个上限影响有内容省略。服务没有脚本或 SQL 执行入口。
+- `limit` 默认六段。`max_bytes` 默认给紧凑 JSON 对象 4096 个 UTF-8 字节，包含出处和相邻对话，协议外层和 pi 脚本头另计。`budget_limited` 表示受这个上限影响有内容省略。查询会话元数据时请使用独立的受限分析工具。
+
+## 会话分析
+
+`session_tools`、`session_files`、`session_failures` 和 `session_sql` 共用一次读取事务内的范围筛选。可传 `harness`、`session`、`parent`、`except_session`、`cwd` 或 `project`、`subagents`、`since` 和 `until`。默认为所有启用的宿主，包含子会话。时间区间左闭右开，按对应记录的时间筛选。会话表使用与区间相交的会话。相邻消息也受时间筛选。
+
+这四个 MCP 工具在 `structuredContent` 和文本结果中返回同一份 JSON，取其中一份即可。前三个工具支持 `tool` 精确名称筛选，忽略大小写。默认返回 20 条，最多 100 条。把 `next_skip` 传给 `skip` 继续，跨页时库有变化可检查 `generation` 并重查。工具调用和失败从新到旧，文件历史从旧到新。失败默认返回后续 3 条可见记录，`context` 可设为 0 到 5。用 `session_read` 在 `call_at` 回看参数，在 `failure_at` 看失败信息。
+
+文件名按调用所在工作目录解析，查询时相对路径按当前目录解析，不跟随符号链接。支持路径参数、补丁中的增删改和移动，单次调用最多 256 条路径和动作组合。只在对话里提到的路径仍用 `session_search` 的 `file` 筛选。新记录在裁剪文本前提取路径，不保留正常返回正文。`returned` 表示收到了未标记为失败的返回，`failed` 表示明确记录的错误，`unknown` 表示证据不足，`ambiguous` 表示 ID 重复。不能据此证明文件确实被修改。
+
+`index upgrade` 从旧正文补建[工具索引](../crates/core/src/activity.sql)。`sessions link-tools` 仅处理完全缺少调用 ID 的会话。核对原始文件位置、时间标记、会话身份后，逐条比对工具序号、类型、时间和留存正文。部分 0.3 版会话保留了额外的网页返回。遇到这些序号错位的转存记录，只有两侧都能按时间、类型和完整正文唯一匹配的条目才会补回 ID。重复的 ID 保持未关联。整个过程只更新工具元数据。缺失、截断或转换格式不同的旧日志可能无法补齐。操作不会重建文档或修改已留存正文。可用 `index status --json` 检查 `index.activity`。
+
+### 只读 SQL
+
+CLI 用 `sessions sql 'SELECT …'`，MCP 用 `session_sql({sql: "SELECT …"})`。以下视图都带 `session`、`harness`、`cwd`。位置从 0 开始，时间为 Unix 毫秒。
+
+| 视图 | 其他字段 |
+| --- | --- |
+| `sessions` | `native_id`, `subagent`, `parent`, `first_ms`, `last_ms`, `entries` |
+| `messages` | `at`, `ts_ms`, `role`, `origin`, `clipped`, `bytes` |
+| `tool_calls`, `failures` | `at`, `ts_ms`, `tool`, `call_id`, `status`, `call_at`, `failure_at`, `result_ms` |
+| `file_history` | `tool_calls` + `file_path`, `action` |
+
+`SELECT * FROM tool_calls LIMIT 1` 可查看列名。允许一个视图上的列、`*`、`AS`、`count`（含 `count(DISTINCT session)`）、`min`、`max`、`sum`、`avg`、`WHERE` 比较和 `IS [NOT] NULL`、`AND`、`GROUP BY`、`ORDER BY` 与 `LIMIT`。字面量支持整数、布尔值和单引号字符串。最多 16 个表达式、16 个比较、8 个分组字段和 8 个排序字段。默认 100 行，最多 200 行。返回 `truncated` 时请缩小范围。行数据预算 64 KiB，查询执行超过 5 秒会请求中断。
+
+[解析器](../crates/core/src/query/analysis/select.rs)按白名单重新生成查询，值通过参数绑定。原始输入不会直接送给 DuckDB。禁止连接、子查询、脚本、任意函数、写操作、内部表、原始正文和文件访问。查询走独立扫描队列。
+
+## 会话归档
+
+`sessions archive` 和 `sessions restore` 只能在 CLI 运行。归档保存已收录且仍能读取的原始会话日志，包括选中会话已知的后代。它不含外部附件实体、项目工作区、未收录的客户端状态或独立数据库。Antigravity 的原件指提供给 Whisker 的 JSONL。恢复会生成原始文件并重建可检索记录，不会启动客户端或续跑任务。
+
+[归档格式](../crates/core/src/ingest/backup.rs)使用带版本的 zstd 流，包含相对文件名、会话身份、文件长度、修改时间、原始字节和 SHA-256 校验。校验用于发现损坏，不能证明来源可信。最多 10 万份日志，单份上限 4 GiB，文件合计上限 64 GiB。恢复时还会应用原有会话解析限制。目标父目录必须存在。校验和路径检查在私有临时目录内完成，索引通过同一事务写入。冲突、损坏、禁用宿主或遗忘标记都会拒绝恢复。文件发布与数据库提交分属两个系统，进程异常退出后可能留下独立日志目录，请先核对再重试。
 
 ## 采集边界
 

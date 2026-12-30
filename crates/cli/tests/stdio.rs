@@ -62,7 +62,15 @@ impl Client {
     fn call(&mut self, name: &str, arguments: Value) -> Value {
         let result = self.rpc("tools/call", json!({"name":name,"arguments":arguments}));
         assert_eq!(result["result"]["isError"], false, "{result}");
-        serde_json::from_str(result["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+        let parsed: Value =
+            serde_json::from_str(result["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        if matches!(
+            name,
+            "session_tools" | "session_files" | "session_failures" | "session_sql" | "retrieve"
+        ) {
+            assert_eq!(result["result"]["structuredContent"], parsed);
+        }
+        parsed
     }
 }
 impl Drop for Client {
@@ -83,7 +91,7 @@ fn read_only_mcp_survives_bad_input_and_refreshes_while_connected() {
     c.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
     let tools = c.rpc("tools/list", json!({}));
     let tools = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 9);
+    assert_eq!(tools.len(), 13);
     assert!(
         tools
             .iter()
@@ -412,4 +420,77 @@ fn service_keeps_one_file_across_clients_writes_and_a_crash() {
     assert!(!socket.exists());
     assert_eq!(fs::metadata(db).unwrap().ino(), inode);
     assert_eq!(client.call("library_catalog", json!({}))["total"], 4);
+}
+
+#[test]
+fn history_and_select_are_read_only_and_backup_is_cli_only() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let path = home.join(".claude/projects/data");
+    fs::create_dir_all(&path).unwrap();
+    fs::write(path.join("d.jsonl"),[
+        json!({"type":"assistant","sessionId":"abc","cwd":"/example","message":{"content":[{"type":"tool_use","id":"c1","name":"Edit","input":{"file_path":"notes.md"}}]}}),
+        json!({"type":"user","message":{"content":[{"type":"tool_result","is_error":true,"tool_use_id":"c1","content":"File missing."}]}})
+    ].map(|x|x.to_string()).join("\n")).unwrap();
+    cli(home, &["init"]);
+    cli(home, &["sessions", "sync"]);
+    let mut c = Client::new(home);
+    c.rpc("initialize", json!({}));
+    for op in ["session_archive", "session_restore", "session_forget"] {
+        assert_eq!(
+            c.rpc("tools/call", json!({"name":op,"arguments":{}}))["error"]["code"],
+            -32602
+        );
+    }
+    let query = "SELECT tool, count(*) AS n FROM failures GROUP BY tool";
+    assert_eq!(
+        c.call("session_sql", json!({"sql":query}))["rows"],
+        cli(home, &["sessions", "sql", query])["rows"]
+    );
+    let denied = c.rpc(
+        "tools/call",
+        json!({"name":"session_sql","arguments":{"sql":"SELECT * FROM units"}}),
+    );
+    assert_eq!(denied["result"]["isError"], true);
+    assert_eq!(
+        c.call("session_tools", json!({}))["rows"][0]["status"],
+        "failed"
+    );
+    assert_eq!(
+        c.call("session_files", json!({"file":"/example/notes.md"}))["rows"][0]["action"],
+        "edit"
+    );
+    assert_eq!(
+        c.call("session_failures", json!({"context":0}))["rows"][0]["error"],
+        "File missing."
+    );
+    let out = home.join("out.awz");
+    assert_eq!(
+        cli(
+            home,
+            &["sessions", "archive", "abc", "--out", out.to_str().unwrap()]
+        )["sessions"],
+        1
+    );
+    let other = home.join("other");
+    fs::create_dir(&other).unwrap();
+    cli(&other, &["init"]);
+    let to = other.join("recovered");
+    assert_eq!(
+        cli(
+            &other,
+            &[
+                "sessions",
+                "restore",
+                out.to_str().unwrap(),
+                "--out",
+                to.to_str().unwrap()
+            ]
+        )["sessions"],
+        1
+    );
+    assert_eq!(
+        cli(&other, &["sessions", "failures"])["rows"][0]["tool"],
+        "Edit"
+    );
 }

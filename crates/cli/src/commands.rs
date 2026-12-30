@@ -36,7 +36,7 @@ fn retrieval(tool: Tool) -> Command {
         if key == "cwd" {
             continue;
         }
-        if matches!(key.as_str(), "pattern" | "doc")
+        if matches!(key.as_str(), "pattern" | "doc" | "sql")
             || (key == "query" && tool == Tool::Retrieve)
             || (key == "session" && tool == Tool::SessionRead)
         {
@@ -192,7 +192,7 @@ pub fn cli() -> Command {
         .subcommand(
             Command::new("index")
                 .about("Inspect, upgrade or repair the search index")
-                .subcommand(Command::new("upgrade").about("Add Chinese search to stored text in place"))
+                .subcommand(Command::new("upgrade").about("Add missing Chinese and tool indexes to stored text in place"))
                 .subcommand(Command::new("repair"))
                 .subcommand(Command::new("status")),
         )
@@ -211,6 +211,15 @@ pub fn cli() -> Command {
                 .about("Collect and search coding sessions")
                 .subcommand_required(true)
                 .subcommand(collection("sync").about("Collect changed logs"))
+                .subcommand(collection("link-tools").about("Recover pairing IDs from matching logs without reindexing text"))
+                .subcommand(collection("archive")
+                    .about("Back up exact unredacted local logs, including child sessions, to a new private zstd file")
+                    .arg(Arg::new("session").required_unless_present("all").conflicts_with("all"))
+                    .arg(flag("all").help("All enabled sessions, limited by --harness if given"))
+                    .arg(option("out").required(true)))
+                .subcommand(Command::new("restore")
+                    .about("Verify a backup, extract to a new private directory and index without replacing sessions")
+                    .arg(positional("archive")).arg(option("out").required(true)))
                 .subcommand(
                     Command::new("wait")
                         .about("Wait for a change in the published collection")
@@ -253,6 +262,10 @@ pub fn cli() -> Command {
                         Tool::SessionRead,
                         Tool::SessionGrep,
                         Tool::SessionStats,
+                        Tool::SessionTools,
+                        Tool::SessionFiles,
+                        Tool::SessionFailures,
+                        Tool::SessionSql,
                     ]
                     .map(retrieval),
                 ),

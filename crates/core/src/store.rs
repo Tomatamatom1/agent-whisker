@@ -198,6 +198,7 @@ impl Store {
         let next = stage.path().join(FILE);
         let db = connect(&next, AccessMode::ReadWrite)?;
         db.execute_batch(include_str!("schema.sql"))?;
+        db.execute_batch(crate::activity::SCHEMA)?;
         db.execute_batch(include_str!("han.sql"))?;
         db.execute_batch("UPDATE metadata SET generation=1; CHECKPOINT")?;
         db.close().map_err(|(_, e)| e)?;
@@ -338,6 +339,12 @@ pub(crate) fn delete_slots(db: &Connection, slots: &[u32], keep_versions: bool) 
     if has_han_index(db)? {
         db.execute_batch(
             "DELETE FROM han_postings WHERE (uid >> 32) IN (SELECT slot FROM obsolete)",
+        )?;
+    }
+    if !keep_versions && crate::activity::exists(db)? {
+        db.execute_batch(
+            "DELETE FROM tool_events WHERE slot IN (SELECT slot FROM obsolete);
+                          DELETE FROM tool_paths WHERE slot IN (SELECT slot FROM obsolete)",
         )?;
     }
     if keep_versions {

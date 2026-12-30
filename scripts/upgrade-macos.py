@@ -31,9 +31,21 @@ def replace(src, dst):
         os.replace(staged, dst)
 
 
+def snapshot(db, destination):
+    # With the collector unloaded, the DuckDB file and its optional WAL form
+    # one recoverable unit. On APFS cp -c shares unchanged blocks.
+    destination.mkdir(mode=0o700, parents=True, exist_ok=False)
+    (destination / ".agent-whisker-exclude").touch(mode=0o600)
+    for file in (db, db.with_suffix(".duckdb.wal")):
+        if file.is_symlink():
+            raise RuntimeError("Unexpected database symlink")
+        if file.exists():
+            subprocess.run(["/bin/cp", "-c", "-p", file, destination / file.name], check=True)
+
+
 def main():
-    if sys.platform != "darwin" or len(sys.argv) > 2:
-        raise SystemExit("Usage on macOS: python3 upgrade-macos.py [new-binary]")
+    if sys.platform != "darwin" or len(sys.argv) > 3:
+        raise SystemExit("Usage on macOS: python3 upgrade-macos.py [new-binary [new-snapshot-directory]]")
     os.umask(0o077)
     here = Path(__file__).resolve().parent
     if sys.argv[1:]:
@@ -82,17 +94,21 @@ def main():
         raise RuntimeError("The previous service did not stop")
 
     def update_index(status):
-        if status.get("index", {}).get("han") is False:
-            print("Adding Chinese search from retained text in the existing database.", flush=True)
+        required = ("han", "activity")
+        if any(status["index"].get(name) is False for name in required):
+            print("Adding missing indexes from retained text in the existing database.", flush=True)
             # A large collection can take longer than a startup check.
             subprocess.run([target, "--home", data, "index", "upgrade", "--json"], check=True)
             status = ready()
-            if not status["index"]["han"] or not cli("doctor")["ok"]:
+            if any(status["index"].get(name) is False for name in required):
                 raise RuntimeError("Index upgrade check failed")
         return status
 
     if filecmp.cmp(candidate, target, shallow=False):
-        print("Already installed, generation", update_index(ready())["generation"])
+        current = update_index(ready())
+        if not cli("doctor")["ok"]:
+            raise RuntimeError("Collection check failed")
+        print("Already installed, generation", current["generation"])
         return
     # Keep the candidate safe even if it is the rollback binary itself.
     with tempfile.TemporaryDirectory(dir=target.parent, prefix=".upgrade-") as stage:
@@ -101,9 +117,11 @@ def main():
         replace(target, backup)
         unload()
         try:
+            if len(sys.argv) == 3:
+                snapshot(db, Path(sys.argv[2]).absolute())
             os.replace(new, target)
             check("/bin/launchctl", "bootstrap", domain, plist)
-            current = ready()
+            current = update_index(ready())
             if not cli("doctor")["ok"]:
                 raise RuntimeError("Collection check failed")
         except BaseException:
@@ -113,7 +131,6 @@ def main():
             check("/bin/launchctl", "bootstrap", domain, plist)
             ready()
             raise
-    current = update_index(current)
     print("Upgraded in place. Generation", current["generation"], "Previous binary", backup)
 
 

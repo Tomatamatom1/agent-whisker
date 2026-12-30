@@ -1,4 +1,6 @@
 mod archive;
+mod backup;
+mod link;
 mod sync;
 
 use crate::{
@@ -348,6 +350,7 @@ impl<'a> Index<'a> {
 }
 
 struct Batch<'a> {
+    activity: Option<crate::activity::Writer<'a>>,
     records: Appender<'a>,
     units: Appender<'a>,
     index: Index<'a>,
@@ -369,6 +372,11 @@ impl<'a> Batch<'a> {
             r.get(0)
         })?;
         Ok(Self {
+            activity: if crate::activity::exists(db)? {
+                Some(crate::activity::Writer::open(db)?)
+            } else {
+                None
+            },
             records: db.appender("sources")?,
             units: db.appender("units")?,
             index: Index::new(
@@ -388,7 +396,32 @@ impl<'a> Batch<'a> {
         })
     }
 
-    fn push(&mut self, mut s: Source, units: Vec<Unit>) -> Result<()> {
+    fn push(&mut self, s: Source, units: Vec<Unit>) -> Result<()> {
+        self.replace_source(s, units, Vec::new())
+    }
+
+    fn session(
+        &mut self,
+        db: &Connection,
+        source: Source,
+        update: crate::sessions::Update,
+    ) -> Result<()> {
+        if update.append {
+            self.extend(db, source, update.units, update.events)
+        } else if update.units.is_empty() {
+            self.report.skipped += 1;
+            Ok(())
+        } else {
+            self.replace_source(source, update.units, update.events)
+        }
+    }
+
+    fn replace_source(
+        &mut self,
+        mut s: Source,
+        units: Vec<Unit>,
+        events: Vec<crate::activity::Event>,
+    ) -> Result<()> {
         ensure!(self.next <= i32::MAX as u32, "source key limit reached");
         s.slot = self.next;
         self.next += 1;
@@ -415,7 +448,7 @@ impl<'a> Batch<'a> {
             }
             self.replace.push(prev.slot);
         }
-        self.add_units(&mut s, 0, &units)?;
+        self.add_units(&mut s, 0, &units, events)?;
         self.records.append_row(params![
             s.slot,
             s.id,
@@ -441,13 +474,19 @@ impl<'a> Batch<'a> {
         Ok(())
     }
 
-    fn extend(&mut self, db: &Connection, mut s: Source, units: Vec<Unit>) -> Result<()> {
+    fn extend(
+        &mut self,
+        db: &Connection,
+        mut s: Source,
+        units: Vec<Unit>,
+        events: Vec<crate::activity::Event>,
+    ) -> Result<()> {
         let start = s.total;
         s.total = s
             .total
             .checked_add(units.len().try_into()?)
             .context("entry limit exceeded")?;
-        self.add_units(&mut s, start, &units)?;
+        self.add_units(&mut s, start, &units, events)?;
         let rows=db.execute(
             "UPDATE sources SET total=?,words=?,first_ms=?,last_ms=?,stamp=?,bytes=?,version=? WHERE slot=?",
             params![s.total,s.words,s.first_ms,s.last_ms,s.stamp,s.bytes,s.version,s.slot])?;
@@ -455,7 +494,18 @@ impl<'a> Batch<'a> {
         Ok(())
     }
 
-    fn add_units(&mut self, s: &mut Source, start: u32, units: &[Unit]) -> Result<()> {
+    fn add_units(
+        &mut self,
+        s: &mut Source,
+        start: u32,
+        units: &[Unit],
+        events: Vec<crate::activity::Event>,
+    ) -> Result<()> {
+        if s.session()
+            && let Some(writer) = &mut self.activity
+        {
+            writer.write(s, start, units, events)?;
+        }
         for (i, unit) in units.iter().enumerate() {
             let uid = s.uid(start + i as u32);
             self.units.append_row(params![
@@ -525,6 +575,9 @@ impl<'a> Batch<'a> {
     }
 
     fn finish(mut self, db: &Connection, sessions: bool) -> Result<(ImportReport, bool)> {
+        if let Some(writer) = self.activity {
+            writer.finish()?;
+        }
         self.records.flush()?;
         self.units.flush()?;
         self.index.flush()?;
@@ -753,8 +806,12 @@ impl Store {
     fn index_stored(&self, upgrade: bool) -> Result<usize> {
         self.write(|db| {
             let current = has_han_index(db)?;
+            let missing_activity = !crate::activity::exists(db)?;
+            if missing_activity {
+                crate::activity::upgrade(db)?;
+            }
             if upgrade && current {
-                return Ok((0, false));
+                return Ok((0, missing_activity));
             }
             let sources = load_sources(db, true)?;
             if !current {

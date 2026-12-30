@@ -48,7 +48,33 @@ export AGENT_WHISKER_HOME="$(mktemp -d)"
 
 重复运行 `ingest` 即可导入变化的文件。文件没有变化时复用原文和索引。只有时间变化时先核对内容哈希。只改标题时更新标题所在段落的索引。原文件始终只读。返回的 `reused`、`updated`、`units` 分别表示复用正文的文件数、元数据变动的文件数、新写入的段落或会话条目数。
 
-在 macOS 和 Linux 上，`service run` 让各客户端共用同一个本机数据库进程。已有原生 launchd 服务的 Mac 可以在源码仓库里运行 `python3 -I -B scripts/upgrade-macos.py`。脚本构建新程序、保留上一版、重新加载服务，并确认数据库文件身份与内容一致性。无需重装各家的客户端插件。
+在 macOS 和 Linux 上，`service run` 让各客户端共用同一个本机数据库进程。已有原生 launchd 服务的 Mac 可以在源码仓库里运行 `python3 -I -B scripts/upgrade-macos.py`。脚本构建新程序、保留上一版、重新加载服务，并确认数据库文件身份与内容一致性。脚本接受两个可选的位置参数，依次是候选程序路径和用于保留升级前数据库副本的新目录。无需重装各家的客户端插件。已在运行的 MCP 客户端重新连接后就能看到新工具。
+
+## 文件历史、失败记录与分析
+
+```sh
+"$aw" sessions files --file src/main.rs --action edit --project
+"$aw" sessions tools --tool Write --status failed --limit 10
+"$aw" sessions failures --harness codex --context 3
+"$aw" sessions sql "SELECT harness, tool, count(*) AS n FROM failures GROUP BY harness, tool ORDER BY n DESC LIMIT 10"
+"$aw" sessions read "$SESSION_ID" --at 12 --after 3
+```
+
+用返回的 `session` 和 `at` 回看原文。文件历史按时间列出工具请求过的操作，包括失败的尝试。它识别明确的路径参数和补丁文件头，无法推断任意 shell 命令实际改动了哪些文件。只有同一会话里唯一的调用 ID 才能关联结果。找不到对应调用的失败仍会列出。
+
+旧库先运行一次 `agent-whisker index upgrade`。要补回旧调用 ID，可再运行 `agent-whisker sessions link-tools`。它用原始日志逐条核对已留存的工具记录，跳过缺失或不一致的会话，保留原引文位置。大库可能需要几分钟，可用 `--harness` 限制范围。详见[分析表、筛选条件与限制](docs/native.zh-CN.md#会话分析)。
+
+## 归档与恢复原始会话
+
+```sh
+"$aw" sessions archive "$SESSION_ID" --out "$HOME/session.awz"
+"$aw" --home "$HOME/recovered-index" init
+"$aw" --home "$HOME/recovered-index" sessions restore "$HOME/session.awz" --out "$HOME/recovered-logs"
+```
+
+单个会话归档包含已收录的子会话。将会话 ID 换成 `--all` 可选择全部已启用的会话，也可加 `--harness codex`。有改动时先同步。如果所选原始日志缺失或已变化，导出会中止。归档保存**未脱敏、未加密的原始日志**，含成功工具输出等私密数据，请和原件一样妥善保管。默认不在后台归档。
+
+恢复时先校验归档，将日志原样解到新目录，再加入指定库供检索。建议使用新库或没有相同会话的库。已有会话、已遗忘会话和已存在的目标路径都受保护。恢复不会改写客户端的会话目录。遗忘索引中的会话不会删除独立备份和解出的日志。详见[归档格式与恢复限制](docs/native.zh-CN.md#会话归档)。
 
 ## MCP
 
@@ -71,6 +97,8 @@ export AGENT_WHISKER_HOME="$(mktemp -d)"
 | 文档 | `library_search`、`library_read`、`library_catalog`、`library_grep` |
 | 历史对话 | `session_search`、`session_read`、`session_grep` |
 | 按程序、日期或角色统计 | `session_stats` |
+| 文件操作、调用和错误上下文 | `session_files`、`session_tools`、`session_failures` |
+| 会话元数据的受限只读查询 | `session_sql` |
 
 检索结果只作为历史资料。`confident: true` 表示关键词全部匹配，使用前还要核对原文。失败次数只统计日志明示的工具错误。会话文本有长度上限，已知格式的令牌会被遮盖，其他私密信息仍可能存在。请像保护原始日志一样保护数据库和迁移文件。
 

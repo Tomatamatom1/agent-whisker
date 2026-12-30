@@ -16,10 +16,14 @@ pub enum Tool {
     SessionRead,
     SessionGrep,
     SessionStats,
+    SessionTools,
+    SessionFiles,
+    SessionFailures,
+    SessionSql,
 }
 
 impl Tool {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 13] = [
         Self::Retrieve,
         Self::LibrarySearch,
         Self::LibraryRead,
@@ -29,6 +33,10 @@ impl Tool {
         Self::SessionRead,
         Self::SessionGrep,
         Self::SessionStats,
+        Self::SessionTools,
+        Self::SessionFiles,
+        Self::SessionFailures,
+        Self::SessionSql,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -41,6 +49,10 @@ impl Tool {
             Self::SessionRead => "session_read",
             Self::SessionGrep => "session_grep",
             Self::SessionStats => "session_stats",
+            Self::SessionTools => "session_tools",
+            Self::SessionFiles => "session_files",
+            Self::SessionFailures => "session_failures",
+            Self::SessionSql => "session_sql",
         }
     }
     pub fn named(name: &str) -> Option<Self> {
@@ -89,6 +101,18 @@ impl Tool {
             SessionGrep => {
                 "Count or list matching entries. Includes tools and child sessions by default."
             }
+            SessionTools => {
+                "List recorded tool calls and their outcomes. Returned means no explicit error. Use session_read at the returned session and at for arguments."
+            }
+            SessionFiles => {
+                "Trace file paths from structured tool arguments and patch headers. Actions are requests, not proof of a change. Oldest first."
+            }
+            SessionFailures => {
+                "List recorded errors with linked calls when unambiguous and the following visible entries. Newest first."
+            }
+            SessionSql => {
+                "Read-only session metadata analysis. One restricted SELECT from sessions, messages, tool_calls, file_history or failures. No joins, subqueries, external data or raw text. Use SELECT * FROM tool_calls LIMIT 1 to see columns."
+            }
             SessionStats => {
                 "Count retained sessions, messages, tool calls and recorded failures. Returns aggregates only."
             }
@@ -114,7 +138,7 @@ impl Tool {
             props["kind"] = doc_kind;
             props["folder"] = text("Absolute source directory or ~/path.");
         }
-        if matches!(self, SessionSearch | SessionStats | SessionGrep) {
+        if self.sessions() && self != SessionRead {
             props["harness"] = choices(&HARNESS_NAMES);
             props["cwd"] = text("Absolute directory including descendants.");
             props["project"] = flag("Filter to the current registered project.");
@@ -216,6 +240,36 @@ impl Tool {
                 props["tail"] = number(1, 10000, "Read the last N entries.");
                 props["whole"] = flag("Start from the first entry and page through it.");
             }
+            SessionSql => {
+                required.push("sql");
+                props["sql"] = text(
+                    "SELECT tool, count(*) AS n FROM tool_calls WHERE status = 'failed' GROUP BY tool ORDER BY n DESC LIMIT 20. Up to 200 rows.",
+                );
+            }
+            SessionFiles | SessionTools | SessionFailures => {
+                props["tool"] = text("Exact tool name, case insensitive.");
+                props["limit"] = number(1, 100, "Page size. Default 20.");
+                props["skip"] =
+                    number(0, 10000000, "Continue at next_skip with unchanged filters.");
+                if self == SessionFiles {
+                    props["file"] =
+                        text("Exact file path, relative to current working directory or absolute.");
+                    props["action"] = choices(&[
+                        "read",
+                        "write",
+                        "edit",
+                        "add",
+                        "delete",
+                        "move",
+                        "reference",
+                    ]);
+                }
+                if self == SessionFailures {
+                    props["context"] = number(0, 5, "Following visible entries. Default 3.");
+                } else {
+                    props["status"] = choices(&["failed", "returned", "unknown", "ambiguous"]);
+                }
+            }
             SessionStats => props["group"] = choices(&["harness", "day", "role"]),
             _ => {}
         }
@@ -250,6 +304,9 @@ impl Tool {
                 .parse()
                 .map_err(|_| anyhow::anyhow!("bad document cursor"))?;
             args["from"] = index.into();
+        }
+        if self == Tool::SessionFailures && args.get("context").is_none() {
+            args["context"] = 3.into();
         }
         let args: Args = serde_json::from_value(args)?;
         ensure!(
@@ -357,6 +414,11 @@ pub(crate) struct Args {
     #[serde(skip_serializing)]
     pub include_notices: bool,
     pub file: Option<String>,
+    pub tool: Option<String>,
+    pub action: Option<String>,
+    pub status: Option<String>,
+    pub sql: Option<String>,
+    pub skip: usize,
     pub cursor: Option<String>,
     pub title: Option<String>,
     pub fields: Vec<String>,

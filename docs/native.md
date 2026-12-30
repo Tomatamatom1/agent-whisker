@@ -60,7 +60,38 @@ With `library_catalog` and `count_by` set to `folder` or `both`, `limit` applies
 - The reader can skip up to eight intervening tool events to find adjacent dialogue. It looks for common English and Chinese correction cues in the following user message. This heuristic can miss later decisions. Compare speakers, dates and current sources before acting.
 - For Chinese questions, a nearby list or related passage can complete a rule. At most one supporting quote may follow an error identifier or alternate wording already visible in a top quote. `related_by` gives the shared text. The second passage must also match the original query in the same document.
 - `coverage` describes the first quote. `all_terms` means the quote covers all retained query terms, including Han characters covered by overlapping pairs. `partial` lists the `missing` terms. `none` means no eligible quote survived the bounded search. `budget` means the first result could not fit. These values do not establish factual accuracy or exhaustiveness.
-- `limit` defaults to six passages. `max_bytes` defaults to 4096 UTF-8 bytes for the compact JSON object including locators and context, excluding the transport wrapper and pi's script header. `budget_limited` signals omitted material due to this cap. The server exposes no script or SQL execution endpoint.
+- `limit` defaults to six passages. `max_bytes` defaults to 4096 UTF-8 bytes for the compact JSON object including locators and context, excluding the transport wrapper and pi's script header. `budget_limited` signals omitted material due to this cap. Use the separate restricted session analysis tool for metadata queries.
+
+## Session analysis
+
+`session_tools`, `session_files`, `session_failures` and `session_sql` apply visibility in the same read transaction as the query. Filters include `harness`, `session`, `parent`, `except_session`, `cwd` or `project`, `subagents`, `since` and `until`. By default all enabled harnesses and child sessions are included. Times include the lower bound and exclude the upper bound. The sessions view uses overlapping sessions. Other views and failure context use event times.
+
+All four MCP tools return the same JSON object in `structuredContent` and the text payload. Use one copy. The first three tools filter with `tool` by exact name, ignoring case. They default to 20 rows and allow 100. Pass `next_skip` as `skip` to continue. Check `generation` and restart if a refresh moved the page. Calls and failures are newest first, files oldest first. Failures include the next three visible entries by default. Set `context` to 0 through 5. In `session_read`, use `call_at` to check arguments or `failure_at` for the error.
+
+Paths resolve against the working directory at the call. Relative query paths resolve against today's working directory. Neither follows symlinks. Extraction recognizes explicit path arguments and patch headers for adds, edits, moves and deletes, up to 256 path and action pairs per call. Use the `file` filter in `session_search` for textual mentions. New logs yield paths before clipping. Ordinary result bodies stay out of the index. A `returned` call has a response with no recorded error, `failed` has an explicit error, `unknown` lacks evidence and `ambiguous` has duplicate IDs. Requests cannot prove that files changed.
+
+`index upgrade` builds the [tool tables](../crates/core/src/activity.sql) from retained text. `sessions link-tools` checks sessions with no provider call IDs. It compares the path, file stamp and session identity, then checks every tool ordinal, kind, time and body. Some 0.3 imports kept extra web results. If their ordinals differ, only complete records with a unique match on time, kind and exact text in both histories can recover an ID. Duplicate keys stay unlinked. Only tool metadata changes. Missing, clipped or differently formatted histories may remain unlinked. Documents and stored text stay intact. Check `index.activity` in `index status --json`.
+
+### Read-only SQL
+
+Use `sessions sql 'SELECT …'` on the CLI or `session_sql({sql: "SELECT …"})` in MCP. All views include `session`, `harness` and `cwd`. Positions start at zero. Times use Unix milliseconds.
+
+| View | Additional columns |
+| --- | --- |
+| `sessions` | `native_id`, `subagent`, `parent`, `first_ms`, `last_ms`, `entries` |
+| `messages` | `at`, `ts_ms`, `role`, `origin`, `clipped`, `bytes` |
+| `tool_calls`, `failures` | `at`, `ts_ms`, `tool`, `call_id`, `status`, `call_at`, `failure_at`, `result_ms` |
+| `file_history` | `tool_calls` + `file_path`, `action` |
+
+Try `SELECT * FROM tool_calls LIMIT 1` to inspect columns. One view supports column lists, `*`, `AS`, `count` (including `count(DISTINCT session)`), `min`, `max`, `sum`, `avg`, `WHERE` comparisons and `IS [NOT] NULL`, `AND`, `GROUP BY`, `ORDER BY` and `LIMIT`. Literals may be integers, booleans or single-quoted strings. The limits are 16 expressions, 16 comparisons, 8 grouping columns and 8 sort columns. Default 100 rows, maximum 200. Narrow the scope if `truncated` is true. The row budget is 64 KiB. The reader requests an interrupt after five seconds.
+
+The [parser](../crates/core/src/query/analysis/select.rs) compiles allowed forms and binds literal values as parameters. The submitted string never reaches DuckDB as executable SQL. Joins, subqueries, scripts, arbitrary functions, writes, internal tables, raw bodies and file access are unavailable. These calls use the separate scan queue.
+
+## Session backups
+
+Only the CLI can run `sessions archive` and `sessions restore`. Backups capture available original indexed logs and known descendants. Separate attachments, project workspaces, unindexed client state and unrelated databases are outside the bundle. For Antigravity the original is the supplied JSONL. Restore produces original files and rebuilds searchable records. It never launches a client or resumes a task.
+
+The [format](../crates/core/src/ingest/backup.rs) uses a versioned zstd stream with relative names, session identity, lengths, modification times, original bytes and a SHA-256 checksum. Checksum verification detects corruption but does not authenticate the sender. Limits are 100,000 files, 4 GiB per file and 64 GiB in total. The usual parsing limits apply during restore. The output parent must exist. Validation and path checks run in private staging, and all rows are indexed in one transaction. Conflicts, damaged input, disabled harnesses and forgotten IDs abort restore. A crash between publishing files and committing the database could leave a standalone log directory. Inspect it before retrying.
 
 ## Collection limits
 

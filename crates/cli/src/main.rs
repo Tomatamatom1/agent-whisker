@@ -96,8 +96,25 @@ fn run(args: &ArgMatches) -> Result<Option<Value>> {
             let (op, a) = m.subcommand().unwrap();
             match op {
                 "wait" => host::wait(&store, &ctx, a)?,
+                "link-tools" => execute(Op::LinkTools(commands::roots(&ctx, a)?))?,
                 "sync" => execute(Op::Sync(commands::roots(&ctx, a)?))?,
                 "status" => execute(Op::Status)?,
+                "archive" => {
+                    let harness = a.get_one::<String>("harness").cloned();
+                    let roots =
+                        if harness.as_deref() == Some("antigravity") && !a.contains_id("root") {
+                            Vec::new()
+                        } else {
+                            commands::roots(&ctx, a)?
+                        };
+                    execute(Op::Archive(
+                        a.get_one::<String>("session").cloned(),
+                        harness,
+                        roots,
+                        path(arg(a, "out")),
+                    ))?
+                }
+                "restore" => execute(Op::Restore(path(arg(a, "archive")), path(arg(a, "out"))))?,
                 "forget" => execute(Op::Forget(arg(a, "session").into()))?,
                 _ => lookup(&store, &ctx, "session", op, a)?,
             }

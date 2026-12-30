@@ -48,7 +48,33 @@ New collections include Chinese search. For older native collections, run `agent
 
 Repeat `ingest` to pick up changed files. Unchanged files reuse their text and index. A timestamp change triggers a content hash check first. A title edit only updates the index for the title passage. Originals stay read-only. The fields `reused`, `updated` and `units` count reused documents, metadata changes and newly written passages or session entries.
 
-On macOS and Linux, `service run` lets all clients share one local database process. For an existing native launchd installation on macOS, run `python3 -I -B scripts/upgrade-macos.py` from the checkout. It builds the binary, retains the previous version, reloads the service and checks the database identity and integrity. Existing clients keep their launcher path.
+On macOS and Linux, `service run` lets all clients share one local database process. For an existing native launchd installation on macOS, run `python3 -I -B scripts/upgrade-macos.py` from the checkout. It builds the binary, retains the previous version, reloads the service and checks the database identity and integrity. Existing clients keep their launcher path. To preserve a private pre-upgrade database copy on macOS, pass the candidate binary and a new snapshot directory as two arguments to the script. Reconnect running MCP clients to refresh their tool list.
+
+## File history, failures and analysis
+
+```sh
+"$aw" sessions files --file src/main.rs --action edit --project
+"$aw" sessions tools --tool Write --status failed --limit 10
+"$aw" sessions failures --harness codex --context 3
+"$aw" sessions sql "SELECT harness, tool, count(*) AS n FROM failures GROUP BY harness, tool ORDER BY n DESC LIMIT 10"
+"$aw" sessions read "$SESSION_ID" --at 12 --after 3
+```
+
+Use `session` and `at` to open a row. File history lists requested actions in chronological order, including unsuccessful attempts. It recognizes explicit file arguments and patch headers. It cannot infer changes made inside arbitrary shell commands. A tool result is linked only through a unique provider call ID in the same session. An unlinked failure remains visible.
+
+Run `agent-whisker index upgrade` once on older stores. To recover missing call IDs, `agent-whisker sessions link-tools` rechecks original logs against retained tool entries. It skips missing or mismatched logs, keeps existing citations and can take several minutes. Use `--harness` to narrow the pass. See the [analysis tables, filters and limits](docs/native.md#session-analysis).
+
+## Back up and restore original sessions
+
+```sh
+"$aw" sessions archive "$SESSION_ID" --out "$HOME/session.awz"
+"$aw" --home "$HOME/recovered-index" init
+"$aw" --home "$HOME/recovered-index" sessions restore "$HOME/session.awz" --out "$HOME/recovered-logs"
+```
+
+The archive includes indexed descendants. Replace the session ID with `--all` to select all enabled sessions, optionally with `--harness codex`. Sync changed files first. If any selected original is missing or has changed, the export fails. A backup contains **unredacted, unencrypted provider logs**, including successful tool output and private data. Protect it like the originals. No background backup runs.
+
+Restore verifies the bundle, extracts the original files to a new directory, then makes the sessions searchable in the selected collection. Use a new or nonconflicting store. Existing sessions, forgotten sessions and existing output paths are protected. The command leaves provider directories untouched. Forgetting an indexed session does not erase separate backups or extracted logs. [Format and recovery limits](docs/native.md#session-backups)
 
 ## MCP
 
@@ -71,6 +97,8 @@ Register a stable absolute executable path with the argument `mcp` in every stdi
 | Documents | `library_search`, `library_read`, `library_catalog`, `library_grep` |
 | Conversation history | `session_search`, `session_read`, `session_grep` |
 | Counts by program, day or role | `session_stats` |
+| File actions, call outcomes and error context | `session_files`, `session_tools`, `session_failures` |
+| Restricted read-only session analysis | `session_sql` |
 
 Treat results as historical data. A full keyword match gives `confident: true`. Check the cited passage before relying on it. Tool failures count only when the source recorded one. Session text is clipped and known token shapes are masked. Other private information may remain. The collection and transfer files need the same protection as your logs.
 

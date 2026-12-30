@@ -15,6 +15,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod analysis;
 mod list;
 mod rank;
 mod read;
@@ -51,6 +52,7 @@ pub struct Reader {
     projects: Vec<(String, String)>,
     generation: i64,
     han: bool,
+    activity: bool,
     synced: i64,
     cache: rank::Cache,
     lists: list::Orders,
@@ -183,6 +185,7 @@ impl Reader {
             projects,
             generation,
             han: store::has_han_index(db)?,
+            activity: crate::activity::exists(db)?,
             synced,
             cache: rank::Cache::default(),
             lists: list::Orders::default(),
@@ -255,7 +258,7 @@ impl Reader {
         }
         json!({"engine":"duckdb","generation":self.generation,"initialised":true,
             "project":project.map(|root|json!({"id":&hash(root.as_bytes())[..16],"root":root})),
-            "index":{"documents":docs,"chunks":chunks,"han":self.han},"device":null,"error":null,
+            "index":{"documents":docs,"chunks":chunks,"han":self.han,"activity":self.activity},"device":null,"error":null,
             "documents":docs,"chunks":chunks,"sessions":sessions,"entries":entries,
             "synced":(self.synced>0).then(||iso(self.synced))})
     }
@@ -281,6 +284,21 @@ impl Reader {
                 |r| r.get(0),
             )?;
             ensure!(dangling == 0, "orphaned Han postings: {dangling}");
+        }
+        if self.activity {
+            let bad:i64=tx.query_row("SELECT count(*) FROM (
+                SELECT e.slot FROM tool_events e LEFT JOIN sources s USING(slot)
+                LEFT JOIN units u ON u.uid=(e.slot::BIGINT << 32)+e.pos
+                WHERE s.slot IS NULL OR NOT s.active OR s.harness='' OR
+                (e.kind='returned' AND e.pos IS NOT NULL) OR
+                (e.kind<>'returned' AND (u.uid IS NULL OR u.role<>'tool' OR u.origin<>e.kind))
+                UNION ALL SELECT p.slot FROM tool_paths p ANTI JOIN tool_events e
+                  ON e.slot=p.slot AND e.pos=p.pos AND e.kind='call'
+                UNION ALL SELECT u.uid >> 32 FROM units u ANTI JOIN tool_events e
+                  ON u.uid=(e.slot::BIGINT << 32)+e.pos AND e.kind=u.origin
+                  WHERE u.role='tool' AND u.origin IN ('call','failed')
+                UNION ALL SELECT slot FROM tool_events WHERE pos IS NOT NULL GROUP BY slot,pos HAVING count(*)>1)",[],|r|r.get(0))?;
+            ensure!(bad == 0, "inconsistent tool records: {bad}");
         }
         let mut value = self.status(ctx);
         value["ok"] = true.into();
@@ -337,6 +355,9 @@ impl View<'_> {
             Tool::LibraryRead | Tool::SessionRead => self.read(tool, &args, &selection()?),
             Tool::LibraryGrep | Tool::SessionGrep => self.grep(tool, &args, &selection()?),
             Tool::SessionStats => self.stats(&args, &selection()?),
+            Tool::SessionFiles | Tool::SessionTools | Tool::SessionFailures | Tool::SessionSql => {
+                self.analyze(ctx, tool, &args, &selection()?)
+            }
         }
     }
 
@@ -425,7 +446,9 @@ impl View<'_> {
                 }
                 slots.insert(s.slot);
             }
-            if let Some(path) = &args.file {
+            if tool == Tool::SessionSearch
+                && let Some(path) = &args.file
+            {
                 let path = path.replace('\\', "/");
                 let re = Regex::new(&format!(
                     r#"(?i)(?:^|[\s/'"=:(<,\[\x60]){}(?:$|[\s'":),>\]!?;\x60])"#,

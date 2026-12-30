@@ -39,11 +39,10 @@ struct Server<'a> {
 impl Server<'_> {
     fn call(
         &mut self,
-        name: &str,
+        tool: Tool,
         arguments: Value,
         signal: Option<&Cancellation>,
     ) -> Result<Value> {
-        let tool = Tool::named(name).ok_or_else(|| anyhow::anyhow!("unknown retrieval tool"))?;
         let mut result = self
             .client
             .query_with(self.context, tool, arguments, signal)?;
@@ -107,15 +106,24 @@ impl Server<'_> {
                 let Some(name) = params["name"].as_str() else {
                     return Some(failure(id, -32602, "Missing tool name"));
                 };
-                if Tool::named(name).is_none() {
+                let Some(tool) = Tool::named(name) else {
                     return Some(failure(id, -32602, "Unknown tool"));
-                }
+                };
                 let args = params
                     .get("arguments")
                     .cloned()
                     .unwrap_or_else(|| json!({}));
-                match self.call(name, args, signal) {
-                    Ok(value) if name == Tool::Retrieve.name() => {
+                match self.call(tool, args, signal) {
+                    Ok(value)
+                        if matches!(
+                            tool,
+                            Tool::Retrieve
+                                | Tool::SessionTools
+                                | Tool::SessionFiles
+                                | Tool::SessionFailures
+                                | Tool::SessionSql
+                        ) =>
+                    {
                         json!({"content":[{"type":"text","text":value.to_string()}],"structuredContent":value,"isError":false})
                     }
                     Ok(value) => {

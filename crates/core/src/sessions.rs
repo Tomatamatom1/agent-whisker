@@ -1,5 +1,5 @@
 mod redact;
-use crate::{Source, Unit, prefix};
+use crate::{Source, Unit, activity::Event, prefix};
 use anyhow::{Result, ensure};
 use chrono::DateTime;
 pub(crate) use redact::redact;
@@ -125,6 +125,8 @@ pub(crate) fn user_title(body: &str) -> String {
 #[derive(Default)]
 struct Log {
     units: Vec<Unit>,
+    events: Vec<Event>,
+    cwd: String,
     now: i64,
     offset: u64,
     title: String,
@@ -180,8 +182,8 @@ impl Log {
             self.explicit_title = user;
         }
     }
-    fn tool(&mut self, name: &str, args: &Value) {
-        if name.is_empty() {
+    fn tool(&mut self, name: &str, args: &Value, id: &Value) {
+        if name.trim().is_empty() {
             return;
         }
         let content = if let Some(s) = args.as_str() {
@@ -191,7 +193,34 @@ impl Log {
         } else {
             args.to_string()
         };
+        self.events.push(Event::call(
+            self.units.len(),
+            string(id),
+            name,
+            &content,
+            &self.cwd,
+        ));
         self.push("tool", "call", &format!("{name} {content}"));
+    }
+    fn result(&mut self, id: &Value, failed: bool, output: &Value) {
+        let pos = if failed {
+            let body = text(output);
+            self.push(
+                "tool",
+                "failed",
+                if body.trim().is_empty() {
+                    "[tool reported an error]"
+                } else {
+                    &body
+                },
+            );
+            Some(self.units.len() - 1)
+        } else {
+            None
+        };
+        if failed || !string(id).is_empty() {
+            self.events.push(Event::result(pos, string(id), self.now));
+        }
     }
     fn blocks(&mut self, role: &str, content: &Value, kind: &str) {
         if let Some(s) = content.as_str() {
@@ -206,10 +235,13 @@ impl Log {
                 "tool_use" | "toolCall" | "tool-call" => self.tool(
                     string(&block["name"]),
                     block.get("input").unwrap_or(&block["arguments"]),
+                    block.get("id").unwrap_or(&block["toolCallId"]),
                 ),
-                "tool_result" if block["is_error"] == true => {
-                    self.push("tool", "failed", &text(&block["content"]))
-                }
+                "tool_result" => self.result(
+                    &block["tool_use_id"],
+                    block["is_error"] == true,
+                    &block["content"],
+                ),
                 _ => {}
             }
         }
@@ -225,6 +257,14 @@ impl Log {
             .or_else(|| time(&msg["timestamp"]))
             .or_else(|| time(&v["createdAt"]))
             .unwrap_or(self.now);
+        let cwd = if s.harness == "codex" {
+            &p["cwd"]
+        } else {
+            &v["cwd"]
+        };
+        if let Some(path) = cwd.as_str().filter(|p| Path::new(p).is_absolute()) {
+            self.cwd = path.to_owned();
+        }
         let mut meta = |id: &Value, cwd: &Value, parent: &Value| {
             if s.native_id.is_empty() {
                 s.native_id = string(id).into();
@@ -293,23 +333,26 @@ impl Log {
                     "function_call" | "custom_tool_call" => self.tool(
                         string(&p["name"]),
                         p.get("arguments").unwrap_or(&p["input"]),
+                        &p["call_id"],
                     ),
-                    "web_search_call" => self.tool("web_search", &p["action"]),
+                    "web_search_call" => self.tool("web_search", &p["action"], &p["id"]),
                     "function_call_output" | "custom_tool_call_output" => {
                         let result = text(&p["output"]);
-                        if result.starts_with("Script failed")
-                            || result
-                                .lines()
-                                .take(8)
-                                .take_while(|l| *l != "Output:")
-                                .any(|l| {
-                                    l.strip_prefix("Process exited with code ")
-                                        .and_then(|x| x.parse::<i32>().ok())
-                                        .is_some_and(|n| n != 0)
-                                })
-                        {
-                            self.push("tool", "failed", &result);
-                        }
+                        let failed =
+                            p["status"] == "failed"
+                                || p["is_error"] == true
+                                || result.starts_with("Script failed")
+                                || result.starts_with("apply_patch verification failed")
+                                || result.starts_with("Failed to apply patch")
+                                || result.lines().take(8).take_while(|l| *l != "Output:").any(
+                                    |l| {
+                                        l.strip_prefix("Process exited with code ")
+                                            .or_else(|| l.strip_prefix("Exit code: "))
+                                            .and_then(|x| x.trim().parse::<i32>().ok())
+                                            .is_some_and(|n| n != 0)
+                                    },
+                                );
+                        self.result(&p["call_id"], failed, &p["output"]);
                     }
                     _ => {}
                 },
@@ -323,9 +366,14 @@ impl Log {
                 }
                 "message" => match string(&msg["role"]) {
                     role @ ("assistant" | "user") => self.blocks(role, &msg["content"], ""),
-                    "bashExecution" => self.tool("bash", &msg["command"]),
-                    "toolResult" if msg["isError"] == true => {
-                        self.push("tool", "failed", &text(&msg["content"]))
+                    "bashExecution" => {
+                        self.tool("bash", &msg["command"], &v["id"]);
+                        if msg["exitCode"].is_number() {
+                            self.result(&v["id"], msg["exitCode"] != 0, &msg["output"]);
+                        }
+                    }
+                    "toolResult" => {
+                        self.result(&msg["toolCallId"], msg["isError"] == true, &msg["content"])
                     }
                     _ => {}
                 },
@@ -352,9 +400,41 @@ impl Log {
                     "assistant/message" => self.blocks("assistant", &d["message"]["content"], ""),
                     "session/title" => self.title(&d["title"], d["source"]["kind"] == "user"),
                     "compaction/summary" => self.push("assistant", "summary", &text(&d["summary"])),
-                    "tool/ptc-dispatch" => self.tool(string(&d["name"]), &d["arguments"]),
-                    "tool/result" if d["message"]["isError"] == true => {
-                        self.push("tool", "failed", &text(&d["message"]["content"]))
+                    "tool/ptc-dispatch" | "tool/code-dispatch" => {
+                        let id = d
+                            .get("subCallId")
+                            .or_else(|| d.get("toolCallId"))
+                            .unwrap_or(&d["id"]);
+                        self.tool(string(&d["name"]), &d["arguments"], id);
+                        if d.get("content").is_some()
+                            || d.get("isError").is_some()
+                            || !d["error"].is_null()
+                        {
+                            self.result(
+                                id,
+                                d["isError"] == true || !d["error"].is_null(),
+                                d.get("content").unwrap_or(&d["error"]),
+                            );
+                        }
+                    }
+                    "tool/result" => {
+                        let result = &d["message"];
+                        let content = &result["content"];
+                        let nested = &content[0];
+                        let id = result["source"]
+                            .get("callId")
+                            .or_else(|| result.get("toolCallId"))
+                            .or_else(|| d.get("toolCallId"))
+                            .unwrap_or(&nested["toolCallId"]);
+                        self.result(
+                            id,
+                            result["isError"] == true || nested["isError"] == true,
+                            if nested["type"] == "tool-result" {
+                                &nested["content"]
+                            } else {
+                                content
+                            },
+                        );
                     }
                     _ => {}
                 }
@@ -374,6 +454,14 @@ struct Checkpoint {
     clock: i64,
     explicit_title: bool,
     named: bool,
+    #[serde(default)]
+    cwd: String,
+}
+
+pub(crate) fn original_digest(version: &str) -> Option<String> {
+    serde_json::from_str::<Checkpoint>(version)
+        .ok()
+        .map(|c| c.digest)
 }
 
 fn verify_prefix(file: &mut File, previous: &Source) -> Result<Option<(Checkpoint, Sha256)>> {
@@ -397,9 +485,10 @@ fn verify_prefix(file: &mut File, previous: &Source) -> Result<Option<(Checkpoin
     Ok(None)
 }
 
-pub(crate) enum Update {
-    Append(Vec<Unit>),
-    Replace(Vec<Unit>),
+pub(crate) struct Update {
+    pub append: bool,
+    pub units: Vec<Unit>,
+    pub events: Vec<Event>,
 }
 
 pub(crate) fn parse(
@@ -425,6 +514,11 @@ pub(crate) fn parse(
         hasher = state;
         offset = old.bytes;
         log.now = checkpoint.clock;
+        log.cwd = if checkpoint.cwd.is_empty() {
+            old.cwd.clone()
+        } else {
+            checkpoint.cwd
+        };
         log.explicit_title = checkpoint.explicit_title;
         if checkpoint.named {
             log.title = old.title.clone();
@@ -512,6 +606,7 @@ pub(crate) fn parse(
             clock: log.now,
             explicit_title: log.explicit_title,
             named: !log.title.is_empty(),
+            cwd: log.cwd,
         })?
     } else {
         String::new()
@@ -531,6 +626,9 @@ pub(crate) fn parse(
             unit.ts_ms = fallback;
         }
     }
+    for e in &mut log.events {
+        e.fallback_time(fallback);
+    }
     if resumed && let Some(old) = previous {
         if s.title != old.title
             || s.native_id != old.native_id
@@ -546,10 +644,13 @@ pub(crate) fn parse(
             s.first_ms = s.first_ms.min(u.ts_ms);
             s.last_ms = s.last_ms.max(u.ts_ms);
         }
-        Ok(Update::Append(log.units))
     } else {
         s.first_ms = log.units.iter().map(|u| u.ts_ms).min().unwrap_or(ms);
         s.last_ms = log.units.iter().map(|u| u.ts_ms).max().unwrap_or(ms);
-        Ok(Update::Replace(log.units))
     }
+    Ok(Update {
+        append: resumed,
+        units: log.units,
+        events: log.events,
+    })
 }
