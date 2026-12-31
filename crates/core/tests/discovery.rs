@@ -212,6 +212,13 @@ fn retrieval_marks_scope_and_prefers_dialogue_over_compaction_and_tool_lists() -
     assert_eq!(child["coverage"], "all_terms");
     assert_eq!(child["hits"][0]["subagent"], true);
     assert!(child["hits"][0]["parent"].is_string());
+    let child_id = &child["hits"][0]["session"];
+    let mut pinned = json!({"query":"spoke tension","session":child_id,"packing":"compact"});
+    let hidden = r.call(&ctx, Tool::Retrieve, pinned.clone())?;
+    assert_eq!(hidden["hits"], json!([]));
+    pinned["subagents"] = true.into();
+    let visible = r.call(&ctx, Tool::Retrieve, pinned)?;
+    assert_eq!(visible["hits"][0]["session"], *child_id);
     Ok(())
 }
 

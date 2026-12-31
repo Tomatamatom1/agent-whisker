@@ -192,6 +192,12 @@ impl Tool {
                     "One question or keywords. Mix Chinese and English freely. Double quotes require adjacent words or literal Chinese text.",
                 );
                 props["corpus"] = choices(&["all", "library", "sessions"]);
+                props["session"] = session.clone();
+                props["cwd"] = text(
+                    "Absolute working directory and descendants. Restricts retrieval to sessions.",
+                );
+                props["packing"] = choices(&["ranked", "balanced", "compact"]);
+                props["packing"]["description"] = "Session quotes. Ranked fills in order. Balanced favors intact exchanges and later reports under pressure. Compact seeks the smallest set for a decision and a later report. Check the quotes yourself.".into();
                 props["evidence"] = flag(
                     "Experimental session context. Include relevant question/answer pairs and possible changes with separate source offsets. These are leads, not verified conclusions.",
                 );
@@ -317,6 +323,12 @@ impl Tool {
         if self == Tool::SessionFailures && args.get("context").is_none() {
             args["context"] = 3.into();
         }
+        if self == Tool::Retrieve
+            && matches!(args["packing"].as_str(), Some("balanced" | "compact"))
+        {
+            ensure!(args["evidence"] != false, "packing requires evidence");
+            args["evidence"] = true.into();
+        }
         let args: Args = serde_json::from_value(args)?;
         ensure!(
             args.queries.len()
@@ -402,6 +414,8 @@ pub(crate) struct Args {
     pub corpus: Option<String>,
     #[serde(skip_serializing)]
     pub evidence: bool,
+    #[serde(skip_serializing)]
+    pub packing: Option<String>,
     #[serde(skip_serializing)]
     pub windows: bool,
     #[serde(skip_serializing)]

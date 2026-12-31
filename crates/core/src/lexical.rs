@@ -99,6 +99,22 @@ fn query_token(raw: &str) -> String {
     }
 }
 
+// Use the same question boundaries and word forms for short comparisons
+// between an exchange and its possible follow-ups, without parsing a query.
+pub(crate) fn context_terms(text: &str) -> impl Iterator<Item = String> + '_ {
+    query_words(text, false)
+        .filter(|w| {
+            if han::starts(w) {
+                w.chars().nth(1).is_some()
+            } else {
+                w.len() >= 4
+            }
+        })
+        .map(query_token)
+        .filter(|w| !STOP.contains(&w.as_str()))
+        .map(|w| stem(&w).into_owned())
+}
+
 fn split_identifier(word: &str, mut emit: impl FnMut(&str)) {
     let mut start = 0;
     let bytes = word.as_bytes();

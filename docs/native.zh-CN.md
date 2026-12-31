@@ -23,7 +23,7 @@
 
 数据库仅在初始化时创建。符合 [DuckDB 的进程并发模型](https://www.duckdb.org/docs/current/connect/concurrency)，Unix 上的 `service run` 独占读写连接，其他进程通过权限为 0600 的 `run/db.sock` 提交类型固定的请求。只有命令行能提交写操作。读取走独立连接，查询版本号和取回正文共用同一次事务。提交时原地更新数据与版本号。失败的事务回滚。客户端空闲时不持有数据库锁。没有服务时仍可单独运行命令。
 
-服务为 grep 和按文件名检索会话的扫描请求分配独立的读取连接和有上限的队列。标准输入输出端也将扫描与普通请求分开处理。后发的请求可能先完成，请按 JSON-RPC ID 匹配回复。扫描按互不重叠的条目编号范围读取，按展示顺序保留优先级最高的结果。数量限制只影响返回的行数，计数仍覆盖所有可见命中。
+服务为 grep 和按文件名检索会话的扫描请求分配独立的读取连接和有上限的队列。在标准输入输出端，扫描和可能需要 Jev 复核的请求各有一个工作线程，各自最多排队八个请求。只含工单号的检索和其他不符合复核条件的普通检索不进入这两个队列。后发的请求可能先完成，请按 JSON-RPC ID 匹配回复。扫描按互不重叠的条目编号范围读取，按展示顺序保留优先级最高的结果。数量限制只影响返回的行数，计数仍覆盖所有可见命中。
 
 发送带原始 `requestId` 的 `notifications/cancelled` 可取消正在排队或执行的 grep。读取线程分批检查取消信号，本机套接字报告客户端断开时也会停止对应的扫描。写入仍由采集进程提交或回滚。
 
@@ -56,6 +56,7 @@
 [检索模块](../crates/core/src/query/retrieve.rs)只刷新一次读取快照。文档与会话在各自可见范围内排序，再通过[滑动窗口](../crates/core/src/lexical/window.rs)统一比较两类正文的加权词项覆盖率。原词优先于同词干变体，同分时优先选择较短的跨度。自动摘要、工具名清单、助手报告里逐字复述工具查询参数的内容会降低优先级。询问决策原因时，会优先在最相关引文之后补充原始对话。仅标题命中不能作为依据。引号内的词需要顺序相邻。含数字、下划线、加号或井号的词在规范化后必须命中。明确写出的工单编号还须在引文中出现。两类来源的词项覆盖相同时，优先在前面展示两类。忽略空白和大小写后，引文与相邻对话都相同的只保留一份。
 
 - `corpus` 可以选 `all`、`library` 或 `sessions`。默认搜索可见文档和主会话对话，排除自动通知。`project` 同时限制两类来源。指定 `role`、`harness`、`subagents`、`since` 或 `until` 后只检索会话。`subagents: true` 纳入子会话，命中时返回 `subagent: true` 和已知的 `parent`。用 `include_notices: true` 查询对话和父会话收到的报告，用 `role: "all"` 还可纳入工具调用。这两个选项都只检索会话。可用 `searched.subagents` 和 `searched.notices` 核对实际范围。`except_session` 跳过指定会话。
+- `session` 接受库内编号或唯一的原始会话编号。MCP 的 `cwd` 按绝对路径选择目录和子目录，不能与 `project` 共用。这两个筛选参数都会把检索范围限定在会话内，与其他条件取交集。指定子会话编号也须显式开启 `subagents: true`。CLI 的全局 `--cwd` 设置工作目录，配合 `--project` 限定项目。
 - `generation` 标识已发布的快照。`searched` 给出范围内的来源数量。`synced` 可用时给出会话同步时间。文档引文用 `doc`、`chunk` 和 UTF-8 字节半开区间 `[start,end)` 定位。`docs` 提供来源和 `version`。会话用 `session`、`at`、`offset`、`who` 和 `time` 定位。可选的 `context` 来自同一会话，遵守同样的筛选条件。
 - 寻找相邻对话时可以跳过最多八条工具事件。检查下一条用户消息里常见的中英文纠正用语，仍可能遗漏后续决定。使用前请比对发言人、日期和当前资料。
 - 中文问题可从相邻列表或相关段落补全规则。若靠前的引文提到具体错误标识符或另一种表述，最多再补一条同文档内含有相同文字的引文。`related_by` 标出共有文字。这条引文本身也必须命中原查询。
@@ -64,7 +65,7 @@
 
 ## 会话证据实验
 
-下列选项默认关闭，可在一次调用中组合使用。它们共享同一读取快照，遵守已有项目、时间、角色和来源限制，不向集合写入数据。引用仍以入库时脱敏、裁剪后的留存正文为准。
+命令行与标准 MCP 配置默认关闭下列选项，可在一次调用中组合使用。它们共享同一读取快照，遵守已有项目、时间、角色和来源限制，不向集合写入数据。引用仍以入库时脱敏、裁剪后的留存正文为准。
 
 - `evidence` 在会话命中的 `context` 中加入独立定位的引文。`relation` 的 `possible_answer` 或 `possible_change` 等值表示可能的关联，判断旧决定是否已被推翻前应核对作用范围。会话 ID 取自父命中，每段引文有独立的 `at`、UTF-8 字节 `offset`、`who` 和 `time`。同一条消息内的更正可与主引文共用 `at`。前两条命中若包含用户请求，还可从之后 384 个位置内的最多 96 条短对话中找相关问题与短答。可能漏掉同义改写，也可能混入相近话题。
 - `context_limited` 表示整组上下文超出预算。有余量时，`context_at` 列出可以通过 `session_read` 回读的位置。`cut` 为 `retained` 表示入库时已裁剪，回读不能恢复丢失的原文。
@@ -77,6 +78,22 @@
 python3 -I -B scripts/bench-evidence.py --binary target/release/agent-whisker
 ```
 
+### 按字节预算选择证据
+
+`packing` 可选 `ranked`（命令行和标准 MCP 默认）、`balanced`（evidence 和 Jev 配置默认）或 `compact`（显式选择）。后两种会开启 `evidence: true`。单独传 `evidence: false` 即可恢复按原排序选择。均衡模式仅在空间不足且证据评分提高时换组。紧凑模式在空间充足时也会尝试缩短返回结果。问答没有后续进展时，保留均衡模式的上下文。`budget_limited` 表示遇到字节限制，因此紧凑模式没有这个标记时也可能省略部分材料。
+
+[选择器](../crates/core/src/query/retrieve/packing.rs)在同一份读取快照中使用原候选列表。它仅处理单个主会话，首条需覆盖全部有效查询词且未因预算丢失上下文。混合来源、通知和子会话保留原排序策略。首组、已完整展示且识别出的更正和直接问答固定保留。最多 12 组，固定首组后至多检查 2,048 个组合。成本计入 UTF-8 JSON 转义、分隔符和元数据。选中的组按原排序展示，引文保留原字节及出处。
+
+评分优先考虑最近的更正、直接问答、其他更正，以及在答复和更正之后出现的进展。英文词干和中文词对用来识别旁支话题。证据同分时，均衡模式优先保留原排名靠前的内容，紧凑模式优先节约字节。不同任务可能用相同的词，进展也可能没有验证结论。评分规则下的精确最优无法保证语义判断正确。Jev 复核和补充改写仍可能改变最终返回。
+
+[离线对照](../scripts/bench-packing.py)固定首条、候选数量和引文宽度，检索结束后才用标注独立穷举，求出覆盖全部指定原话所需的最少字节。默认忽略首尾空白，每一段引文仍按原位置逐字节核对。`--strict` 还要求保留首尾空白。`--iterations` 检查重试、反转与未完成任务。`--stress` 改变顺序、长度、格式，去掉工单号，改用会话编号限定范围。变体复用了合成题材。
+
+```sh
+python3 -I -B scripts/bench-packing.py --binary target/release/agent-whisker
+python3 -I -B scripts/bench-packing.py --binary target/release/agent-whisker --iterations
+python3 -I -B scripts/bench-packing.py --binary target/release/agent-whisker --stress
+```
+
 可选的[离线评分实验](../scripts/bench-semantic.py)只读固定合成数据和本地模型文件。独立环境需要 NumPy、ONNX Runtime 和 tokenizers 0.22.2。将[固定版本的 multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small/tree/614241f622f53c4eeff9890bdc4f31cfecc418b3) 的 `tokenizer.json` 以及 `model.onnx` 或 `model_qint8_avx512_vnni.onnx` 放在同一目录。脚本会验证文件哈希，对比单句向量、整轮向量和人工改写，再试用一问或两问选句。实验未使用 Spotlight，撰写人工改写时已知题材。
 
 ```sh
@@ -85,7 +102,7 @@ python3 -I -B scripts/bench-semantic.py --binary target/release/agent-whisker --
 
 ## 可选的 Jev 复核
 
-在 stdio 进程的环境中设置 `AGENT_WHISKER_MCP_PROFILE`。默认的 `standard` 保留原有离线行为。`evidence` 和 `jev` 都默认启用 `windows=true` 和 `evidence=true`，单次查询可覆盖。用 `AGENT_WHISKER_MCP_LABEL` 在工具说明中标明资料库，用 `--home /绝对路径 mcp` 固定库路径。改完后重新连接。
+在 stdio 进程的环境中设置 `AGENT_WHISKER_MCP_PROFILE`。默认的 `standard` 保留原有离线行为。`evidence` 和 `jev` 都默认启用 `windows=true`、`evidence=true` 和 `packing=balanced`，单次查询可覆盖。用 `AGENT_WHISKER_MCP_LABEL` 在工具说明中标明资料库，用 `--home /绝对路径 mcp` 固定库路径。改完后重新连接。
 
 仅 `jev` 配置为 `retrieve` 增加默认开启的 `jev` 参数。**主题和候选问句可能带有个人信息。** 敏感查询请关闭。可通过服务环境提供 `TYPESAFE_API_KEY`，也可设置 `AGENT_WHISKER_JEV_AUTH=magpie`，请求时从本机 Magpie 的供应商文件读取已有的 TypeSafe 密钥。Unix 下文件必须仅本人可读写。请求直接发送至 [TypeSafe API](https://api.typesafe.ai/docs) 的固定 HTTPS 地址，不跟随重定向。采集器、命令行检索和其余工具均不调用 Jev。
 

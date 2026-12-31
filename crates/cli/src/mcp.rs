@@ -82,6 +82,7 @@ impl Settings {
             for key in ["windows", "evidence"] {
                 props[key]["default"] = true.into();
             }
+            props["packing"]["default"] = "balanced".into();
             description.push_str(" Session evidence and windows default on. Check original quotes before inferring a decision.");
             if self.reviewer.is_some() {
                 description.push_str(" For unresolved follow-ups, the search topic and short assistant questions may go to TypeSafe Jev. Set jev=false for offline retrieval.");
@@ -107,6 +108,9 @@ impl Server<'_> {
         {
             args.entry("windows").or_insert(true.into());
             args.entry("evidence").or_insert(true.into());
+            if args.get("evidence") == Some(&Value::Bool(true)) {
+                args.entry("packing").or_insert("balanced".into());
+            }
             if let Some(reviewer) = &self.settings.reviewer {
                 let enabled = match args.remove("jev") {
                     None => true,
@@ -218,21 +222,6 @@ impl Server<'_> {
     }
 }
 
-fn scan_call(v: &Value, settings: &Settings) -> bool {
-    let params = &v["params"];
-    v["method"] == "tools/call"
-        && v.get("id").is_some()
-        && params["name"]
-            .as_str()
-            .and_then(Tool::named)
-            .is_some_and(|t| {
-                scans_text(t, &params["arguments"])
-                    || (t == Tool::Retrieve
-                        && settings.reviewer.is_some()
-                        && params["arguments"]["jev"] != false)
-            })
-}
-
 fn write_frame(reply: &Value) -> Result<()> {
     let mut frame = serde_json::to_vec(reply)?;
     frame.push(b'\n');
@@ -242,17 +231,39 @@ fn write_frame(reply: &Value) -> Result<()> {
     Ok(())
 }
 
-struct Scan {
+struct Job {
     request: Value,
     cancelled: Arc<Cancellation>,
 }
 
-fn read_frames(
-    store: &Store,
-    ctx: &Context,
-    settings: &Settings,
-    scans: mpsc::SyncSender<Scan>,
-) -> Result<()> {
+struct Queues {
+    scans: mpsc::SyncSender<Job>,
+    reviews: Option<mpsc::SyncSender<Job>>,
+}
+
+impl Queues {
+    fn route(&self, v: &Value) -> Option<&mpsc::SyncSender<Job>> {
+        if v["method"] != "tools/call" || v.get("id").is_none() {
+            return None;
+        }
+        let params = &v["params"];
+        let tool = Tool::named(params["name"].as_str()?)?;
+        let args = &params["arguments"];
+        if scans_text(tool, args) {
+            return Some(&self.scans);
+        }
+        if tool == Tool::Retrieve
+            && self.reviews.is_some()
+            && args["jev"] != false
+            && jev::topic(args).is_some()
+        {
+            return self.reviews.as_ref();
+        }
+        None
+    }
+}
+
+fn read_frames(store: &Store, ctx: &Context, settings: &Settings, queues: Queues) -> Result<()> {
     let mut input = io::stdin().lock();
     let mut server = Server {
         client: Client::new(store),
@@ -291,24 +302,26 @@ fn read_frames(
                     }
                     continue;
                 }
-                Ok(v) if server.initialized && scan_call(&v, settings) => {
+                Ok(v) => {
+                    let Some(queue) = queues.route(&v).filter(|_| server.initialized) else {
+                        if let Some(reply) = server.request(v, None) {
+                            write_frame(&reply)?;
+                        }
+                        continue;
+                    };
                     pending.retain(|(_, flag)| flag.strong_count() > 0);
                     let cancelled = Arc::new(Cancellation::default());
                     pending.push((v["id"].clone(), Arc::downgrade(&cancelled)));
-                    match scans.try_send(Scan {
+                    match queue.try_send(Job {
                         request: v,
                         cancelled,
                     }) {
                         Ok(()) => continue,
                         Err(
                             mpsc::TrySendError::Full(scan) | mpsc::TrySendError::Disconnected(scan),
-                        ) => failure(&scan.request["id"], -32001, "Scan queue unavailable"),
+                        ) => failure(&scan.request["id"], -32001, "Worker queue unavailable"),
                     }
                 }
-                Ok(v) => match server.request(v, None) {
-                    Some(reply) => reply,
-                    None => continue,
-                },
                 Err(_) => failure(&Value::Null, -32700, "Parse error"),
             }
         };
@@ -320,30 +333,39 @@ fn read_frames(
 pub fn serve(store: &Store, ctx: &Context) -> Result<()> {
     let settings = Settings::load()?;
     thread::scope(|scope| {
-        let (scans, requests) = mpsc::sync_channel(8);
-        // Match replies by JSON-RPC id. Only lock stdout for a complete frame.
-        let worker = scope.spawn(|| -> Result<()> {
-            let mut server = Server {
-                client: Client::new(store),
-                context: ctx,
-                settings: &settings,
-                initialized: true,
-            };
-            for Scan { request, cancelled } in requests {
-                if cancelled.stopped() {
-                    continue;
+        let settings = &settings;
+        let spawn = || {
+            let (tx, requests) = mpsc::sync_channel(8);
+            let worker = scope.spawn(move || -> Result<()> {
+                let mut server = Server {
+                    client: Client::new(store),
+                    context: ctx,
+                    settings,
+                    initialized: true,
+                };
+                for Job { request, cancelled } in requests {
+                    if cancelled.stopped() {
+                        continue;
+                    }
+                    if let Some(reply) = server.request(request, Some(&cancelled))
+                        && !cancelled.stopped()
+                    {
+                        write_frame(&reply)?;
+                    }
                 }
-                if let Some(reply) = server.request(request, Some(&cancelled))
-                    && !cancelled.stopped()
-                {
-                    write_frame(&reply)?;
-                }
-            }
-            Ok(())
-        });
-        read_frames(store, ctx, &settings, scans)?;
-        worker
-            .join()
-            .map_err(|_| anyhow::anyhow!("MCP scan worker failed"))?
+                Ok(())
+            });
+            (tx, worker)
+        };
+        // Match replies by JSON-RPC id. A model wait must not block scans,
+        // and neither worker should delay an ordinary local lookup.
+        let (scans, worker) = spawn();
+        let (reviews, reviewer) = settings.reviewer.as_ref().map(|_| spawn()).unzip();
+        read_frames(store, ctx, settings, Queues { scans, reviews })?;
+        for job in std::iter::once(worker).chain(reviewer) {
+            job.join()
+                .map_err(|_| anyhow::anyhow!("MCP worker failed"))??;
+        }
+        Ok(())
     })
 }

@@ -1,0 +1,24 @@
+{"topic":"图像缩放","question":"缩略图要按最长边缩到几像素？","answer":"最长边六百四十，别裁剪。","outcome":"三张横图和三张竖图尺寸都符合要求，边缘完整。","other":"网页的收藏图标也换成方形吗？","extra":"刚才通过的是图标检查，色彩还原没有偏差。"}
+{"topic":"定期导出","question":"周报需要自动存到网盘吗？","answer":"不要，周五拷贝到本机的资料夹。","outcome":"周五定时任务在本机生成了文件。网络请求数为零。","other":"上个月的报表需补一个说明页吗？","extra":"说明页已校验通过，但网盘账户已经注销。"}
+{"topic":"批量改名","question":"重复的文件名应当覆盖吗？","answer":"同名的在末尾加编号。","outcome":"改名完成，原始文件总数和最终文件总数一致。","other":"旧目录是否需要归档？","extra":"迁移前的备份校验通过。"}
+{"topic":"拼写检查","question":"要为每种缩写单独加词典吗？","answer":"把项目缩写收进单独的词表。","outcome":"缩写仍有两条误报，检查失败。","other":"界面中的警告用橙色吗？","extra":"提示颜色已经生效，只有样式改过了。"}
+{"topic":"付款提醒","question":"要提前几个工作日提醒？","answer":"提前两个工作日。","outcome":"已验证三个跨周末样例，提醒都在规定的工作日。","other":"收款记录的标题要更新吗？","extra":"收款记录同步失败，这不涉及提醒。"}
+{"topic":"照片定位","question":"导出照片时要抹掉地址吗？","answer":"去掉经纬度，时间保留。","outcome":"抽查五张样片，没有任何位置标签，拍摄时间还在。","other":"还需要生成预览图吗？","extra":"预览图生成通过了，封面仍沿用旧版。"}
+{"topic":"听书断点","question":"切到手机后要从头听吗？","answer":"从上次停止的位置继续。","outcome":"切换了四次，播放都从上次中断位置开始。","other":"需要把书架按作者排序吗？","extra":"书架排序已完成验证。"}
+{"topic":"邮件过滤","question":"带附件的通知也要归到一边吗？","answer":"只移动不带附件的。","outcome":"复测失败，有附件的一封也被错误移动。","other":"通知角标的数字要隐藏吗？","extra":"角标颜色校验通过，灰度模式也能显示。"}
+{"topic":"录音清理","question":"需要把头尾的安静部分剪掉吗？","answer":"开头保留半秒，结尾保留一秒。","outcome":"重放以后开头和结尾的停顿都符合指定长度。","other":"要把文件格式也改成无损吗？","extra":"格式转换已验证，解码器可以打开。"}
+{"topic":"房间传感器","question":"温度超过多少度要开风扇？","answer":"二十八度，夜间不自动开。","outcome":"按阈值重跑，白天触发、夜间保持关闭。","other":"要把传感器卡片换个位置吗？","extra":"位置调整失败，卡片仍在同一行。"}
+{"topic":"静态资源缓存","question":"升级时保留旧版的离线包吗？","answer":"替换成功后再删旧包。","outcome":"实际断网升级失败，旧包仍然可用。","other":"旧版的图标要一起更新吗？","extra":"已确认新图标正常显示。"}
+{"topic":"夜班轮换","question":"允许连续两天安排夜班吗？","answer":"不允许，中间要空一天。","outcome":"四周排班的相邻夜班交集为空。","other":"节假日要改用特殊背景吗？","extra":"节假日的配色校验通过。"}
+{"topic":"仪表盘时区","question":"横坐标沿用协调世界时吗？","answer":"跟随访客的设备设置。","outcome":"夏令时前后各取一天，坐标都与设备时间一致。","other":"默认的曲线宽度需要缩小吗？","extra":"线宽已经生效，只有图表样式发生变化。"}
+{"topic":"出库扫描","question":"扫到两次同一个条码要计两件吗？","answer":"同一箱只记第一次。","outcome":"相同条码连扫五次只增加了一箱。","other":"纸箱标签需要加大字号吗？","extra":"标签机测试失败，打印头需要清洁。"}
+{"topic":"灯光场景","question":"观众进场后还需要保留工作灯吗？","answer":"留右边的，左边关掉。","outcome":"开关状态检查通过，右侧保持亮起。","other":"天花板灯带也要变色吗？","extra":"灯带已验证能独立控制。"}
+{"topic":"字幕换行","question":"单行超过十六个字再折行吗？","answer":"优先在标点处换行。","outcome":"带引号的那段仍拆开了词组，未达到目标。","other":"字号要在大屏幕上调大吗？","extra":"大屏字体缩放实测正常。"}
+{"topic":"queue drain","question":"Should the worker discard pending items on exit?","answer":"Finish the current batch and persist the rest.","outcome":"Restart recovered all six pending jobs. No duplicate jobs were observed.","other":"Should we change the progress color?","extra":"The contrast check passed for dark mode."}
+{"topic":"attachment preview","question":"May the browser render files from unknown senders automatically?","answer":"Ask me first every time.","outcome":"The safety prompt appeared on both trials. Rendering stayed blocked until confirmation.","other":"Should attachment names be shorter?","extra":"Name truncation passed on small screens."}
+{"topic":"receipt labels","question":"Should the index show the original currency?","answer":"Keep the original currency and the converted total.","outcome":"Two archived receipts still showed only the total. The change failed verification.","other":"Do we also need thumbnails?","extra":"Thumbnail generation passed on every file."}
+{"topic":"subtitle offset","question":"Do we shift the video stream too?","answer":"Move only the captions by half a second.","outcome":"Playback matched the reference timestamps at the start and end.","other":"Should we embed a poster frame?","extra":"The poster frame was verified separately."}
+{"topic":"camera export","question":"Do we bake the lens distortion into the render?","answer":"Keep the straight image and save coefficients.","outcome":"The coefficient file is present. The exported plate contains no warp.","other":"Do you want a contact sheet?","extra":"The sheet passed the format check."}
+{"topic":"log rotation","question":"Should logs roll over every hour or every day?","answer":"At midnight in the machine time zone.","outcome":"The active file rolled exactly at local midnight after the restart.","other":"Should we rename the service too?","extra":"The rename failed on one host."}
+{"topic":"button shortcut","question":"Should Return send while composing text?","answer":"Send only after composition ends.","outcome":"The IME test failed, pressing Return still submits partial text.","other":"Change the icon on the button too?","extra":"The icon passed visual review."}
+{"topic":"mail search","question":"Should archived messages appear by default?","answer":"Include them unless I exclude archives.","outcome":"Both archived samples appeared in the unfiltered list.","other":"Should the sidebar show unread counts?","extra":"Unread badges worked in the verified build."}

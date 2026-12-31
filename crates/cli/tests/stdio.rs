@@ -226,6 +226,25 @@ fn cli_and_mcp_agree_on_hits_and_legacy_home_is_never_converted_in_place() {
     );
     assert_eq!(expected["hits"], value["hits"]);
     let hit = &value["hits"][0];
+    let scoped = cli(
+        root,
+        &[
+            "retrieve",
+            "wet lube",
+            "--packing",
+            "compact",
+            "--session",
+            hit["session"].as_str().unwrap(),
+        ],
+    );
+    assert_eq!(scoped["searched"]["sessions"], 1);
+    assert_eq!(
+        scoped,
+        c.call(
+            "retrieve",
+            json!({"query":"wet lube","packing":"compact","session":hit["session"]})
+        )
+    );
     let entry = c.call(
         "session_read",
         json!({"session":hit["session"],"at":hit["at"]}),
@@ -280,11 +299,27 @@ fn a_pending_grep_does_not_block_the_same_mcp_connection() {
             }
         }
     };
-    let mut c = Client::new(root);
+    let mut c = Client::with_profile(root, "jev");
     c.rpc("initialize", json!({}));
     // Hold the first reply until the other request finishes, independent of machine speed.
     c.send(r#"{"jsonrpc":"2.0","id":"slow","method":"tools/call","params":{"name":"library_grep","arguments":{"pattern":"rank"}}}"#);
     let mut slow = accept();
+    c.send(r#"{"jsonrpc":"2.0","id":"review","method":"tools/call","params":{"name":"retrieve","arguments":{"query":"coffee filters"}}}"#);
+    let mut review = accept();
+    // A ticket has no topic for Jev. Both the scan and the potential review
+    // are still outstanding and must not delay it.
+    c.send(r#"{"jsonrpc":"2.0","id":"ticket","method":"tools/call","params":{"name":"retrieve","arguments":{"query":"ABC_123"}}}"#);
+    accept().write_all(br#"{"Ok":{"hits":[]}}"#).unwrap();
+    let ticket = c.receive();
+    assert_eq!(ticket["id"], "ticket");
+    assert_eq!(ticket["result"]["isError"], false);
+    review
+        .write_all(br#"{"Ok":{"packet":{"hits":[]},"pairs":[]}}"#)
+        .unwrap();
+    drop(review);
+    let reply = c.receive();
+    assert_eq!(reply["id"], "review");
+    assert_eq!(reply["result"]["isError"], false);
     c.send(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"session_search"}}"#);
     accept().write_all(br#"{"Ok":{"sessions":[]}}"#).unwrap();
     let fast = c.receive();
@@ -527,6 +562,14 @@ fn jev_is_an_operator_choice_and_without_a_key_stays_local() {
         client.rpc("initialize", json!({}));
         let defs = client.rpc("tools/list", json!({}));
         let tool = &defs["result"]["tools"][0];
+        assert_eq!(
+            tool["inputSchema"]["properties"]["packing"]["default"],
+            if profile == "standard" {
+                Value::Null
+            } else {
+                json!("balanced")
+            }
+        );
         assert_eq!(tool["annotations"]["openWorldHint"], profile == "jev");
         assert_eq!(
             tool["inputSchema"]["properties"].get("jev").is_some(),

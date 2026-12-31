@@ -108,10 +108,13 @@ export AGENT_WHISKER_HOME="$(mktemp -d)"
 
 ```sh
 "$aw" retrieve "发票导出最后在哪跑" --corpus sessions --evidence --json
+"$aw" retrieve "发票导出" --session "$SESSION_ID" --packing compact --max-bytes 3072 --json
 "$aw" retrieve "Where does photo sorting run now?" --rephrase "整理照片" --windows --evidence --json
 ```
 
 MCP 参数为 `evidence: true`、`windows: true` 和 `rephrase: "整理照片"`。前两项分别补充问答与更正线索、比较长消息内的相邻段落。第三项由调用方给出另一种说法，只补充有余量的会话结果。使用前请核对说话人、时间和[关联范围](docs/native.zh-CN.md#会话证据实验)。
+
+用 `session` 锁定一个会话，或用 MCP 的 `cwd` 指定绝对目录及其子目录。`evidence` 和 `jev` 配置默认用 `packing: "balanced"`，空间不足时尽量把问答和后续进展放在一起。想省去额外上下文可以用 `"compact"`，按原排序依次选取可用 `"ranked"`。首条引文保持不变，后来的消息可能讲的是另一件事。
 
 在 MCP 服务的环境里设置 `AGENT_WHISKER_MCP_PROFILE=evidence` 可默认开启两项本地增强。可选的 `jev` 配置还允许 `retrieve` 把短检索主题和最多六条候选助手追问发给 TypeSafe，其中可能包含私密内容。请按资料库单独开启。敏感查询传 `jev: false` 可全程离线。详见[凭据、过滤与回退](docs/native.zh-CN.md#可选的-jev-复核)。所有配置下，命令行检索和采集都保持离线。
 

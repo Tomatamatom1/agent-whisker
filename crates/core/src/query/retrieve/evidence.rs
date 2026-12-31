@@ -10,7 +10,7 @@ use anyhow::Result;
 use regex::Regex;
 use std::{collections::HashSet, ops::Range, sync::LazyLock};
 
-static CHANGE: LazyLock<Regex> = LazyLock::new(|| {
+pub(super) static CHANGE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?i)作废|作廢|撤回|撤销|取消|改为|改成|更正|先搁|先擱|不走这条|别做了|打住|",
         r"\b(?:correction|cancelled|canceled|withdrawn|superseded|retracted|scratch that|no longer applies)\b"

@@ -84,7 +84,9 @@ pub fn tool_args(m: &ArgMatches, tool: Tool) -> Value {
         .as_object()
         .unwrap()
     {
-        if !m.contains_id(key) {
+        // The global --cwd already supplies the project context for retrieve.
+        // Keep mixed document retrieval when a CLI caller changes directory.
+        if !m.contains_id(key) || (tool == Tool::Retrieve && key == "cwd") {
             continue;
         }
         args[key] = match spec["type"].as_str() {

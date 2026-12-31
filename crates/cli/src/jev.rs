@@ -37,7 +37,9 @@ fn plain(text: &str) -> bool {
 }
 
 pub fn topic(args: &Value) -> Option<String> {
-    if args["evidence"] != true
+    // The Jev profile defaults evidence on. The stdio dispatcher also calls
+    // this filter before the defaults have been added.
+    if args.get("evidence").is_some_and(|v| v != true)
         || args["corpus"] == "library"
         || args.get("rephrase").is_some()
         || args["include_notices"] == true

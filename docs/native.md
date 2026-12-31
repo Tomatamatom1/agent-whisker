@@ -23,7 +23,7 @@ The design borrows three practices from Nana. A feature has one responsible modu
 
 Initialization creates the database once. Following [DuckDB's process concurrency model](https://www.duckdb.org/docs/current/connect/concurrency), `service run` owns the read-write database on Unix. Clients send typed operations over the private `run/db.sock` socket with mode 0600. Only the CLI submits writes. Reads use a separate connection and check the generation in the transaction that fetches the text. Each commit updates data and generation in place. Failed transactions roll back. Idle clients hold no database lock. Standalone commands also work when the service is off.
 
-The service gives grep and session file scans a separate reader with a bounded queue. The stdio server also separates scans from ordinary requests. Match replies by JSON-RPC ID because a later lookup may finish first. Scans read disjoint ranges of unit IDs and retain the highest-priority rows in display order. Limits affect returned rows only. Counts still include every visible match.
+The service gives grep and session file scans a separate reader with a bounded queue. The stdio server gives scans and possible Jev reviews separate workers with up to eight waiting calls each. Ticket-only lookups and other ineligible requests bypass both queues. Match replies by JSON-RPC ID because a later lookup may finish first. Scans read disjoint ranges of unit IDs and retain the highest-priority rows in display order. Limits affect returned rows only. Counts still include every visible match.
 
 Send `notifications/cancelled` with the original `requestId` to drop a queued or running grep. The reader checks between batches of work. A disconnected client can also release its scan when the local socket reports disconnection. Writes always finish or roll back through the collector.
 
@@ -56,6 +56,7 @@ With `library_catalog` and `count_by` set to `folder` or `both`, `limit` applies
 [Retrieval](../crates/core/src/query/retrieve.rs) refreshes the reader once. Each corpus ranks its own visible candidates. A [moving window](../crates/core/src/lexical/window.rs) compares weighted term coverage in retained text across both corpora, preferring exact forms over shared stems and shorter spans on ties. Generated summaries, tool inventories and assistant reports that reproduce query arguments receive lower priority. For questions about reasons, a related user exchange can follow the strongest evidence. Headings alone cannot establish a match. Quoted words must occur in order. Words containing digits, underscores, plus or hash signs act as required keys after normalization. A specific issue number also has to appear in the quote. Equally complete matches from both collections go near the top. Identical excerpts with the same context collapse after whitespace and case normalization.
 
 - `corpus` accepts `all`, `library` or `sessions`. The default searches visible documents and main-session dialogue, excluding automated notices. `project` limits both collections. `role`, `harness`, `subagents`, `since` and `until` imply sessions only. Set `subagents: true` to include child sessions. Child hits carry `subagent: true` and, when known, `parent`. Use `include_notices: true` for dialogue and reports received in a parent session, or `role: "all"` for tools as well. Both select sessions only. Check `searched.subagents` and `searched.notices` for the applied scope. `except_session` skips the specified session.
+- `session` accepts an indexed ID or an unambiguous native ID. MCP `cwd` selects a directory tree by absolute path and conflicts with `project`. Both filters narrow the search to sessions and intersect with all other filters. Selecting an ID still requires `subagents: true` for a child. The CLI global `--cwd` sets working directory context. Use `--project` to search that project.
 - `generation` identifies the published snapshot. `searched` counts sources in scope. `synced` is the session sync timestamp when available. Document quotes use `doc`, `chunk` and a half-open UTF-8 byte range `[start,end)`. `docs` supplies the source and `version`. Session quotes use `session`, `at`, `offset`, `who` and `time`. Optional `context` entries share the session and respect all filters.
 - The reader can skip up to eight intervening tool events to find adjacent dialogue. It looks for common English and Chinese correction cues in the following user message. This heuristic can miss later decisions. Compare speakers, dates and current sources before acting.
 - For Chinese questions, a nearby list or related passage can complete a rule. At most one supporting quote may follow an error identifier or alternate wording already visible in a top quote. `related_by` gives the shared text. The second passage must also match the original query in the same document.
@@ -64,7 +65,7 @@ With `library_catalog` and `count_by` set to `folder` or `both`, `limit` applies
 
 ## Session evidence experiments
 
-All options below are off by default. They share one read snapshot and keep existing project, time, role and source filters. A call can combine them. Nothing is written to the collection. Quoted bytes belong to retained entries and remain subject to their original redaction and clipping.
+The CLI and standard MCP profile leave these options off by default. They share one read snapshot and keep existing project, time, role and source filters. A call can combine them. Nothing is written to the collection. Quoted bytes belong to retained entries and remain subject to their original redaction and clipping.
 
 - `evidence` adds separately located quotes under a session hit's `context`. A `relation` such as `possible_answer` or `possible_change` describes a candidate connection. Check its actual scope before treating a decision as superseded. The parent supplies the session ID. Each quote has its own `at`, UTF-8 `offset`, `who` and `time`. A change in the same entry can share `at` with the hit. The first two hits may also bring back a later question and short answer for a matching user request. That search checks up to 96 short dialogue entries in the next 384 positions. It can miss a paraphrase or associate a nearby topic incorrectly.
 - `context_limited` means the group did not fit the byte budget. Where space permits, `context_at` lists the positions to inspect with `session_read`. A `cut` value of `retained` means the entry itself was clipped during collection. Reading it again cannot recover missing original text.
@@ -77,6 +78,22 @@ Run [the evidence benchmark](../scripts/bench-evidence.py) against a release bin
 python3 -I -B scripts/bench-evidence.py --binary target/release/agent-whisker
 ```
 
+### Fitting evidence into a byte budget
+
+`packing` accepts `ranked` (CLI and standard MCP), `balanced` (evidence and Jev profiles) or `compact` (explicit). The latter two imply `evidence: true`. Setting `evidence: false` alone restores ranked selection. Balanced changes the selection only under byte pressure and only for a higher evidence score. Compact also tries to shorten an uncapped result. Unresolved exchanges retain balanced context. `budget_limited` describes byte pressure, so a compact result may omit material without this flag.
+
+The [selector](../crates/core/src/query/retrieve/packing.rs) uses one candidate list from the original snapshot. It requires a single main conversation and a full-term first hit with its context intact. Mixed sources, notices and child hits retain ranked selection. The first group, identified corrections and direct exchanges already shown intact remain fixed. The search tries every feasible subset of up to 12 groups including the anchor (at most 2,048 combinations). Costs include escaped UTF-8 JSON, delimiters and metadata. The order of selected groups and the bytes at their source offsets are unchanged.
+
+The score prioritizes recent changes, direct exchanges, additional changes and reports following the answer and changes. English stems and Chinese pairs help distinguish side questions. Balanced breaks evidence ties by original rank weight, compact by fewer bytes. These are heuristics. Adjacent tasks can share vocabulary and a status message need not be a test result. Exact optimization of this score does not guarantee that the answer is correct. Review and rephrasing can still affect the final packet.
+
+[Offline comparisons](../scripts/bench-packing.py) hold the first quote, candidate width and excerpt sizes fixed. A second enumeration uses labels after retrieval to find the minimum bytes that cover every required entry. The normal score ignores edge whitespace and checks each returned byte against the source. Use `--strict` to require edge whitespace too. `--iterations` exercises retries, reversals and unfinished work. `--stress` changes order, lengths and formatting and uses a session filter instead of ticket IDs. These synthetic variants reuse topics.
+
+```sh
+python3 -I -B scripts/bench-packing.py --binary target/release/agent-whisker
+python3 -I -B scripts/bench-packing.py --binary target/release/agent-whisker --iterations
+python3 -I -B scripts/bench-packing.py --binary target/release/agent-whisker --stress
+```
+
 The optional [offline scoring experiment](../scripts/bench-semantic.py) reads only its fixed synthetic data and local model files. To reproduce it in a separate environment use NumPy, ONNX Runtime and tokenizers 0.22.2. Put `tokenizer.json` and either `model.onnx` or `model_qint8_avx512_vnni.onnx` from the [pinned multilingual-e5-small export](https://huggingface.co/intfloat/multilingual-e5-small/tree/614241f622f53c4eeff9890bdc4f31cfecc418b3) in one directory. The script verifies their hashes. It compares independently embedded utterances, turns and human-written alternatives, then tries one versus two questions for line selection. It does not run Spotlight. Human alternatives were written with the topic in view.
 
 ```sh
@@ -85,7 +102,7 @@ python3 -I -B scripts/bench-semantic.py --binary target/release/agent-whisker --
 
 ## Optional Jev review
 
-Set `AGENT_WHISKER_MCP_PROFILE` on the stdio process. The default `standard` profile keeps the original offline behavior. The `evidence` and `jev` profiles default to `windows=true` and `evidence=true`, both overridable. Set `AGENT_WHISKER_MCP_LABEL` to identify a collection in tool descriptions and pin its path with `--home /absolute/path mcp`. Reconnect after changes.
+Set `AGENT_WHISKER_MCP_PROFILE` on the stdio process. The default `standard` profile keeps the original offline behavior. The `evidence` and `jev` profiles default to `windows=true`, `evidence=true` and `packing=balanced`, all overridable. Set `AGENT_WHISKER_MCP_LABEL` to identify a collection in tool descriptions and pin its path with `--home /absolute/path mcp`. Reconnect after changes.
 
 Only `jev` exposes an extra `retrieve` argument, `jev`, enabled by default. **The topic and candidate questions can contain personal information.** Disable it for sensitive queries. Supply `TYPESAFE_API_KEY` via the server environment. Alternatively, `AGENT_WHISKER_JEV_AUTH=magpie` reads the existing TypeSafe key in the local Magpie providers file at request time. The file must be private on Unix. The request goes directly to the [TypeSafe API](https://api.typesafe.ai/docs) using a fixed HTTPS address, without redirects. The collector, CLI searches and other tools never call Jev.
 

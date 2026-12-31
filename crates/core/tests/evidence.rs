@@ -428,3 +428,98 @@ fn review_obeys_scope_and_keeps_subtitle_offsets() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn retrieve_scopes_are_intersections_and_never_expand_to_documents() -> Result<()> {
+    let f = Logs::new()?;
+    f.log("alpha", &[("user", "FORK_407 只改第一台。")])?;
+    f.log("beta", &[("user", "FORK_407 放到第二台。")])?;
+    f.sync()?;
+    let args =
+        json!({"query":"FORK_407","packing":"balanced","session":"alpha","cwd":f.temp.path()});
+    let p = f.get(args.clone())?;
+    assert_eq!(p["searched"]["sessions"], 1);
+    assert!(p["searched"].get("documents").is_none());
+    assert!(has(&p, "第一台") && !has(&p, "第二台"));
+    for extra in [
+        json!({"except_session":"alpha"}),
+        json!({"session":"missing"}),
+        json!({"cwd":f.temp.path().join("sibling")}),
+        json!({"since":"2023-11-15T00:00:00Z"}),
+    ] {
+        let mut changed = args.clone();
+        changed
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        assert_eq!(f.get(changed)?["hits"], json!([]));
+    }
+    for invalid in [
+        json!({"cwd":"relative"}),
+        json!({"project":true}),
+        json!({"corpus":"library"}),
+        json!({"corpus":"all"}),
+        json!({"packing":"unknown"}),
+        json!({"evidence":false}),
+    ] {
+        let mut changed = args.clone();
+        changed
+            .as_object_mut()
+            .unwrap()
+            .extend(invalid.as_object().unwrap().clone());
+        assert!(f.get(changed).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn compact_preserves_standalone_revisions_and_conflicting_reports() -> Result<()> {
+    let f = Logs::new()?;
+    let turns = [
+        ("user", "DOCK_303 调整导出时间。"),
+        ("assistant", "周五几点开始？"),
+        ("user", "早上八点。"),
+        ("assistant", "收到。"),
+        ("assistant", "DOCK_303 周五早上八点通过。"),
+        ("assistant", "收到。"),
+        ("user", "DOCK_303 更正，周五下午三点。"),
+        ("assistant", "嗯。"),
+        ("assistant", "DOCK_303 正在检查。"),
+        ("assistant", "收到。"),
+        ("assistant", "DOCK_303 复测成功。"),
+        ("assistant", "收到。"),
+        ("assistant", "DOCK_303 最终重跑失败，日志含有 \"🌧\"。"),
+    ];
+    f.log("dock", &turns)?;
+    f.sync()?;
+    let args = json!({"query":"DOCK_303","packing":"compact"});
+    let p = f.get(args.clone())?;
+    let ranked = f.get(json!({"query":"DOCK_303","evidence":true}))?;
+    assert_eq!(p["hits"][0], ranked["hits"][0]);
+    for text in ["早上八点。", "周五几点", "更正", "复测成功", "重跑失败"] {
+        assert!(has(&p, text), "{text}: {p}");
+    }
+    assert!(p["hits"].as_array().unwrap().len() < ranked["hits"].as_array().unwrap().len());
+    for budget in [768, 920, 1024, 1280, 1536, 1900, 2048, 3072] {
+        let mut trial = args.clone();
+        trial["max_bytes"] = budget.into();
+        let p = f.get(trial)?;
+        assert_eq!(has(&p, "早上八点。"), has(&p, "周五几点"));
+        for q in quotes(&p) {
+            let (role, src) = turns[q["at"].as_u64().unwrap() as usize];
+            assert_eq!(role, q["who"]);
+            let start = q["offset"].as_u64().unwrap() as usize;
+            assert!(src[start..].starts_with(q["text"].as_str().unwrap()));
+        }
+    }
+    f.log("another", &[("user", "DOCK_303 另一段记录。")])?;
+    f.sync()?;
+    let both = f.get(json!({"query":"DOCK_303","packing":"compact","limit":12}))?;
+    assert_eq!(both["searched"]["sessions"], 2);
+    assert!(has(&both, "另一段记录"));
+    assert_eq!(
+        both,
+        f.get(json!({"query":"DOCK_303","evidence":true,"limit":12}))?
+    );
+    Ok(())
+}

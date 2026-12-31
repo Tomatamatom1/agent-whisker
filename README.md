@@ -108,10 +108,13 @@ Enable these options per `retrieve` call. They work on existing sessions without
 
 ```sh
 "$aw" retrieve "发票导出最后在哪跑" --corpus sessions --evidence --json
+"$aw" retrieve "发票导出" --session "$SESSION_ID" --packing compact --max-bytes 3072 --json
 "$aw" retrieve "Where does photo sorting run now?" --rephrase "整理照片" --windows --evidence --json
 ```
 
 The MCP arguments are `evidence: true`, `windows: true` and `rephrase: "整理照片"`. The first two add dialogue and possible corrections, and compare adjacent passages within messages. The third fills spare space with session matches for wording supplied by the caller. Check the speakers, dates and [scope of each link](docs/native.md#session-evidence-experiments).
+
+Use `session` to focus on one conversation or MCP `cwd` for an absolute directory and its descendants. The `evidence` and `jev` profiles use `packing: "balanced"` to keep related exchanges and later updates together when space runs short. Try `"compact"` to omit extra context, or `"ranked"` to keep the original order of selection. The first quote stays fixed. A later update may concern a different task.
 
 Set the MCP server environment variable `AGENT_WHISKER_MCP_PROFILE=evidence` for both local enhancements by default. The optional `jev` profile also lets `retrieve` send a short search topic and up to six candidate assistant questions to TypeSafe. This can include private text. Enable it separately for each collection you want to use with the service. Pass `jev: false` to keep a search offline. See [credentials, filters and fallback](docs/native.md#optional-jev-review). CLI searches and collection stay offline in every profile.
 

@@ -1,4 +1,5 @@
 mod evidence;
+mod packing;
 mod windows;
 use super::{
     Args, Context, Notices, Reader, Selection, Tool, View, entry,
@@ -196,6 +197,8 @@ impl View<'_> {
         let raw = args.query.as_deref().context("missing query")?;
         let mut focus = Focus::parse(raw)?;
         let limited = args.harness.is_some()
+            || args.session.is_some()
+            || args.cwd.is_some()
             || args.role.is_some()
             || args.subagents.is_some()
             || args.include_notices
@@ -220,6 +223,9 @@ impl View<'_> {
         );
         if args.project {
             args.scope = Some("project".into());
+        }
+        if args.session.is_some() && args.subagents.is_none() {
+            args.subagents = Some(false);
         }
         let limit = args.limit.unwrap_or(6);
         let bytes = args.max_bytes.unwrap_or(4096);
@@ -319,7 +325,43 @@ impl View<'_> {
             quote_bytes,
             evidence: args.evidence,
         };
-        packet.fill(result, passages, limit, bytes, review)
+        let policy = args.packing.as_deref().unwrap_or("ranked");
+        let consider = policy != "ranked"
+            && args.evidence
+            && limit > 1
+            && matches!(args.role.as_deref(), None | Some("dialogue"))
+            && !args.include_notices
+            && passages
+                .first()
+                .is_some_and(|p| !packet.units[&p.uid].role.is_empty());
+        let initial = consider.then(|| result.clone());
+        let mut lookahead = consider.then(HashMap::new);
+        let ranked = packet.fill(result, &passages, limit, bytes, review, lookahead.as_mut())?;
+        let compact = policy == "compact";
+        if let Some(initial) = initial
+            && (ranked["budget_limited"] == true || compact)
+            && ranked["coverage"] == "all_terms"
+            && ranked["hits"][0]["context_limited"] != true
+        {
+            // Reuse the ranked passages, loaded bodies and original excerpt width.
+            // Neither a second search nor a second model request is needed.
+            let candidates = if ranked["budget_limited"] == true {
+                packet.fill(
+                    initial,
+                    &passages,
+                    limit,
+                    usize::MAX,
+                    None,
+                    lookahead.as_mut(),
+                )?
+            } else {
+                ranked.clone()
+            };
+            if let Some(selected) = packing::select(candidates, &ranked, bytes, compact)? {
+                return Ok(selected);
+            }
+        }
+        Ok(ranked)
     }
 
     fn passage_units(&self, pool: &[Candidate], evidence: bool) -> Result<HashMap<i64, Unit>> {
@@ -542,6 +584,8 @@ struct Packet<'a> {
     evidence: bool,
 }
 
+type Lookahead = HashMap<i64, Vec<(i64, Value)>>;
+
 impl Packet<'_> {
     fn context(&self, uid: i64, seen: &HashSet<i64>) -> Vec<(i64, Value)> {
         let mut context = Vec::new();
@@ -565,10 +609,11 @@ impl Packet<'_> {
     fn fill(
         &self,
         mut result: Value,
-        passages: Vec<Passage>,
+        passages: &[Passage],
         limit: usize,
         bytes: usize,
         mut review: Option<&mut Vec<[Value; 2]>>,
+        mut lookahead: Option<&mut Lookahead>,
     ) -> Result<Value> {
         let mut seen = HashSet::new();
         let mut quotes = HashSet::new();
@@ -606,7 +651,7 @@ impl Packet<'_> {
                 continue;
             }
             let u = &self.units[&p.uid];
-            let mut row = quote(s, &p, u);
+            let mut row = quote(s, p, u);
             let mut context = if s.session() && self.evidence {
                 // Only a complete first match in ordinary main dialogue can
                 // provide options. Never score an alternative or partial hit.
@@ -617,7 +662,21 @@ impl Packet<'_> {
                     } else {
                         None
                     };
-                self.evidence(&p, &seen, count < 2, options)?
+                // Only the first two hits can issue a later-pair query. The
+                // second pass requires an intact first hit, so these lookups
+                // have the same preceding entries in both passes.
+                if count < 2
+                    && let Some(cache) = lookahead.as_deref_mut()
+                {
+                    match cache.entry(p.uid) {
+                        std::collections::hash_map::Entry::Occupied(v) => v.get().clone(),
+                        std::collections::hash_map::Entry::Vacant(v) => {
+                            v.insert(self.evidence(p, &seen, true, options)?).clone()
+                        }
+                    }
+                } else {
+                    self.evidence(p, &seen, count < 2, options)?
+                }
             } else if s.session() {
                 self.context(p.uid, &seen)
             } else {
@@ -653,7 +712,7 @@ impl Packet<'_> {
             next["hits"].as_array_mut().unwrap().push(row);
             // Reserve the truncation flag even when the last quote fills the packet.
             next["budget_limited"] = true.into();
-            if serde_json::to_vec(&next)?.len() > bytes {
+            if bytes != usize::MAX && serde_json::to_vec(&next)?.len() > bytes {
                 capped = true;
                 // Never detach a short answer from the question it qualifies.
                 if self.evidence && !context.is_empty() {
