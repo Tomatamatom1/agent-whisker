@@ -1,181 +1,90 @@
-# agent-whisker
+<div align="center">
 
-[English](README.md) · 简体中文
+<img src=".github/assets/agent-whisker.svg" width="100%" alt="agent-whisker">
 
-在终端或 MCP 客户端里检索文档和编程会话。支持**中文、英文和中英混排**。一个 Rust 可执行文件内嵌 DuckDB，默认离线运行。每条命中都带定位信息，可以回到原文核对。
+**本地检索项目文档和编程会话，随时回看原文。**
+
+[English](README.md) · **简体中文**　 [上手](#快速上手) · [MCP](#接入-mcp) · [指南](docs/usage.zh-CN.md) · [原理](docs/native.zh-CN.md)
+
+[![CI](https://github.com/Tomatamatom1/agent-whisker/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Tomatamatom1/agent-whisker/actions/workflows/ci.yml)　[MIT](LICENSE) · Rust · DuckDB
+
+</div>
+
+**「新编辑器周五到底要不要全量开放？」**
+
+用户先说全量开放，两条消息后又改了主意。一次检索就能从[示例会话](examples/rollout/zh-CN/editor.jsonl)里找回两次答复。
+
+| # | 会话原文 |
+| --- | --- |
+| [`#1`](examples/rollout/zh-CN/editor.jsonl#L2) | *助手*　周五要给所有用户开放吗？ |
+| [`#2`](examples/rollout/zh-CN/editor.jsonl#L3) | *用户*　对，全量开放。 |
+| [`#4`](examples/rollout/zh-CN/editor.jsonl#L5) | *用户*　**更正，周五先开 5%。** 移动端还有闪屏问题。 |
+
+运行 `agent-whisker retrieve SHIP-42 --trace`，就能看到 `#4` 可能是对 `#2` 的更正。你可以回到原会话核对措辞、发言人和上下文。在终端或接入只读 MCP 的助手里，都可以用中文、英文或中英混排检索。
 
 ## 快速上手
 
-需要 Rust 1.91 或更新版本、Cargo 和 C++17 编译器。第一次构建会编译 DuckDB。在仓库根目录运行下面的命令，用合成会话试用。
+从 `main` 分支构建。需要 Rust 1.91 或更新版本、Cargo 和 C++17 编译器。首次构建会编译 DuckDB。已经在用 0.3 的话，请先看[旧版 Node 迁移指南](docs/usage.zh-CN.md#从-03-迁移)。
 
 ```sh
+git clone https://github.com/Tomatamatom1/agent-whisker.git
+cd agent-whisker
 cargo build --release --locked
+sh examples/rollout/demo.sh zh-CN
+```
+
+在输出里找 `#4 user (possible revision of #2)`。[演示脚本](examples/rollout/demo.sh)只读取随仓库提供的示例，退出时会清理临时库。无需 API 密钥或模型。[逐步运行示例](docs/usage.zh-CN.md#重现首页示例) · [安装到 PATH](docs/usage.zh-CN.md#选择程序和资料库)
+
+## 检索自己的资料
+
+在仓库根目录建一个资料库，先用刚下载的项目文档试一次检索。
+
+```sh
 aw="$PWD/target/release/agent-whisker"
-export AGENT_WHISKER_HOME="$(mktemp -d)"
 "$aw" init
-"$aw" ingest evals/library/corpus
-"$aw" search "shell probes"
-"$aw" retrieve "PDF 没有文字层的时候会怎样" --json
-"$aw" sessions sync --harness claude --root tests/fixtures/sessions/claude/projects
-"$aw" sessions search "bicycle chain"
-"$aw" sessions stats --group harness
+"$aw" ingest ./docs
+"$aw" retrieve "Decision 网关"
 ```
 
-示例使用临时目录。要建立自己的库，取消设置 `AGENT_WHISKER_HOME`，或将其设为新的绝对目录。默认位置是 `~/.agent-whisker-duckdb`。在目标目录运行一次 `init`。如果已有旧库，先看[迁移说明](#从-03-迁移)。
-
-## 搜索与阅读
+再选择一个常用工具导入会话。使用 Claude Code、pi 或 DeepSeek Harness 时，把 `codex` 换成 `claude`、`pi` 或 `dsh`。再次执行 `sessions sync` 即可增量读取本机日志。
 
 ```sh
-"$aw" ingest ./runbooks
-"$aw" search '"retry budget"' --json
-"$aw" read "$DOC_ID" --chunk 0 --after 1
-"$aw" grep -F "UPLOAD_RETRY_LIMIT"
-"$aw" sessions sync
-"$aw" sessions search "deployment rollback" --role user --limit 8
-"$aw" sessions read "$SESSION_ID" --at 12 --before 2 --after 2
+"$aw" sessions sync --harness codex
+"$aw" retrieve "部署回滚" --trace
+"$aw" sessions failures --context 2 --trace
 ```
 
-- 用引号把问题作为一个命令行参数传入。多个参数代表不同问法。英文短语加双引号要求单词按顺序相邻。检索支持英文词干和代码标识符拆分，`parseHTTPResponse` 和 `parse_http_response` 可以互相匹配。
-- 中文与代码之间不用加空格。普通查询支持常见简繁字形互搜。用 `“会话文件”` 或 `「會話檔案」` 可要求原文逐字匹配。引文始终保留原始写法。
-- `ingest` 可直接读取 UTF-8 文本和 Markdown。PDF 文字层需要 `pdftotext`，可用 `read --page 2` 读第 2 页。Office 文件、EPUB 和 HTML 使用支持相应格式的本地 `pandoc` 转换。加 `--ocr` 可用 `tesseract` 识别图片中的英文。纯扫描 PDF 需要先补文字层。
-- 用 `project add` 注册项目根目录，通过 `ingest --scope project` 导入限本项目读取的文档。用户文档在各工作目录间共享。排除目录只影响后续导入。新版也会遵守现有的 `.agent-whisker-exclude` 标记。
-- `sessions sync` 采集 Claude Code、Codex、pi 和 DeepSeek Harness 日志。`AGENT_WHISKER_AGENTS` 可限制采集和显示的程序。Antigravity 历史可从旧库转存或从导出的 JSONL 导入。默认只搜索主会话对话。用 `--role all --subagents` 包含工具和子会话。
-- `service run` 在前台持续同步，`nudge` 提醒服务提前检查，`service stop` 停止服务。命令行也能独立工作。`doctor` 检查引用关系，`index repair` 从留存文本重建检索索引。
+默认资料库位于 `~/.agent-whisker-duckdb`。如果要隔离不同项目或私人会话，请在导入前[指定独立资料库](docs/usage.zh-CN.md#选择程序和资料库)。请像保护原始日志一样保护索引。
 
-## 增量更新
+## 接入 MCP
 
-新库默认支持中文。已有 Rust 版数据库只需运行一次 `agent-whisker index upgrade`，直接在原库里用留存文本补齐索引。`index status --json` 中的 `index.han` 表示是否就绪。macOS 升级脚本会自动处理这一步。
-
-重复运行 `ingest` 即可导入变化的文件。文件没有变化时复用原文和索引。只有时间变化时先核对内容哈希。只改标题时更新标题所在段落的索引。原文件始终只读。返回的 `reused`、`updated`、`units` 分别表示复用正文的文件数、元数据变动的文件数、新写入的段落或会话条目数。
-
-在 macOS 和 Linux 上，`service run` 让各客户端共用同一个本机数据库进程。已有原生 launchd 服务的 Mac 可以在源码仓库里运行 `python3 -I -B scripts/upgrade-macos.py`。脚本构建新程序、保留上一版、重新加载服务，并确认数据库文件身份与内容一致性。脚本接受两个可选的位置参数，依次是候选程序路径和用于保留升级前数据库副本的新目录。无需重装各家的客户端插件。已在运行的 MCP 客户端重新连接后就能看到新工具。
-
-## 文件历史、失败记录与分析
-
-```sh
-"$aw" sessions files --file src/main.rs --action edit --project
-"$aw" sessions tools --tool Write --status failed --limit 10
-"$aw" sessions failures --harness codex --context 3
-"$aw" sessions sql "SELECT harness, tool, count(*) AS n FROM failures GROUP BY harness, tool ORDER BY n DESC LIMIT 10"
-"$aw" sessions read "$SESSION_ID" --at 12 --after 3
-```
-
-用返回的 `session` 和 `at` 回看原文。文件历史按时间列出工具请求过的操作，包括失败的尝试。它识别明确的路径参数和补丁文件头，无法推断任意 shell 命令实际改动了哪些文件。只有同一会话里唯一的调用 ID 才能关联结果。找不到对应调用的失败仍会列出。
-
-旧库先运行一次 `agent-whisker index upgrade`。要补回旧调用 ID，可再运行 `agent-whisker sessions link-tools`。它用原始日志逐条核对已留存的工具记录，跳过缺失或不一致的会话，保留原引文位置。大库可能需要几分钟，可用 `--harness` 限制范围。详见[分析表、筛选条件与限制](docs/native.zh-CN.md#会话分析)。
-
-## 归档与恢复原始会话
-
-```sh
-"$aw" sessions archive "$SESSION_ID" --out "$HOME/session.awz"
-"$aw" --home "$HOME/recovered-index" init
-"$aw" --home "$HOME/recovered-index" sessions restore "$HOME/session.awz" --out "$HOME/recovered-logs"
-```
-
-单个会话归档包含已收录的子会话。将会话 ID 换成 `--all` 可选择全部已启用的会话，也可加 `--harness codex`。有改动时先同步。如果所选原始日志缺失或已变化，导出会中止。归档保存**未脱敏、未加密的原始日志**，含成功工具输出等私密数据，请和原件一样妥善保管。默认不在后台归档。
-
-恢复时先校验归档，将日志原样解到新目录，再加入指定库供检索。建议使用新库或没有相同会话的库。已有会话、已遗忘会话和已存在的目标路径都受保护。恢复不会改写客户端的会话目录。遗忘索引中的会话不会删除独立备份和解出的日志。详见[归档格式与恢复限制](docs/native.zh-CN.md#会话归档)。
-
-## MCP
-
-在 stdio 客户端里填写稳定的二进制绝对路径，参数用 `mcp`。各客户端连接同一个库。MCP 只提供只读工具，每次请求读取一份一致快照，不执行任意 SQL。
+把下面的条目加入客户端的 stdio MCP 配置。将 `command` 换成 `echo "$aw"` 打印的绝对路径。客户端和命令行应指向同一个资料库。[Codex TOML 和 pi 配置 →](docs/usage.zh-CN.md#mcp)
 
 ```json
 {
   "mcpServers": {
     "agent-whisker": {
       "command": "/absolute/path/to/agent-whisker",
-      "args": ["mcp"]
+      "args": ["mcp"],
+      "env": { "AGENT_WHISKER_MCP_PROFILE": "evidence" }
     }
   }
 }
 ```
 
-| 用途 | 工具 |
-| --- | --- |
-| 一次搜索文档和会话，带原文出处 | `retrieve` |
-| 文档 | `library_search`、`library_read`、`library_catalog`、`library_grep` |
-| 历史对话 | `session_search`、`session_read`、`session_grep` |
-| 按程序、日期或角色统计 | `session_stats` |
-| 文件操作、调用和错误上下文 | `session_files`、`session_tools`、`session_failures` |
-| 会话元数据的受限只读查询 | `session_sql` |
+重新连接后，可以直接问助手。
 
-检索结果只作为历史资料。`confident: true` 表示关键词全部匹配，使用前还要核对原文。失败次数只统计日志明示的工具错误。会话文本有长度上限，已知格式的令牌会被遮盖，其他私密信息仍可能存在。请像保护原始日志一样保护数据库和迁移文件。
+> 用 Whisker 找到我们上次讨论部署回滚的会话。引用当时的决定和后续更正，附上会话 ID 和消息位置。
 
-## 可选的会话证据检索
+| 想查什么 | 从哪里开始 | 详细说明 |
+| --- | --- | --- |
+| 长会话里改过几次的决定 | `retrieve` 加 `trace: true` | [答复和更正](docs/usage.zh-CN.md#可选的会话证据检索) |
+| 引文的出处和上下文 | `session_read` 或 `library_read` | [定位与筛选](docs/usage.zh-CN.md#搜索与阅读) |
+| 文件操作和失败后的重试 | `session_files` 和 `session_failures` | [工具调用、失败记录与 SQL](docs/usage.zh-CN.md#文件历史失败记录与分析) |
+| 完整的原始会话日志 | 命令行 `sessions archive` 和 `sessions restore` | [归档与恢复](docs/usage.zh-CN.md#归档与恢复原始会话) |
 
-在 `retrieve` 上按需启用。以下选项均不改变留存正文，旧会话无需重新导入。
+**上面的配置全程离线检索。** 可选的 [Decision 网关](docs/native.zh-CN.md#decision-网关)能复核简短的检索主题和最多六条助手追问，其中可能包含私人信息。启用网关后，单次查询传 `decision: false` 可以保持离线。会话归档保留未经脱敏、未经加密的原始日志。
 
-```sh
-"$aw" retrieve "发票导出最后在哪跑" --corpus sessions --evidence --json
-"$aw" retrieve "发票导出" --session "$SESSION_ID" --packing compact --max-bytes 3072 --json
-"$aw" retrieve "Where does photo sorting run now?" --rephrase "整理照片" --windows --evidence --json
-```
+## 项目资料
 
-MCP 参数为 `evidence: true`、`windows: true` 和 `rephrase: "整理照片"`。前两项分别补充问答与更正线索、比较长消息内的相邻段落。第三项由调用方给出另一种说法，只补充有余量的会话结果。使用前请核对说话人、时间和[关联范围](docs/native.zh-CN.md#会话证据实验)。
-
-用 `session` 锁定一个会话，或用 MCP 的 `cwd` 指定绝对目录及其子目录。`evidence` 和 `decision` 配置默认用 `packing: "balanced"`，空间不足时尽量把问答和后续进展放在一起。想省去额外上下文可以用 `"compact"`，按原排序依次选取可用 `"ranked"`。首条引文保持不变，后来的消息可能讲的是另一件事。
-
-长会话里，增强配置会从首批命中之外找原始请求、改口和后续结果。返回组数仍受 `limit` 限制。条数设得太低，即使字节还有余量也可能漏掉更正或结果。查决策历史可保留默认六组。详见[候选选择与开销](docs/native.zh-CN.md#候选选择与开销)。
-
-在 MCP 服务环境里设置 `AGENT_WHISKER_MCP_PROFILE=evidence` 可默认开启两项本地增强。需要在线复核时，给每个资料库单独设置 `AGENT_WHISKER_MCP_PROFILE=decision`、`AGENT_WHISKER_DECISION_URL`（完整端点）和 `AGENT_WHISKER_DECISION_MODEL`（模型或路由名）。`retrieve` 可能将检索主题和最多六条助手追问发送到[指定的 Decision 网关](docs/native.zh-CN.md#decision-网关)，其中可能包含私密内容。敏感查询请传 `decision: false`。命令行检索和采集始终离线。
-
-想沿着一次直接答复找后续改口，可在 `retrieve` 传入 `trace: true`。想看失败后有哪些文件操作和同参数重试，可在 `session_failures` 传入 `trace: true`。两者都支持命令行 `--trace`。这些线索供回查原始记录，不能单凭返回状态判断故障已修复。
-
-## 在 pi 中调用一次
-
-原生工具 `retrieve` 在同一份只读快照中检索文档和会话。传入一个中文、英文或中英混排的问题，就能拿到原文、出处以及可用的相邻对话。命令行也可以这样查询。
-
-```sh
-"$aw" retrieve "bicycle chain" --json
-"$aw" retrieve "如何判断服务锁的 SQLite 错误码" --json
-"$aw" mcp --pi-config
-```
-
-将打印的服务条目合并到 pi 的 `mcpServers` 配置中，配置文件是 `mcp.json`。命令只打印当前二进制和数据库路径，不改本机设置。生成配置前请先选好长期使用的库。服务名为 `agent-whisker` 时，在 [pi Codemode](https://docs.earendil.com/pi/latest/codemode) 里直接运行下面的脚本。
-
-```js
-const r = await tools.mcp__agent_whisker__retrieve({query: "bicycle chain", max_bytes: 2048})
-if (r.isError) throw Error(r.content[0].text)
-return r.structuredContent
-```
-
-服务还在连接时，pi 也能通过描述看到工具名。脚本只返回一次结构化结果。[检索说明](docs/native.zh-CN.md#一次调用检索)列出了筛选条件、词项覆盖、预算和使用限制。
-
-## 从 0.3 迁移
-
-旧版已归档。需要转存时，在源码仓库里运行 `pnpm --dir archive/node-0.3 install --frozen-lockfile` 准备旧版依赖。请使用私有临时目录，目标须为已初始化的空白新版库。明文转存文件用于迁移，完整回滚仍需保留旧库。
-
-```sh
-transfer="$(mktemp -d)"
-node archive/node-0.3/packages/core/export-native.ts "$HOME/.agent-whisker" "$transfer/records.jsonl"
-"$aw" --home "$HOME/.agent-whisker-duckdb" init
-"$aw" --home "$HOME/.agent-whisker-duckdb" import "$transfer/records.jsonl"
-"$aw" --home "$HOME/.agent-whisker-duckdb" doctor
-```
-
-若导出工具报告投影过期，先在旧库运行 `node archive/node-0.3/packages/cli/src/main.ts status`。转存包含当前可见的公开和个人文档、每个能映射的项目的一个本机目录、已启用程序的留存会话和已遗忘会话的标记。敏感或已删除的文档、历史文档版本、无法映射的项目、模型索引、任务记录及安装配置均跳过。保留旧库，完成后删除临时明文文件。
-
-如果已迁入早期 Rust 版，可单独补齐原文件哈希。只更新文档编号和版本都匹配、且尚无文件标记的记录。新转存默认包含这些哈希。
-
-```sh
-transfer="$(mktemp -d)"
-node archive/node-0.3/packages/core/export-native.ts "$HOME/.agent-whisker" "$transfer/hashes.jsonl" --file-hashes
-"$aw" --home "$HOME/.agent-whisker-duckdb" import --file-hashes "$transfer/hashes.jsonl"
-```
-
-## 开发
-
-[新版设计与检查](docs/native.zh-CN.md) · [开发指南](AGENTS.md) · [旧版包指南](archive/node-0.3/docs/README.zh-CN.md)
-
-```sh
-cargo test --workspace --locked
-cargo clippy --workspace --all-targets --locked -- -D warnings
-python3 -I -B scripts/bench-native.py
-```
-
-`archive/node-0.3` 保留旧安装器、TUI、旧版检索和模型接入。日常构建和检索只需原生工作区。
-
-## 许可证
-
-[MIT](LICENSE)
+[升级](docs/usage.zh-CN.md#增量更新) · [基准测试](docs/native.zh-CN.md#测量结果) · [开发指南](AGENTS.md) · [安全反馈](SECURITY.md) · [许可证](LICENSE)

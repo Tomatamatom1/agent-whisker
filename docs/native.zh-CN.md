@@ -51,7 +51,7 @@
 
 ## 一次调用检索
 
-[Pi Codemode](https://docs.earendil.com/pi/latest/codemode) 运行脚本，把脚本的输出交给模型。[Pi 的 MCP 适配器](https://docs.earendil.com/pi/latest/mcp)把工具的完整返回交给脚本。[示例](../README.zh-CN.md#在-pi-中调用一次)只需一段脚本和一次嵌套的 `tools/call`。服务描述会在建立连接前提示入口。成功时 `structuredContent` 和 `content[0].text` 中的 JSON 数据相同。使用前检查 `isError`，脚本只返回一份。
+[Pi Codemode](https://docs.earendil.com/pi/latest/codemode) 运行脚本，把脚本的输出交给模型。[Pi 的 MCP 适配器](https://docs.earendil.com/pi/latest/mcp)把工具的完整返回交给脚本。[示例](usage.zh-CN.md#在-pi-中调用一次)只需一段脚本和一次嵌套的 `tools/call`。服务描述会在建立连接前提示入口。成功时 `structuredContent` 和 `content[0].text` 中的 JSON 数据相同。使用前检查 `isError`，脚本只返回一份。
 
 [检索模块](../crates/core/src/query/retrieve.rs)只刷新一次读取快照。文档与会话在各自可见范围内排序，再通过[滑动窗口](../crates/core/src/lexical/window.rs)统一比较两类正文的加权词项覆盖率。原词优先于同词干变体，同分时优先选择较短的跨度。自动摘要、工具名清单、助手报告里逐字复述工具查询参数的内容会降低优先级。询问决策原因时，会优先在最相关引文之后补充原始对话。仅标题命中不能作为依据。引号内的词需要顺序相邻。含数字、下划线、加号或井号的词在规范化后必须命中。明确写出的工单编号还须在引文中出现。两类来源的词项覆盖相同时，优先在前面展示两类。忽略空白和大小写后，引文与相邻对话都相同的只保留一份。
 
