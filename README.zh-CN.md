@@ -1,18 +1,21 @@
 <div align="center">
 
-<img src=".github/assets/agent-whisker.svg" width="100%" alt="agent-whisker">
+<picture>
+  <source media="(prefers-reduced-motion: no-preference)" srcset=".github/assets/agent-whisker.webp">
+  <img src=".github/assets/agent-whisker.png" width="100%" alt="agent-whisker">
+</picture>
 
-**本地检索项目文档和编程会话，随时回看原文。**
+**本地检索编程会话和文档，直达原文。**
 
-[English](README.md) · **简体中文**　 [上手](#快速上手) · [MCP](#接入-mcp) · [指南](docs/usage.zh-CN.md) · [原理](docs/native.zh-CN.md)
+**[快速上手](#快速上手)** · [MCP](#接入-mcp) · [命令行](docs/usage.zh-CN.md) · [工作原理](docs/native.zh-CN.md)
 
-[![CI](https://github.com/Tomatamatom1/agent-whisker/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Tomatamatom1/agent-whisker/actions/workflows/ci.yml)　[MIT](LICENSE) · Rust · DuckDB
+[English](README.md) [![CI](https://github.com/Tomatamatom1/agent-whisker/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Tomatamatom1/agent-whisker/actions/workflows/ci.yml) Rust · DuckDB
 
 </div>
 
 **「新编辑器周五到底要不要全量开放？」**
 
-用户先说全量开放，两条消息后又改了主意。一次检索就能从[示例会话](examples/rollout/zh-CN/editor.jsonl)里找回两次答复。
+在[示例会话](examples/rollout/zh-CN/editor.jsonl)里，用户先同意全量开放，两条消息后又改了主意。
 
 | # | 会话原文 |
 | --- | --- |

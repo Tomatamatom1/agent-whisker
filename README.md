@@ -1,18 +1,21 @@
 <div align="center">
 
-<img src=".github/assets/agent-whisker.svg" width="100%" alt="agent-whisker">
+<picture>
+  <source media="(prefers-reduced-motion: no-preference)" srcset=".github/assets/agent-whisker.webp">
+  <img src=".github/assets/agent-whisker.png" width="100%" alt="agent-whisker">
+</picture>
 
-**Local search for project docs and coding sessions, with a source for every quote.**
+**Search coding sessions and docs locally. Go straight to the source.**
 
-**English** · [简体中文](README.zh-CN.md)　 [Quick start](#quick-start) · [MCP](#connect-your-agent) · [CLI guide](docs/usage.md) · [How it works](docs/native.md)
+**[Quick start](#quick-start)** · [MCP](#connect-your-agent) · [CLI](docs/usage.md) · [How it works](docs/native.md)
 
-[![CI](https://github.com/Tomatamatom1/agent-whisker/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Tomatamatom1/agent-whisker/actions/workflows/ci.yml)　[MIT](LICENSE) · Rust · DuckDB
+[简体中文](README.zh-CN.md) [![CI](https://github.com/Tomatamatom1/agent-whisker/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Tomatamatom1/agent-whisker/actions/workflows/ci.yml) Rust · DuckDB
 
 </div>
 
 **“Did we agree to roll out the editor to everyone on Friday?”**
 
-The user said yes, then changed the plan two messages later. Here’s what one search found in the [sample conversation](examples/rollout/en/editor.jsonl).
+In the [sample conversation](examples/rollout/en/editor.jsonl), the user said yes, then changed the plan two messages later.
 
 | Turn | Original text |
 | --- | --- |
