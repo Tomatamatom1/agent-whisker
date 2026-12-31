@@ -1,0 +1,5 @@
+{"type":"user","sessionId":"editor-zh-CN","cwd":"/sample/editor","timestamp":"2026-04-15T10:00:00Z","message":{"role":"user","content":"安排一下新编辑器的灰度发布，工单是 SHIP-42。"}}
+{"type":"assistant","sessionId":"editor-zh-CN","cwd":"/sample/editor","timestamp":"2026-04-15T10:01:00Z","message":{"role":"assistant","content":"周五要给所有用户开放吗？"}}
+{"type":"user","sessionId":"editor-zh-CN","cwd":"/sample/editor","timestamp":"2026-04-15T10:02:00Z","message":{"role":"user","content":"对，全量开放。"}}
+{"type":"assistant","sessionId":"editor-zh-CN","cwd":"/sample/editor","timestamp":"2026-04-15T10:03:00Z","message":{"role":"assistant","content":"我去更新发布计划。"}}
+{"type":"user","sessionId":"editor-zh-CN","cwd":"/sample/editor","timestamp":"2026-04-15T10:04:00Z","message":{"role":"user","content":"更正，周五先开 5%。移动端还有闪屏问题。"}}

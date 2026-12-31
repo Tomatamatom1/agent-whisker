@@ -89,6 +89,47 @@ impl Drop for Client {
 }
 
 #[test]
+fn quick_start_shows_the_original_answer_and_its_possible_revision() {
+    for language in ["en", "zh-CN"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let samples = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/rollout")
+            .join(language);
+        cli(home, &["init"]);
+        cli(
+            home,
+            &[
+                "sessions",
+                "sync",
+                "--harness",
+                "claude",
+                "--root",
+                samples.to_str().unwrap(),
+            ],
+        );
+        let args = ["retrieve", "SHIP-42", "--trace"];
+        let packet = cli(home, &args);
+        let hit = &packet["hits"][0];
+        let answer = &hit["context"][1];
+        let correction = &hit["revisions"][0];
+        assert_eq!(answer["at"], 2);
+        assert_eq!(correction["revises_at"], answer["at"]);
+        assert_eq!(correction["at"], 4);
+        assert!(correction["text"].as_str().unwrap().contains("5%"));
+
+        let out = cmd(home).args(args).output().unwrap();
+        assert!(out.status.success());
+        let text = String::from_utf8(out.stdout).unwrap();
+        let (before, after) = text
+            .split_once("#4 user (possible revision of #2)")
+            .unwrap();
+        assert!(before.contains(answer["text"].as_str().unwrap()));
+        assert!(after.contains(correction["text"].as_str().unwrap()));
+    }
+}
+
+#[test]
 fn read_only_mcp_survives_bad_input_and_refreshes_while_connected() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

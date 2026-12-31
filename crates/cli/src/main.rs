@@ -229,17 +229,30 @@ fn render(value: &Value, as_json: bool) -> io::Result<()> {
             if let Some(text) = hit["text"].as_str() {
                 writeln!(out, "  {}\n", plain(text.trim()))?;
             }
-            for next in hit["context"].as_array().into_iter().flatten() {
+            for next in ["context", "revisions"]
+                .iter()
+                .flat_map(|&field| hit[field].as_array().into_iter().flatten())
+            {
                 if let Some(text) = next["text"].as_str() {
+                    let link = next["revises_at"]
+                        .as_u64()
+                        .map(|at| format!(" (possible revision of #{at})"))
+                        .unwrap_or_default();
                     writeln!(
                         out,
-                        "  #{} {}  {}\n",
+                        "  #{} {}{link}  {}\n",
                         next["at"],
                         plain(next["who"].as_str().unwrap_or("")),
                         plain(text.trim())
                     )?;
                 }
             }
+        }
+        if value["trace_limited"] == true {
+            writeln!(
+                out,
+                "Some revisions did not fit. Increase --max-bytes to see more."
+            )?;
         }
     } else if let Some(units) = value["entries"]
         .as_array()

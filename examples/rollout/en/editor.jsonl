@@ -1,0 +1,5 @@
+{"type":"user","sessionId":"editor-en","cwd":"/sample/editor","timestamp":"2026-04-15T10:00:00Z","message":{"role":"user","content":"Set up the SHIP-42 rollout for the new editor."}}
+{"type":"assistant","sessionId":"editor-en","cwd":"/sample/editor","timestamp":"2026-04-15T10:01:00Z","message":{"role":"assistant","content":"Should I enable it for everyone on Friday?"}}
+{"type":"user","sessionId":"editor-en","cwd":"/sample/editor","timestamp":"2026-04-15T10:02:00Z","message":{"role":"user","content":"Yes, everyone."}}
+{"type":"assistant","sessionId":"editor-en","cwd":"/sample/editor","timestamp":"2026-04-15T10:03:00Z","message":{"role":"assistant","content":"I’ll update the rollout plan."}}
+{"type":"user","sessionId":"editor-en","cwd":"/sample/editor","timestamp":"2026-04-15T10:04:00Z","message":{"role":"user","content":"Correction, start with 5% on Friday. We still see a flicker on mobile."}}
