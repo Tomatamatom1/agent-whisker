@@ -83,6 +83,19 @@ The optional [offline scoring experiment](../scripts/bench-semantic.py) reads on
 python3 -I -B scripts/bench-semantic.py --binary target/release/agent-whisker --model-dir "$MODEL_DIR" --precision fp32
 ```
 
+## Optional Jev review
+
+Set `AGENT_WHISKER_MCP_PROFILE` on the stdio process. The default `standard` profile keeps the original offline behavior. The `evidence` and `jev` profiles default to `windows=true` and `evidence=true`, both overridable. Set `AGENT_WHISKER_MCP_LABEL` to identify a collection in tool descriptions and pin its path with `--home /absolute/path mcp`. Reconnect after changes.
+
+Only `jev` exposes an extra `retrieve` argument, `jev`, enabled by default. **The topic and candidate questions can contain personal information.** Disable it for sensitive queries. Supply `TYPESAFE_API_KEY` via the server environment. Alternatively, `AGENT_WHISKER_JEV_AUTH=magpie` reads the existing TypeSafe key in the local Magpie providers file at request time. The file must be private on Unix. The request goes directly to the [TypeSafe API](https://api.typesafe.ai/docs) using a fixed HTTPS address, without redirects. The collector, CLI searches and other tools never call Jev.
+
+1. Only a complete leading user hit in main dialogue qualifies. Rephrasing, notices, child sessions, explicit non-dialogue roles, disabled evidence and library-only searches skip review. The read transaction returns a local packet and candidate pairs from the same source, generation and time range. For bilingual speech JSON a uniquely locatable final Chinese subtitle can serve as the question. Its byte offset points into the original record.
+2. The stdio process strips ticket numbers from the query and filters obvious secrets, paths and identifiers. This is an incomplete safeguard. One request contains the remaining topic (up to 96 UTF-8 bytes) and one to six short questions (up to 240 bytes each). User replies, original request records, session IDs, filenames from the index, tools and document bodies stay local. A question may repeat private details. The database transaction ends before any network wait.
+3. `jev-1.16.0` classifies each question. Multiple options also get a single choice including “none” in the same request. The best same-action probability must reach 0.60, the runner-up must be below 0.60 and trail by at least 0.15. A multiple-choice selection must agree and reach 0.80. These are experimental cutoffs. A changed action can still fool the model. Never infer authorization from history.
+4. A match inserts two retained quotes together within the original byte limit. `jev` reports `matched`, `abstained` or `unavailable` when space permits. Abstention can remove a weak lexical link. Missing credentials, a malformed reply or a network failure preserve the local result. HTTP timeout is 1.8 seconds. The last 16 valid selections or abstentions can be reused for 60 seconds on this connection, keyed by a digest of generation, session, position and request. No scores or summaries are written to disk.
+
+Run `python3 -I -B scripts/bench-jev.py --nana` for a synthetic offline fallback test. Add `--live` with a server key in the environment to send the fixed synthetic topics and questions. Omit `--nana` to exercise Claude logs instead of Codex bilingual speech. The benchmark uses a fresh temporary library and checks quotes against both the fixture and `session_read`.
+
 ## Session analysis
 
 `session_tools`, `session_files`, `session_failures` and `session_sql` apply visibility in the same read transaction as the query. Filters include `harness`, `session`, `parent`, `except_session`, `cwd` or `project`, `subagents`, `since` and `until`. By default all enabled harnesses and child sessions are included. Times include the lower bound and exclude the upper bound. The sessions view uses overlapping sessions. Other views and failure context use event times.

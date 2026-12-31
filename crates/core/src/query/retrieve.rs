@@ -161,7 +161,7 @@ fn fingerprint(text: &str) -> String {
 impl View<'_> {
     pub(super) fn retrieve(&mut self, ctx: &Context, mut args: Args) -> Result<Value> {
         let Some(alternate) = args.rephrase.take() else {
-            return self.retrieve_one(ctx, args);
+            return self.retrieve_one(ctx, args, None);
         };
         ensure!(
             args.corpus.as_deref() != Some("library"),
@@ -173,7 +173,7 @@ impl View<'_> {
             "rephrase cannot relax a quoted phrase or a required identifier"
         );
         Focus::parse(&alternate)?;
-        let mut packet = self.retrieve_one(ctx, args.clone())?;
+        let mut packet = self.retrieve_one(ctx, args.clone(), None)?;
         let limit = args.limit.unwrap_or(6);
         let budget = args.max_bytes.unwrap_or(4096);
         if packet["hits"].as_array().unwrap().len() == limit || packet["budget_limited"] == true {
@@ -182,12 +182,17 @@ impl View<'_> {
         ensure!(!(self.cancelled)(), "request cancelled");
         args.corpus = Some("sessions".into());
         args.query = Some(alternate);
-        let extra = self.retrieve_one(ctx, args)?;
+        let extra = self.retrieve_one(ctx, args, None)?;
         append_rephrased(&mut packet, extra, limit, budget)?;
         Ok(packet)
     }
 
-    fn retrieve_one(&mut self, ctx: &Context, mut args: Args) -> Result<Value> {
+    pub(super) fn retrieve_one(
+        &mut self,
+        ctx: &Context,
+        mut args: Args,
+        review: Option<&mut Vec<[Value; 2]>>,
+    ) -> Result<Value> {
         let raw = args.query.as_deref().context("missing query")?;
         let mut focus = Focus::parse(raw)?;
         let limited = args.harness.is_some()
@@ -314,7 +319,7 @@ impl View<'_> {
             quote_bytes,
             evidence: args.evidence,
         };
-        packet.fill(result, passages, limit, bytes)
+        packet.fill(result, passages, limit, bytes, review)
     }
 
     fn passage_units(&self, pool: &[Candidate], evidence: bool) -> Result<HashMap<i64, Unit>> {
@@ -563,6 +568,7 @@ impl Packet<'_> {
         passages: Vec<Passage>,
         limit: usize,
         bytes: usize,
+        mut review: Option<&mut Vec<[Value; 2]>>,
     ) -> Result<Value> {
         let mut seen = HashSet::new();
         let mut quotes = HashSet::new();
@@ -602,7 +608,16 @@ impl Packet<'_> {
             let u = &self.units[&p.uid];
             let mut row = quote(s, &p, u);
             let mut context = if s.session() && self.evidence {
-                self.evidence(&p, &seen, count < 2)?
+                // Only a complete first match in ordinary main dialogue can
+                // provide options. Never score an alternative or partial hit.
+                let options =
+                    if count == 0 && !s.child && !u.clipped && self.focus.query.complete(p.matched)
+                    {
+                        review.take()
+                    } else {
+                        None
+                    };
+                self.evidence(&p, &seen, count < 2, options)?
             } else if s.session() {
                 self.context(p.uid, &seen)
             } else {

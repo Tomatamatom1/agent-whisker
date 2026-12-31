@@ -65,6 +65,30 @@ fn question(body: &str) -> bool {
     }
 }
 
+// Some assistants store speech as bilingual lines with separate animation
+// parameters. Match only a literal, uniquely locatable last subtitle. Never
+// quote decoded text with byte offsets that belong to its escaped form.
+fn question_range(body: &str) -> Option<Range<usize>> {
+    if !body.trim_start().starts_with('{') {
+        return question(body).then_some(0..body.len());
+    }
+    if body.len() > 4096 {
+        return None;
+    }
+    let speech: Value = serde_json::from_str(body).ok()?;
+    let last = speech.get("lines")?.as_array()?.last()?;
+    last.get("ja")?.as_str()?;
+    let zh = last.get("zh")?.as_str()?;
+    if zh.len() > 384 || !question(zh) || new_subject(zh) {
+        return None;
+    }
+    let literal = serde_json::to_string(zh).ok()?;
+    let mut positions = body.match_indices(&literal);
+    let start = positions.next()?.0 + 1;
+    let end = start + zh.len();
+    (positions.next().is_none() && body.get(start..end) == Some(zh)).then_some(start..end)
+}
+
 fn short_response(body: &str) -> bool {
     let s = body.trim();
     s.len() <= 240 && !new_subject(s) && !s.ends_with(['?', '？'])
@@ -210,7 +234,12 @@ impl Packet<'_> {
     // An intervening tool run or progress updates can separate the task
     // from a later confirmation. Inspect a bounded slice of *this* source.
     // The question and answer themselves must be consecutive visible entries.
-    fn later_pair(&self, p: &Passage, seen: &HashSet<i64>) -> Result<Vec<(i64, Value)>> {
+    fn later_pair(
+        &self,
+        p: &Passage,
+        seen: &HashSet<i64>,
+        mut review: Option<&mut Vec<[Value; 2]>>,
+    ) -> Result<Vec<(i64, Value)>> {
         let Some(sel) = self.sessions.as_ref() else {
             return Ok(vec![]);
         };
@@ -224,7 +253,8 @@ impl Packet<'_> {
         }
         let mut stmt = self.db.prepare_cached(
             "SELECT * FROM units WHERE uid BETWEEN ? AND ? AND ts_ms>=? AND ts_ms<?
-             AND role IN ('user','assistant') AND origin='' AND NOT clipped AND strlen(body)<=384
+             AND role IN ('user','assistant') AND origin='' AND NOT clipped
+             AND (strlen(body)<=384 OR (role='assistant' AND strlen(body)<=4096 AND starts_with(ltrim(body), '{')))
              ORDER BY uid DESC LIMIT 96",
         )?;
         let rows = stmt.query_map(
@@ -232,6 +262,7 @@ impl Packet<'_> {
             crate::store::unit_row,
         )?;
         let mut answer = None;
+        let mut local = Vec::new();
         for row in rows {
             let (id, unit) = row?;
             if seen.contains(&id)
@@ -248,10 +279,13 @@ impl Packet<'_> {
             let Some((next, reply)) = answer.take() else {
                 continue;
             };
-            if next != id + 1 || !question(&unit.body) {
+            if next != id + 1 {
                 continue;
             }
-            let text = unit.body.to_ascii_lowercase();
+            let Some(range) = question_range(&unit.body) else {
+                continue;
+            };
+            let text = unit.body[range.clone()].to_ascii_lowercase();
             let mut han_pairs = 0;
             let linked = self.focus.query.labels.iter().enumerate().any(|(i, t)| {
                 if p.matched & (1 << i) == 0 || !text.contains(&t.to_ascii_lowercase()) {
@@ -263,16 +297,28 @@ impl Packet<'_> {
                 }
                 t.len() >= 4 && topical(&self.focus, 1 << i)
             });
-            if linked {
-                let mut q = session_quote(id, &unit, 0..unit.body.len());
+            if (linked && local.is_empty()) || review.as_ref().is_some_and(|pairs| pairs.len() < 8)
+            {
+                let mut q = session_quote(id, &unit, range);
                 q["relation"] = "later_question".into();
                 let mut a = session_quote(next, &reply, 0..reply.body.len());
                 a["relation"] = "possible_answer".into();
                 a["reply_to"] = (id as u32).into();
-                return Ok(vec![(id, q), (next, a)]);
+                if let Some(pairs) = review.as_deref_mut() {
+                    // Newest first. A bounded candidate list never crosses a source.
+                    if pairs.len() < 8 {
+                        pairs.push([q.clone(), a.clone()]);
+                    }
+                }
+                if linked && local.is_empty() {
+                    local = vec![(id, q), (next, a)];
+                }
+                if !local.is_empty() && review.as_ref().is_none_or(|pairs| pairs.len() == 8) {
+                    break;
+                }
             }
         }
-        Ok(vec![])
+        Ok(local)
     }
 
     pub(super) fn evidence(
@@ -280,6 +326,7 @@ impl Packet<'_> {
         p: &Passage,
         seen: &HashSet<i64>,
         look_ahead: bool,
+        review: Option<&mut Vec<[Value; 2]>>,
     ) -> Result<Vec<(i64, Value)>> {
         let u = &self.units[&p.uid];
         if !u.origin.is_empty()
@@ -309,23 +356,32 @@ impl Packet<'_> {
                 .ceil_char_boundary(unit.body.len().saturating_sub(max))
                 ..unit.body.len()
         };
+        let question_tail = |body: &str, range: Range<usize>| {
+            body.ceil_char_boundary(range.end.saturating_sub(max).max(range.start))..range.end
+        };
         let mut reply = None;
         if u.role == "user" {
             if short_response(&u.body)
                 && let Some((id, prev)) = self.neighbor(p.uid, -1, "assistant")
-                && question(&prev.body)
+                && let Some(range) = question_range(&prev.body)
             {
-                push(id, prev, tail(prev), "preceding_question");
+                push(
+                    id,
+                    prev,
+                    question_tail(&prev.body, range),
+                    "preceding_question",
+                );
             }
             if let Some((id, next)) = self.neighbor(p.uid, 1, "assistant")
                 && !seen.contains(&id)
                 && !new_subject(&next.body)
             {
-                let asks = question(&next.body) && !next.clipped;
+                let ask = question_range(&next.body).filter(|_| !next.clipped);
+                let asks = ask.is_some();
                 push(
                     id,
                     next,
-                    if asks { tail(next) } else { nearby(next) },
+                    ask.map_or_else(|| nearby(next), |range| question_tail(&next.body, range)),
                     if asks { "question" } else { "reply" },
                 );
                 reply = Some((id, asks));
@@ -371,7 +427,7 @@ impl Packet<'_> {
                 q["relation"] == "possible_answer" || q["relation"] == "possible_change"
             })
         {
-            out.extend(self.later_pair(p, seen)?);
+            out.extend(self.later_pair(p, seen, review)?);
         }
         Ok(out)
     }

@@ -3,6 +3,7 @@
 mod commands;
 mod convert;
 mod host;
+mod jev;
 #[cfg(unix)]
 mod local;
 mod mcp;

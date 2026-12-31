@@ -34,7 +34,11 @@ struct Client {
 }
 impl Client {
     fn new(home: &Path) -> Self {
+        Self::with_profile(home, "standard")
+    }
+    fn with_profile(home: &Path, profile: &str) -> Self {
         let mut child = cmd(home)
+            .env("AGENT_WHISKER_MCP_PROFILE", profile)
             .arg("mcp")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -493,4 +497,71 @@ fn history_and_select_are_read_only_and_backup_is_cli_only() {
         cli(&other, &["sessions", "failures"])["rows"][0]["tool"],
         "Edit"
     );
+}
+
+#[test]
+fn jev_is_an_operator_choice_and_without_a_key_stays_local() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    cli(home, &["init"]);
+    let project = home.join(".claude/projects/fixture");
+    fs::create_dir_all(&project).unwrap();
+    let rows = [
+        ("user", "请安排清晨闹钟。"),
+        ("assistant", "正在核对。"),
+        ("assistant", "明天要六点叫你起床吗？"),
+        ("user", "好呀。"),
+    ];
+    let mut log = String::new();
+    for (i, (role, text)) in rows.iter().enumerate() {
+        log+=&json!({"type":role,"cwd":home,"sessionId":"fixture","timestamp":1700000000000i64+i as i64,"message":{"role":role,"content":text}}).to_string();
+        log.push('\n');
+    }
+    fs::write(project.join("fixture.jsonl"), log).unwrap();
+    assert_eq!(
+        cli(home, &["sessions", "sync", "--harness", "claude"])["indexed"],
+        1
+    );
+    for profile in ["standard", "evidence", "jev"] {
+        let mut client = Client::with_profile(home, profile);
+        client.rpc("initialize", json!({}));
+        let defs = client.rpc("tools/list", json!({}));
+        let tool = &defs["result"]["tools"][0];
+        assert_eq!(tool["annotations"]["openWorldHint"], profile == "jev");
+        assert_eq!(
+            tool["inputSchema"]["properties"].get("jev").is_some(),
+            profile == "jev"
+        );
+        let call = |client: &mut Client, args: Value| {
+            client.rpc("tools/call",json!({"name":"retrieve","arguments":args}))["result"]["isError"].clone()
+        };
+        assert_eq!(
+            call(&mut client, json!({"query":"清晨闹钟","jev":"yes"})),
+            true
+        );
+        assert_eq!(
+            call(
+                &mut client,
+                json!({"query":"清晨闹钟","endpoint":"http://localhost/"})
+            ),
+            true
+        );
+        let mut packet = client.call("retrieve", json!({"query":"清晨闹钟"}));
+        assert!(packet.get("pairs").is_none());
+        assert!(!packet.to_string().contains("叫你起床"));
+        if profile == "jev" {
+            assert_eq!(packet["jev"], "unavailable");
+            packet.as_object_mut().unwrap().remove("jev");
+            let off = client.call("retrieve", json!({"query":"清晨闹钟","jev":false}));
+            assert_eq!(packet, off);
+            let users = client.call("retrieve", json!({"query":"清晨闹钟","role":"user"}));
+            assert!(users.get("jev").is_none());
+        } else {
+            assert_eq!(
+                call(&mut client, json!({"query":"清晨闹钟","jev":true})),
+                true
+            );
+            assert!(packet.get("jev").is_none());
+        }
+    }
 }

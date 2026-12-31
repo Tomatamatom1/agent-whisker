@@ -316,15 +316,43 @@ impl Reader {
     ) -> Result<Value> {
         ensure!(!cancelled(), "request cancelled");
         let args = tool.decode(input)?;
+        self.in_view(cancelled, |view| view.dispatch(ctx, tool, args))
+    }
+
+    /// Private local transport for MCP. Keep candidate quotes and the ordinary
+    /// result in a single snapshot. The caller scores only after the read ends.
+    pub fn retrieve_for_review(
+        &mut self,
+        ctx: &Context,
+        input: Value,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Value> {
+        ensure!(!cancelled(), "request cancelled");
+        let args = Tool::Retrieve.decode(input)?;
+        ensure!(
+            args.evidence && args.rephrase.is_none(),
+            "invalid review options"
+        );
+        self.in_view(cancelled, |view| {
+            let mut pairs = Vec::new();
+            let packet = view.retrieve_one(ctx, args, Some(&mut pairs))?;
+            Ok(json!({"packet": packet, "pairs": pairs}))
+        })
+    }
+
+    fn in_view(
+        &mut self,
+        cancelled: &dyn Fn() -> bool,
+        read: impl FnOnce(&mut View<'_>) -> Result<Value>,
+    ) -> Result<Value> {
         let mut connection = self.store.snapshot()?;
         let tx = connection.transaction()?;
         self.update(&tx)?;
-        View {
+        read(&mut View {
             reader: self,
             db: &tx,
             cancelled,
-        }
-        .dispatch(ctx, tool, args)
+        })
     }
 }
 

@@ -335,3 +335,96 @@ fn window_mode_honors_source_boundaries_and_cancellation() -> Result<()> {
     assert_eq!(r["hits"], json!([]));
     Ok(())
 }
+
+#[test]
+fn review_obeys_scope_and_keeps_subtitle_offsets() -> Result<()> {
+    let f = Logs::new()?;
+    let zh = "明天早上六点要叫你起床吗？";
+    let subtitle =
+        json!({"lines":[{"ja":"おはよう。","zh":zh}],"motion":"x".repeat(500)}).to_string();
+    f.log(
+        "main",
+        &[
+            ("user", "请安排 WREN_42 的清晨闹钟。"),
+            ("assistant", "正在核对日历。"),
+            ("assistant", &subtitle),
+            ("user", "可以，推迟十分钟。"),
+            ("assistant", "另外，这个也要吗？"),
+            ("user", "好。"),
+            ("assistant", "WREN_43 也要吗？"),
+            ("user", "可以。"),
+            ("assistant", "明天要去海边吗？"),
+            ("assistant", "正在查询。"),
+            ("user", "收到。"),
+            ("assistant", "要继续吗？"),
+            ("user", "<task-notification>private</task-notification>"),
+        ],
+    )?;
+    f.log(
+        "other",
+        &[
+            ("user", "其他任务。"),
+            ("assistant", "别处的追问？"),
+            ("user", "是。"),
+        ],
+    )?;
+    f.sync()?;
+    let mut reader = f.store.reader()?;
+    let get = |reader: &mut agent_whisker_core::Reader, mut args: Value| -> Result<Value> {
+        args["query"] = "WREN_42 清晨闹钟".into();
+        args["evidence"] = true.into();
+        reader.retrieve_for_review(&f.ctx, args, &|| false)
+    };
+    let r = get(&mut reader, json!({}))?;
+    assert_eq!(
+        r["packet"],
+        f.get(json!({"query":"WREN_42 清晨闹钟","evidence":true}))?
+    );
+    assert_eq!(r["pairs"].as_array().unwrap().len(), 1);
+    let q = &r["pairs"][0][0];
+    let start = q["offset"].as_u64().unwrap() as usize;
+    assert_eq!(&subtitle[start..start + zh.len()], zh);
+    assert_eq!(q["text"], zh);
+    assert_eq!(r["pairs"][0][1]["reply_to"], q["at"]);
+    assert_eq!(r["pairs"][0][1]["text"], "可以，推迟十分钟。");
+    for args in [
+        json!({"role":"user"}),
+        json!({"role":"assistant"}),
+        json!({"harness":"codex"}),
+        json!({"until":"2023-11-14T22:13:23Z"}),
+        json!({"except_session":"main"}),
+    ] {
+        assert_eq!(get(&mut reader, args)?["pairs"], json!([]));
+    }
+    assert!(
+        reader
+            .retrieve_for_review(&f.ctx, json!({"query":"WREN_42","evidence":true}), &|| true)
+            .is_err()
+    );
+    for q in [
+        json!({"lines":[{"ja":"確認","zh":"这里有\"引号\"吗？"}]}),
+        json!({"lines":[{"ja":"確認","zh":zh}],"metadata":zh}),
+        json!({"lines":[{"ja":"確認","zh":"另外，去喝咖啡吗？"}]}),
+    ] {
+        // The collector deliberately retains the longer version of a log.
+        let sample = Logs::new()?;
+        sample.log(
+            "main",
+            &[
+                ("user", "请安排 WREN_42 的清晨闹钟。"),
+                ("assistant", "核对中。"),
+                ("assistant", &q.to_string()),
+                ("user", "确认。"),
+            ],
+        )?;
+        sample.sync()?;
+        let packet = sample.store.reader()?.retrieve_for_review(
+            &sample.ctx,
+            json!({"query":"WREN_42 清晨闹钟","evidence":true}),
+            &|| false,
+        )?;
+        assert_eq!(packet["packet"]["hits"][0]["at"], 0);
+        assert_eq!(packet["pairs"], json!([]));
+    }
+    Ok(())
+}

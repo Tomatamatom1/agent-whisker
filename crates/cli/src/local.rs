@@ -219,7 +219,9 @@ impl Server {
                     let (queue, name) = match &req.1 {
                         Query(tool, args) if scans_text(*tool, args) => (&scans, "scan"),
                         Doctor => (&scans, "scan"),
-                        Query(..) | Status | Projects | Exclusions | Active(_) => (&reads, "read"),
+                        Query(..) | Review(_) | Status | Projects | Exclusions | Active(_) => {
+                            (&reads, "read")
+                        }
                         _ => (&tx, "write"),
                     };
                     if let Err(err) = queue.try_send((stream, req)) {

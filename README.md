@@ -2,7 +2,7 @@
 
 English · [简体中文](README.zh-CN.md)
 
-Search your documents and coding sessions from the terminal or an MCP client. Ask in **Chinese, English or a mix of both**. One Rust binary embeds DuckDB and runs offline. Search results carry locators so you can read the source behind each match.
+Search your documents and coding sessions from the terminal or an MCP client. Ask in **Chinese, English or a mix of both**. One Rust binary embeds DuckDB and runs offline by default. Search results carry locators so you can read the source behind each match.
 
 ## Quick start
 
@@ -111,7 +111,9 @@ Enable these options per `retrieve` call. They work on existing sessions without
 "$aw" retrieve "Where does photo sorting run now?" --rephrase "整理照片" --windows --evidence --json
 ```
 
-The MCP arguments are `evidence: true`, `windows: true` and `rephrase: "整理照片"`. The first two add dialogue and possible corrections, and compare adjacent passages within messages. The third fills spare space with session matches for wording supplied by the caller. No automatic translation or model call takes place. Check the speakers, dates and [scope of each link](docs/native.md#session-evidence-experiments).
+The MCP arguments are `evidence: true`, `windows: true` and `rephrase: "整理照片"`. The first two add dialogue and possible corrections, and compare adjacent passages within messages. The third fills spare space with session matches for wording supplied by the caller. Check the speakers, dates and [scope of each link](docs/native.md#session-evidence-experiments).
+
+Set the MCP server environment variable `AGENT_WHISKER_MCP_PROFILE=evidence` for both local enhancements by default. The optional `jev` profile also lets `retrieve` send a short search topic and up to six candidate assistant questions to TypeSafe. This can include private text. Enable it separately for each collection you want to use with the service. Pass `jev: false` to keep a search offline. See [credentials, filters and fallback](docs/native.md#optional-jev-review). CLI searches and collection stay offline in every profile.
 
 ## One call from pi
 

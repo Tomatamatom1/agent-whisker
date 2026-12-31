@@ -72,7 +72,7 @@ class Engine:
             raise ValueError(value["error"])
         return value
 
-    def open(self):
+    def open(self, mcp_env=None):
         self.service = None
         if os.name == "posix" and self.command[0] != "node":
             self.service = subprocess.Popen([*self.command, "service", "run", "--interval", "3600"],
@@ -83,7 +83,7 @@ class Engine:
                     self.stop_service()
                     raise RuntimeError("native service did not start")
                 time.sleep(.01)
-        self.child = subprocess.Popen([*self.command, "mcp"], env=self.env, cwd=ROOT,
+        self.child = subprocess.Popen([*self.command, "mcp"], env={**self.env, **(mcp_env or {})}, cwd=ROOT,
                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
         self.send("initialize", {"capabilities": {}, "clientInfo": {"name": "bench", "version": "1"}, "protocolVersion": "2025-11-25"})
         self.send("notifications/initialized", {}, notify=True)

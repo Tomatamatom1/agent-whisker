@@ -83,6 +83,19 @@ python3 -I -B scripts/bench-evidence.py --binary target/release/agent-whisker
 python3 -I -B scripts/bench-semantic.py --binary target/release/agent-whisker --model-dir "$MODEL_DIR" --precision fp32
 ```
 
+## 可选的 Jev 复核
+
+在 stdio 进程的环境中设置 `AGENT_WHISKER_MCP_PROFILE`。默认的 `standard` 保留原有离线行为。`evidence` 和 `jev` 都默认启用 `windows=true` 和 `evidence=true`，单次查询可覆盖。用 `AGENT_WHISKER_MCP_LABEL` 在工具说明中标明资料库，用 `--home /绝对路径 mcp` 固定库路径。改完后重新连接。
+
+仅 `jev` 配置为 `retrieve` 增加默认开启的 `jev` 参数。**主题和候选问句可能带有个人信息。** 敏感查询请关闭。可通过服务环境提供 `TYPESAFE_API_KEY`，也可设置 `AGENT_WHISKER_JEV_AUTH=magpie`，请求时从本机 Magpie 的供应商文件读取已有的 TypeSafe 密钥。Unix 下文件必须仅本人可读写。请求直接发送至 [TypeSafe API](https://api.typesafe.ai/docs) 的固定 HTTPS 地址，不跟随重定向。采集器、命令行检索和其余工具均不调用 Jev。
+
+1. 仅复核首条完整命中的主会话用户发言。改写检索、包含通知或子会话、指定非对话角色、关闭证据、仅查文档时跳过。读取事务在同一来源、同一版本和时间范围内取得本地结果与候选问答。双语台词 JSON 中可唯一定位的最后一句中文字幕也可以作为追问，字节偏移指向原记录。
+2. stdio 进程从查询中去掉工单号，过滤明显的凭据、路径和标识符。这些过滤不能识别所有隐私。一次请求只包含剩余主题（最多 96 个 UTF-8 字节）和一至六条助手问句（每条最多 240 字节）。用户答复、原始请求记录、会话 ID、索引中的文件名、工具记录及文档正文留在本机。追问本身可能复述私密信息。网络等待前已结束数据库事务。
+3. `jev-1.16.0` 逐项判断是否继续原操作。多候选时同一请求另做一次可选“都不符合”的单选。首项同操作概率至少 0.60，次项低于 0.60，差距至少 0.15。多项单选还须选中同一项且概率至少 0.80。这些阈值来自实验，模型仍可能混淆同一对象的不同操作。历史内容不能用作授权。
+4. 命中后在原字节预算内成对加入两条留存引文。空间允许时 `jev` 会报告 `matched`、`abstained` 或 `unavailable`。弃选可以移除较弱的字面关联。缺少凭据、响应异常或网络失败时保留本地结果。HTTP 超时设为 1.8 秒。进程用库版本、会话、位置和请求的摘要识别重复查询，60 秒内可复用最近 16 次有效选择或弃选。评分和摘要均不落盘。
+
+运行 `python3 -I -B scripts/bench-jev.py --nana` 可用合成会话检查离线回退。在环境中提供密钥并加 `--live` 将发送固定的合成主题与追问。不加 `--nana` 时使用 Claude 日志，加上后使用 Codex 双语台词。脚本在临时库中核对测试原文、`session_read` 和最终引文。
+
 ## 会话分析
 
 `session_tools`、`session_files`、`session_failures` 和 `session_sql` 共用一次读取事务内的范围筛选。可传 `harness`、`session`、`parent`、`except_session`、`cwd` 或 `project`、`subagents`、`since` 和 `until`。默认为所有启用的宿主，包含子会话。时间区间左闭右开，按对应记录的时间筛选。会话表使用与区间相交的会话。相邻消息也受时间筛选。

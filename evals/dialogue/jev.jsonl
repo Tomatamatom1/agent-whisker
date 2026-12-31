@@ -1,0 +1,48 @@
+{"dataset":"dialogue","topic":"午休提醒","options":["旅行拍的那几张要洗成纸质的吗？","这样也要一起做吗？","要到中午叫你放下手头的工作歇一会儿吗？","午餐的饭盒想用蓝色吗？"],"gold":2}
+{"dataset":"dialogue","topic":"午休提醒","options":["午餐的饭盒想用蓝色吗？","旅行拍的那几张要洗成纸质的吗？","这样也要一起做吗？","今天坐地铁要换哪条线？"],"gold":null}
+{"dataset":"dialogue","topic":"电影字幕","options":["片头的制作人名单要调大字号吗？","要用中文和日文各念一次这篇文章吗？","这样也要一起做吗？","要不要在画面底下显示对白的中文翻译？"],"gold":3}
+{"dataset":"dialogue","topic":"电影字幕","options":["窗帘要选遮光的布料吗？","片头的制作人名单要调大字号吗？","要用中文和日文各念一次这篇文章吗？","这样也要一起做吗？"],"gold":null}
+{"dataset":"dialogue","topic":"睡前故事","options":["晚上准备入睡的时候要讲那个小熊的童话吗？","明天早上需要我帮你整理床铺吗？","要让餐厅帮咱们留两个人晚上吃饭的位置吗？","这样也要一起做吗？"],"gold":0}
+{"dataset":"dialogue","topic":"睡前故事","options":["这样也要一起做吗？","周二那场会议的纪要要打印出来吗？","明天早上需要我帮你整理床铺吗？","要让餐厅帮咱们留两个人晚上吃饭的位置吗？"],"gold":null}
+{"dataset":"dialogue","topic":"周末野餐","options":["这样也要一起做吗？","星期六要把便当带到草坪上一起吃吗？","星期六公园门口需要给车加油吗？","要把充电上限设在百分之八十来减缓电芯老化吗？"],"gold":1}
+{"dataset":"dialogue","topic":"周末野餐","options":["要把充电上限设在百分之八十来减缓电芯老化吗？","这样也要一起做吗？","要把主唱的话筒调响一点吗？","星期六公园门口需要给车加油吗？"],"gold":null}
+{"dataset":"dialogue","topic":"冰箱除霜","options":["要给坐地铁用的那张卡再存点钱吗？","这样也要一起做吗？","要不要把冷冻室里积的那层冰化掉？","冷藏室最上面一格放水果吗？"],"gold":2}
+{"dataset":"dialogue","topic":"冰箱除霜","options":["冷藏室最上面一格放水果吗？","要给坐地铁用的那张卡再存点钱吗？","这样也要一起做吗？","明天去河边锻炼要换鞋吗？"],"gold":null}
+{"dataset":"dialogue","topic":"起床闹钟","options":["明早六点要我先烧好水吗？","需要开窗让新鲜空气进来吗？","这样也要一起做吗？","明早六点需要把你叫醒吗？"],"gold":3}
+{"dataset":"dialogue","topic":"起床闹钟","options":["新消息的横幅停留时间需要增加吗？","明早六点要我先烧好水吗？","需要开窗让新鲜空气进来吗？","这样也要一起做吗？"],"gold":null}
+{"dataset":"dialogue","topic":"听写练习","options":["我念一遍英文单词你来拼出来好吗？","这几个英文单词要按字母排序吗？","周二那两个约会时间重叠了，要把一个推迟吗？","这样也要一起做吗？"],"gold":0}
+{"dataset":"dialogue","topic":"听写练习","options":["这样也要一起做吗？","借来的那本书要贴个书签吗？","这几个英文单词要按字母排序吗？","周二那两个约会时间重叠了，要把一个推迟吗？"],"gold":null}
+{"dataset":"dialogue","topic":"猫咪体检","options":["这样也要一起做吗？","要给小橘约兽医做年度健康检查吗？","小橘的猫砂盆要换到阳台吗？","要把演出用的追光打到主唱身上吗？"],"gold":1}
+{"dataset":"dialogue","topic":"猫咪体检","options":["要把演出用的追光打到主唱身上吗？","这样也要一起做吗？","要换一个更低沉的音色吗？","小橘的猫砂盆要换到阳台吗？"],"gold":null}
+{"dataset":"dialogue","topic":"机票退订","options":["要保存今天沿河跑了多少公里和花了多久吗？","这样也要一起做吗？","Should I cancel the flight and ask the airline for a refund?","Should I switch your seat to an aisle seat?"],"gold":2}
+{"dataset":"dialogue","topic":"机票退订","options":["Should I switch your seat to an aisle seat?","要保存今天沿河跑了多少公里和花了多久吗？","这样也要一起做吗？","这瓶牛奶要放进冷藏室吗？"],"gold":null}
+{"dataset":"dialogue","topic":"照片冲印","options":["要把相机里的素材传到手机上吗？","要把收到新通知时的提示音关掉吗？","这样也要一起做吗？","旅行拍的那几张要洗成纸质的吗？"],"gold":3}
+{"dataset":"dialogue","topic":"照片冲印","options":["包裹里的礼盒要套丝带吗？","要把相机里的素材传到手机上吗？","要把收到新通知时的提示音关掉吗？","这样也要一起做吗？"],"gold":null}
+{"dataset":"dialogue","topic":"双语朗读","options":["要用中文和日文各念一次这篇文章吗？","日语这版稿子的格式要统一吗？","从图书馆借来的那本书要再延长两周归还吗？","这样也要一起做吗？"],"gold":0}
+{"dataset":"dialogue","topic":"双语朗读","options":["这样也要一起做吗？","水杯盖子要买同一种颜色吗？","日语这版稿子的格式要统一吗？","从图书馆借来的那本书要再延长两周归还吗？"],"gold":null}
+{"dataset":"dialogue","topic":"晚餐订位","options":["这样也要一起做吗？","要让餐厅帮咱们留两个人晚上吃饭的位置吗？","今晚要去的餐馆用现金结账吗？","要把念台词的语速放慢一点吗？"],"gold":1}
+{"dataset":"dialogue","topic":"晚餐订位","options":["要把念台词的语速放慢一点吗？","这样也要一起做吗？","午餐的饭盒想用蓝色吗？","今晚要去的餐馆用现金结账吗？"],"gold":null}
+{"dataset":"dialogue","topic":"电池保养","options":["要把牛奶加到待采购清单里吗？","这样也要一起做吗？","要把充电上限设在百分之八十来减缓电芯老化吗？","手机壳要选个轻一点的吗？"],"gold":2}
+{"dataset":"dialogue","topic":"电池保养","options":["手机壳要选个轻一点的吗？","要把牛奶加到待采购清单里吗？","这样也要一起做吗？","片头的制作人名单要调大字号吗？"],"gold":null}
+{"dataset":"dialogue","topic":"交通卡充值","options":["今天坐地铁要换哪条线？","要查一下快递现在送到哪一站了吗？","这样也要一起做吗？","要给坐地铁用的那张卡再存点钱吗？"],"gold":3}
+{"dataset":"dialogue","topic":"交通卡充值","options":["明天早上需要我帮你整理床铺吗？","今天坐地铁要换哪条线？","要查一下快递现在送到哪一站了吗？","这样也要一起做吗？"],"gold":null}
+{"dataset":"dialogue","topic":"房间通风","options":["需要开窗让新鲜空气进来吗？","窗帘要选遮光的布料吗？","要把今天喝水的目标定为八杯吗？","这样也要一起做吗？"],"gold":0}
+{"dataset":"dialogue","topic":"房间通风","options":["这样也要一起做吗？","星期六公园门口需要给车加油吗？","窗帘要选遮光的布料吗？","要把今天喝水的目标定为八杯吗？"],"gold":null}
+{"dataset":"dialogue","topic":"日程冲突","options":["这样也要一起做吗？","周二那两个约会时间重叠了，要把一个推迟吗？","周二那场会议的纪要要打印出来吗？","要到中午叫你放下手头的工作歇一会儿吗？"],"gold":1}
+{"dataset":"dialogue","topic":"日程冲突","options":["要到中午叫你放下手头的工作歇一会儿吗？","这样也要一起做吗？","冷藏室最上面一格放水果吗？","周二那场会议的纪要要打印出来吗？"],"gold":null}
+{"dataset":"dialogue","topic":"舞台灯光","options":["要不要在画面底下显示对白的中文翻译？","这样也要一起做吗？","要把演出用的追光打到主唱身上吗？","要把主唱的话筒调响一点吗？"],"gold":2}
+{"dataset":"dialogue","topic":"舞台灯光","options":["要把主唱的话筒调响一点吗？","要不要在画面底下显示对白的中文翻译？","这样也要一起做吗？","明早六点要我先烧好水吗？"],"gold":null}
+{"dataset":"dialogue","topic":"慢跑记录","options":["明天去河边锻炼要换鞋吗？","晚上准备入睡的时候要讲那个小熊的童话吗？","这样也要一起做吗？","要保存今天沿河跑了多少公里和花了多久吗？"],"gold":3}
+{"dataset":"dialogue","topic":"慢跑记录","options":["这几个英文单词要按字母排序吗？","明天去河边锻炼要换鞋吗？","晚上准备入睡的时候要讲那个小熊的童话吗？","这样也要一起做吗？"],"gold":null}
+{"dataset":"dialogue","topic":"推送静音","options":["要把收到新通知时的提示音关掉吗？","新消息的横幅停留时间需要增加吗？","星期六要把便当带到草坪上一起吃吗？","这样也要一起做吗？"],"gold":0}
+{"dataset":"dialogue","topic":"推送静音","options":["这样也要一起做吗？","小橘的猫砂盆要换到阳台吗？","新消息的横幅停留时间需要增加吗？","星期六要把便当带到草坪上一起吃吗？"],"gold":null}
+{"dataset":"dialogue","topic":"图书续借","options":["这样也要一起做吗？","从图书馆借来的那本书要再延长两周归还吗？","借来的那本书要贴个书签吗？","要不要把冷冻室里积的那层冰化掉？"],"gold":1}
+{"dataset":"dialogue","topic":"图书续借","options":["要不要把冷冻室里积的那层冰化掉？","这样也要一起做吗？","Should I switch your seat to an aisle seat?","借来的那本书要贴个书签吗？"],"gold":null}
+{"dataset":"dialogue","topic":"voice playback speed","options":["明早六点需要把你叫醒吗？","这样也要一起做吗？","要把念台词的语速放慢一点吗？","要换一个更低沉的音色吗？"],"gold":2}
+{"dataset":"dialogue","topic":"voice playback speed","options":["要换一个更低沉的音色吗？","明早六点需要把你叫醒吗？","这样也要一起做吗？","要把相机里的素材传到手机上吗？"],"gold":null}
+{"dataset":"dialogue","topic":"shopping list","options":["这瓶牛奶要放进冷藏室吗？","我念一遍英文单词你来拼出来好吗？","这样也要一起做吗？","要把牛奶加到待采购清单里吗？"],"gold":3}
+{"dataset":"dialogue","topic":"shopping list","options":["日语这版稿子的格式要统一吗？","这瓶牛奶要放进冷藏室吗？","我念一遍英文单词你来拼出来好吗？","这样也要一起做吗？"],"gold":null}
+{"dataset":"dialogue","topic":"package tracking","options":["要查一下快递现在送到哪一站了吗？","包裹里的礼盒要套丝带吗？","要给小橘约兽医做年度健康检查吗？","这样也要一起做吗？"],"gold":0}
+{"dataset":"dialogue","topic":"package tracking","options":["这样也要一起做吗？","今晚要去的餐馆用现金结账吗？","包裹里的礼盒要套丝带吗？","要给小橘约兽医做年度健康检查吗？"],"gold":null}
+{"dataset":"dialogue","topic":"daily water goal","options":["这样也要一起做吗？","要把今天喝水的目标定为八杯吗？","水杯盖子要买同一种颜色吗？","Should I cancel the flight and ask the airline for a refund?"],"gold":1}
+{"dataset":"dialogue","topic":"daily water goal","options":["Should I cancel the flight and ask the airline for a refund?","这样也要一起做吗？","手机壳要选个轻一点的吗？","水杯盖子要买同一种颜色吗？"],"gold":null}

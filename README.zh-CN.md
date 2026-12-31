@@ -2,7 +2,7 @@
 
 [English](README.md) · 简体中文
 
-在终端或 MCP 客户端里检索文档和编程会话。支持**中文、英文和中英混排**。一个 Rust 可执行文件内嵌 DuckDB，离线运行。每条命中都带定位信息，可以回到原文核对。
+在终端或 MCP 客户端里检索文档和编程会话。支持**中文、英文和中英混排**。一个 Rust 可执行文件内嵌 DuckDB，默认离线运行。每条命中都带定位信息，可以回到原文核对。
 
 ## 快速上手
 
@@ -111,7 +111,9 @@ export AGENT_WHISKER_HOME="$(mktemp -d)"
 "$aw" retrieve "Where does photo sorting run now?" --rephrase "整理照片" --windows --evidence --json
 ```
 
-MCP 参数为 `evidence: true`、`windows: true` 和 `rephrase: "整理照片"`。前两项分别补充问答与更正线索、比较长消息内的相邻段落。第三项由调用方给出另一种说法，只补充有余量的会话结果。没有自动翻译或模型调用。使用前请核对说话人、时间和[关联范围](docs/native.zh-CN.md#会话证据实验)。
+MCP 参数为 `evidence: true`、`windows: true` 和 `rephrase: "整理照片"`。前两项分别补充问答与更正线索、比较长消息内的相邻段落。第三项由调用方给出另一种说法，只补充有余量的会话结果。使用前请核对说话人、时间和[关联范围](docs/native.zh-CN.md#会话证据实验)。
+
+在 MCP 服务的环境里设置 `AGENT_WHISKER_MCP_PROFILE=evidence` 可默认开启两项本地增强。可选的 `jev` 配置还允许 `retrieve` 把短检索主题和最多六条候选助手追问发给 TypeSafe，其中可能包含私密内容。请按资料库单独开启。敏感查询传 `jev: false` 可全程离线。详见[凭据、过滤与回退](docs/native.zh-CN.md#可选的-jev-复核)。所有配置下，命令行检索和采集都保持离线。
 
 ## 在 pi 中调用一次
 

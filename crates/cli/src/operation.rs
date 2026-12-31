@@ -47,10 +47,11 @@ impl Cancellation {
     }
 }
 
-// Only Query is reachable from MCP. Only the constrained session_sql grammar is compiled to a query.
+// Only the two read paths Query and Review are reachable from MCP.
 #[derive(Serialize, Deserialize)]
 pub enum Operation {
     Query(Tool, Value),
+    Review(Value),
     Status,
     Doctor,
     Projects,
@@ -120,6 +121,15 @@ impl Client {
         self.run_with(ctx, Operation::Query(tool, input), signal)
     }
 
+    pub fn review(
+        &mut self,
+        ctx: &Context,
+        input: Value,
+        signal: Option<&Cancellation>,
+    ) -> Result<Value> {
+        self.run_with(ctx, Operation::Review(input), signal)
+    }
+
     fn reader(&mut self) -> Result<&mut Reader> {
         if self.reader.is_none() {
             self.reader = Some(self.store.reader()?);
@@ -136,6 +146,7 @@ impl Client {
         use Operation::*;
         let store = &self.store;
         Ok(match op {
+            Review(args) => self.reader()?.retrieve_for_review(ctx, args, cancelled)?,
             Query(tool, args) => self
                 .reader()?
                 .call_cancellable(ctx, tool, args, cancelled)?,
