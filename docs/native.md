@@ -69,7 +69,7 @@ The CLI and standard MCP profile leave these options off by default. They share 
 
 - `evidence` adds separately located quotes under a session hit's `context`. A `relation` such as `possible_answer` or `possible_change` describes a candidate connection. Check its actual scope before treating a decision as superseded. The parent supplies the session ID. Each quote has its own `at`, UTF-8 `offset`, `who` and `time`. A change in the same entry can share `at` with the hit. The first two hits may also bring back a later question and short answer for a matching user request. That search checks up to 96 short dialogue entries in the next 384 positions. It can miss a paraphrase or associate a nearby topic incorrectly.
 - `context_limited` means the group did not fit the byte budget. Where space permits, `context_at` lists the positions to inspect with `session_read`. A `cut` value of `retained` means the entry itself was clipped during collection. Reading it again cannot recover missing original text.
-- `windows` considers additional session candidates before choosing quotations. It scores overlapping pairs of paragraphs and uses sentence groups for long prose. Short messages still compete. Each message counts once in term statistics. The supplementary pass examines up to 512 lexical candidates and 2 MiB of text. `window_limited` reports a bound reached. The pass is approximate. It uses no new tables, backfill, cloud service or persistent scores.
+- `windows` considers additional session candidates before choosing quotations. It scores overlapping pairs of paragraphs and uses sentence groups for long prose. Short messages still compete. Each message counts once in term statistics. The ordinary window pass examines up to 512 lexical candidates. Temporal expansion may probe 16 more within the same 2 MiB scoring budget. `window_limited` reports a bound reached. The pass is approximate. It uses no new tables, backfill, cloud service or persistent scores.
 - `rephrase` supplies a second wording for sessions only. The original results take priority. Additional groups are marked `via: "rephrase"`. If the first quote came from that route, `coverage_query: "rephrase"` identifies the wording used for `coverage` and `missing`. A full first page can leave no room. The original question cannot contain required terms such as numbers, underscores or quoted phrases when using this option. Library-only calls reject it.
 
 Run [the evidence benchmark](../scripts/bench-evidence.py) against a release binary. It uses temporary collections and compares the actual MCP output on [mixed topics](../evals/dialogue/topics.json), [40 short replies](../evals/dialogue/replies.jsonl) and nine long-message challenges. The scripted reader makes at most one additional read on incomplete reply cases. Its byte totals include one compact JSON result per call. These synthetic cases measure evidence retention and give no estimate of real task success or model token savings.
@@ -78,11 +78,36 @@ Run [the evidence benchmark](../scripts/bench-evidence.py) against a release bin
 python3 -I -B scripts/bench-evidence.py --binary target/release/agent-whisker
 ```
 
+### Candidate selection and cost
+
+For a given snapshot the pipeline separates four decisions. A wider search can improve recall even when the previous response had space left.
+
+| Stage | Model | Invariant |
+| --- | --- | --- |
+| [Posting lookup](../crates/core/src/query/rank/cache.rs) | One source occupies a contiguous interval of unit IDs. A cold lookup can push that interval into DuckDB. A cached global posting list is sliced by two binary searches. | A scoped list never serves a broader query. Each posting still passes the visibility and time filters. |
+| [Ranking](../crates/core/src/query/rank.rs) | Score each lexical match once. Apply phrase checks before counting its position in the capped shortlist and the wider window pass. Reuse the located ranges during reranking. | The ordinary shortlist and its reciprocal positions remain independent of additional probes. |
+| [Conversation history](../crates/core/src/query/retrieve/timeline.rs) | Represent different stages in turn, including changes, direct requests, outcomes, other statements, the first request and side topics. | Additional candidates must be full matches in the same main conversation. A conflicting ticket, clipped body or notice cannot supply an extra anchor. |
+| [Selection](../crates/core/src/query/retrieve/packing.rs) | Maximize the evidence score over intact groups, subject to both group count and serialized byte cost. | The initial hit and already visible direct exchanges and corrections remain protected. |
+
+The reader evicts least recently used lists to stay within 500,000 postings and 2,048 keys. Generation or database identity changes invalidate this cache. The window map lives for one query only. A first global search following a scoped search may still have to read the global index.
+
+Window expansion applies to `balanced` and `compact` with evidence and windows enabled, main dialogue only, and room for at least two hits. A single term needs a session filter or a mandatory key. For unquoted queries with a single conversation in the ranked tail, sample from both ends of strata defined by speaker, matched terms and lexical score. Up to 16 additional rows can compete for secondary positions. `window_limited` remains set when the ordinary scan overflows. The scan is approximate. A broad query that spans distinct ticket identifiers skips the timeline. Repeated assistant templates with changing counters are weak evidence of an outcome. Template normalization affects selection only. No retained text is rewritten or deleted.
+
+[The long-session benchmark](../scripts/bench-recall.py) reports complete citations, losses from previously complete cases, and an upper bound from the number of distinct required blocks plus the pinned first block. This bound ignores byte cost. [The cost benchmark](../scripts/bench-paths.py) runs old, new, new and old services against one synthetic database and checks result equality except for sync and generation metadata. Set `OLD` to the previous binary. These scripts use synthetic data, the Jev profile and `jev=false`.
+
+```sh
+new=target/release/agent-whisker
+python3 -I -B scripts/bench-recall.py --binary "$new" --baseline "$OLD"
+python3 -I -B scripts/bench-recall.py --binary "$new" --baseline "$OLD" --long --seed 921
+python3 -I -B scripts/bench-recall.py --binary "$new" --baseline "$OLD" --transfer --seed 5017
+python3 -I -B scripts/bench-paths.py --binary "$new" --baseline "$OLD" --repeats 48
+```
+
 ### Fitting evidence into a byte budget
 
-`packing` accepts `ranked` (CLI and standard MCP), `balanced` (evidence and Jev profiles) or `compact` (explicit). The latter two imply `evidence: true`. Setting `evidence: false` alone restores ranked selection. Balanced changes the selection only under byte pressure and only for a higher evidence score. Compact also tries to shorten an uncapped result. Unresolved exchanges retain balanced context. `budget_limited` describes byte pressure, so a compact result may omit material without this flag.
+`packing` accepts `ranked` (CLI and standard MCP), `balanced` (evidence and Jev profiles) or `compact` (explicit). The latter two imply `evidence: true`. Setting `evidence: false` alone restores ranked selection. Balanced changes the selection only for a higher evidence score under byte or candidate pressure. Compact also tries to shorten an uncapped result. Unresolved exchanges retain balanced context. `budget_limited` describes byte pressure, so a compact result may omit material without this flag.
 
-The [selector](../crates/core/src/query/retrieve/packing.rs) uses one candidate list from the original snapshot. It requires a single main conversation and a full-term first hit with its context intact. Mixed sources, notices and child hits retain ranked selection. The first group, identified corrections and direct exchanges already shown intact remain fixed. The search tries every feasible subset of up to 12 groups including the anchor (at most 2,048 combinations). Costs include escaped UTF-8 JSON, delimiters and metadata. The order of selected groups and the bytes at their source offsets are unchanged.
+The [selector](../crates/core/src/query/retrieve/packing.rs) uses up to 12 groups from the same snapshot even if the caller asks for fewer. It requires a single main conversation and a full-term first hit with its context intact. Mixed sources, notices and child hits retain ranked selection. The first group, identified corrections and direct exchanges already shown intact remain fixed. The search considers every feasible subset that respects both `limit` and `max_bytes` and includes the anchor (at most 2,048 combinations). Costs include escaped UTF-8 JSON, delimiters and metadata. Retained groups keep their relative order and original byte offsets. Additional candidates can occupy secondary slots.
 
 The score prioritizes recent changes, direct exchanges, additional changes and reports following the answer and changes. English stems and Chinese pairs help distinguish side questions. Balanced breaks evidence ties by original rank weight, compact by fewer bytes. These are heuristics. Adjacent tasks can share vocabulary and a status message need not be a test result. Exact optimization of this score does not guarantee that the answer is correct. Review and rephrasing can still affect the final packet.
 

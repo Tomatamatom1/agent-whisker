@@ -1,5 +1,6 @@
 mod evidence;
 mod packing;
+mod timeline;
 mod windows;
 use super::{
     Args, Context, Notices, Reader, Selection, Tool, View, entry,
@@ -229,6 +230,13 @@ impl View<'_> {
         }
         let limit = args.limit.unwrap_or(6);
         let bytes = args.max_bytes.unwrap_or(4096);
+        let policy = args.packing.as_deref().unwrap_or("ranked");
+        let can_pack = policy != "ranked"
+            && args.evidence
+            && limit > 1
+            && matches!(args.role.as_deref(), None | Some("dialogue"))
+            && !args.include_notices;
+        let use_timeline = can_pack && args.windows && !args.subagents.unwrap_or(false);
         let quote_bytes = (bytes / 3).min(672).max(raw.len().min(bytes - 448));
         let depth = (limit * 4).max(16);
         let why = raw.split_whitespace().any(|word| {
@@ -240,6 +248,7 @@ impl View<'_> {
             .iter()
             .any(|s| raw.contains(s));
         let mut pool = Vec::new();
+        let mut scanned = windows::Scanned::default();
         let mut frequencies = Frequencies::default();
         let mut sessions = None;
         let mut result =
@@ -264,12 +273,34 @@ impl View<'_> {
             result["searched"]["notices"] =
                 (args.include_notices || sel.speaker.as_deref() == Some("all")).into();
             let cap = if why { 12 } else { 6 };
-            let (hits, freq) = self.candidates(slice::from_ref(&focus.query), &sel, depth, cap)?;
+            let probes = if args.windows
+                && (focus.query.terms.len() >= 2
+                    || (use_timeline
+                        && (args.session.is_some() || !focus.query.mandatory().is_empty())))
+            {
+                windows::PROBES
+            } else {
+                0
+            };
+            let reserve = if use_timeline && pool.is_empty() {
+                windows::RESERVE
+            } else {
+                0
+            };
+            let (hits, freq, candidates) = self.candidate_pools(
+                slice::from_ref(&focus.query),
+                &sel,
+                depth,
+                cap,
+                (probes, reserve),
+            )?;
             frequencies.merge(freq);
             pool.extend(hits);
-            if args.windows {
+            if !candidates.head.is_empty() {
                 focus.weights = frequencies.weights(&focus.query);
-                if self.supplement(&focus, &sel, &mut pool, quote_bytes, depth, cap)? {
+                scanned =
+                    self.supplement(&focus, candidates, &mut pool, quote_bytes, depth, cap)?;
+                if scanned.limited {
                     result["window_limited"] = true.into();
                 }
             }
@@ -286,8 +317,32 @@ impl View<'_> {
             sessions = Some(sel);
         }
         focus.weights = frequencies.weights(&focus.query);
-        let units = self.passage_units(&pool, args.evidence)?;
-        let mut passages = rerank(pool, &units, &focus, raw, quote_bytes, args.windows)?;
+        let use_timeline = use_timeline
+            && pool
+                .first()
+                .is_some_and(|first| pool.iter().all(|c| c.uid >> 32 == first.uid >> 32));
+        let mixed_tickets = use_timeline
+            && focus.spans_tickets(scanned.locations.iter().filter_map(|(uid, w)| {
+                w.as_ref()
+                    .filter(|w| focus.query.complete(w.matched))
+                    .map(|w| &scanned.units[uid].body[w.range.clone()])
+            }));
+        let use_timeline = use_timeline && !mixed_tickets;
+        let timeline = if use_timeline && !scanned.remaining.is_empty() {
+            scanned.extend_timeline(&mut pool, &focus, raw, limit)
+        } else {
+            timeline::Timeline::default()
+        };
+        let units = self.passage_units(&pool, args.evidence, scanned.units)?;
+        let mut passages = rerank(
+            pool,
+            &units,
+            &focus,
+            raw,
+            quote_bytes,
+            args.windows,
+            scanned.locations,
+        )?;
         if args.evidence
             && passages
                 .iter()
@@ -295,6 +350,14 @@ impl View<'_> {
         {
             passages
                 .retain(|p| units[&p.uid].role.is_empty() || evidence::topical(&focus, p.matched));
+        }
+        // First score exactly the original candidates. New anchors may compete
+        // for spare positions but never become the initial hit or Jev request.
+        let mut extras = Vec::new();
+        if !timeline.extra.is_empty() {
+            (passages, extras) = passages
+                .into_iter()
+                .partition(|p| !timeline.extra.contains(&p.uid));
         }
         if focus.query.han && limit >= 3 {
             related_rule(&mut passages, &units, &focus, quote_bytes);
@@ -325,31 +388,37 @@ impl View<'_> {
             quote_bytes,
             evidence: args.evidence,
         };
-        let policy = args.packing.as_deref().unwrap_or("ranked");
-        let consider = policy != "ranked"
-            && args.evidence
-            && limit > 1
-            && matches!(args.role.as_deref(), None | Some("dialogue"))
-            && !args.include_notices
+        let consider = can_pack
             && passages
                 .first()
-                .is_some_and(|p| !packet.units[&p.uid].role.is_empty());
+                .is_some_and(|p| !packet.units[&p.uid].role.is_empty())
+            && !mixed_tickets
+            && !packet.focus.spans_tickets(
+                passages
+                    .iter()
+                    .map(|p| &packet.units[&p.uid].body[p.range.clone()]),
+            );
         let initial = consider.then(|| result.clone());
         let mut lookahead = consider.then(HashMap::new);
         let ranked = packet.fill(result, &passages, limit, bytes, review, lookahead.as_mut())?;
         let compact = policy == "compact";
+        let expanded = !extras.is_empty() || (use_timeline && passages.len() > limit);
         if let Some(initial) = initial
-            && (ranked["budget_limited"] == true || compact)
+            && (ranked["budget_limited"] == true || compact || expanded)
             && ranked["coverage"] == "all_terms"
             && ranked["hits"][0]["context_limited"] != true
         {
             // Reuse the ranked passages, loaded bodies and original excerpt width.
             // Neither a second search nor a second model request is needed.
-            let candidates = if ranked["budget_limited"] == true {
+            let candidates = if ranked["budget_limited"] == true || expanded {
+                // Leave the requested prefix intact. Even a why-query can
+                // fill twelve ordinary positions before seeing a correction.
+                let boundary = limit.min(passages.len());
+                passages.splice(boundary..boundary, extras);
                 packet.fill(
                     initial,
                     &passages,
-                    limit,
+                    if expanded { packing::MAX_GROUPS } else { limit },
                     usize::MAX,
                     None,
                     lookahead.as_mut(),
@@ -357,14 +426,22 @@ impl View<'_> {
             } else {
                 ranked.clone()
             };
-            if let Some(selected) = packing::select(candidates, &ranked, bytes, compact)? {
+            let capacity = packing::Capacity { bytes, hits: limit };
+            if let Some(selected) =
+                packing::select(candidates, &ranked, capacity, compact, &timeline.recurring)?
+            {
                 return Ok(selected);
             }
         }
         Ok(ranked)
     }
 
-    fn passage_units(&self, pool: &[Candidate], evidence: bool) -> Result<HashMap<i64, Unit>> {
+    fn passage_units(
+        &self,
+        pool: &[Candidate],
+        evidence: bool,
+        mut units: HashMap<i64, Unit>,
+    ) -> Result<HashMap<i64, Unit>> {
         let mut ids = Vec::new();
         for c in pool {
             ids.push(c.uid);
@@ -385,7 +462,11 @@ impl View<'_> {
         }
         ids.sort_unstable();
         ids.dedup();
-        let mut units = self.bodies(&ids)?;
+        // Keep only the requested neighbours. Unrelated scanned rows must not
+        // affect how far a caller can follow a conversation.
+        units.retain(|id, _| ids.binary_search(id).is_ok());
+        ids.retain(|id| !units.contains_key(id));
+        units.extend(self.bodies(&ids)?);
         // Ordinary dialogue needs a single batch. Request a short extension only
         // where a tool separates the matching turn from its neighbour.
         let mut extra = HashSet::new();
@@ -439,12 +520,15 @@ fn rerank(
     raw: &str,
     quote_bytes: usize,
     use_windows: bool,
+    mut locations: HashMap<i64, Option<crate::lexical::Window>>,
 ) -> Result<Vec<Passage>> {
     let mut passages = Vec::new();
     for c in pool {
         let u = units.get(&c.uid).context("missing indexed passage")?;
         let located = if use_windows && !u.role.is_empty() {
-            windows::locate(focus, &u.body, quote_bytes)
+            locations
+                .remove(&c.uid)
+                .unwrap_or_else(|| windows::locate(focus, &u.body, quote_bytes))
         } else {
             focus.locate(&u.body, quote_bytes)
         };

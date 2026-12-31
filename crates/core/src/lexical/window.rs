@@ -137,6 +137,19 @@ impl Focus {
             })
     }
 
+    /// A broad topic can span unrelated tickets in one conversation. A
+    /// specific query already requires its own ticket at every match.
+    pub fn spans_tickets<'a>(&self, texts: impl Iterator<Item = &'a str>) -> bool {
+        if !self.tickets.is_empty() {
+            return self.tickets.len() > 1;
+        }
+        let mut tickets = texts.flat_map(|s| TICKET.captures_iter(s));
+        let Some(first) = tickets.next() else {
+            return false;
+        };
+        tickets.any(|other| !first[1].eq_ignore_ascii_case(&other[1]) || first[2] != other[2])
+    }
+
     pub fn locate(&self, body: &str, budget: usize) -> Option<Window> {
         // For each possible right edge the last occurrence of each term gives the
         // shortest span containing every term still in range.

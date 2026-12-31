@@ -7,17 +7,17 @@ use regex::Regex;
 use serde_json::Value;
 use std::{cmp::Reverse, collections::HashSet, sync::LazyLock};
 
-static ASIDE: LazyLock<Regex> = LazyLock::new(|| {
+pub(super) static ASIDE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)顺便|顺带|另外|附带|还要|还有|题外|插一句|\b(?:by the way|separately|as an aside|unrelated|one more thing)\b").unwrap()
 });
-static RESULT: LazyLock<Regex> = LazyLock::new(|| {
+pub(super) static RESULT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?i)实测|通过|复核|核验|验收|重跑|复跑|复测|验证|一致|对得上|生效|失效|",
         r"成功|失败|出错|报错|退出码|无误|不符|不匹配|[0-9]+\s*/\s*[0-9]+|",
         r"\b(?:pass(ed)?|verified|matched|succeeded|failed|failure|exit code|confirmed|reproduced|reran|retested)\b"
     )).unwrap()
 });
-static PROVISIONAL: LazyLock<Regex> = LazyLock::new(|| {
+pub(super) static PROVISIONAL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?i)待验证|还没|未运行|将要|计划|准备|预计|旧版|初次|尚未|正在|稍后|先前|",
         r"检查中|进行中|排队中|我在(?:整理|合并|检查|核对|等待)|还在(?:读|写|等|检查|跑|继续)|下一步|",
@@ -38,7 +38,7 @@ struct Group {
     side_topic: bool,
 }
 
-fn opening(text: &str) -> &str {
+pub(super) fn opening(text: &str) -> &str {
     let text = crate::prefix(text, 384);
     let end = text
         .match_indices(['。', '\n', '!', '！', '.'])
@@ -48,7 +48,7 @@ fn opening(text: &str) -> &str {
 }
 
 impl Group {
-    fn from_hit(h: &Value) -> Result<Self> {
+    fn from_hit(h: &Value, recurring: &HashSet<u64>) -> Result<Self> {
         let mut g = Self {
             bytes: serde_json::to_vec(h)?.len() + 1,
             ..Self::default()
@@ -88,6 +88,7 @@ impl Group {
                 && (row.get("relation").is_none()
                     || (row["relation"] == "reply" && RESULT.is_match(text)))
                 && !PROVISIONAL.is_match(text)
+                && !recurring.contains(&at)
             {
                 g.report = Some(at);
             }
@@ -98,10 +99,10 @@ impl Group {
 
 // Compare reports to the question and answer, not the repeated topic prefix.
 // Overlap shared by primary and side questions carries no vote.
-fn describe(items: &[Value]) -> Result<Vec<Group>> {
+fn describe(items: &[Value], recurring: &HashSet<u64>) -> Result<Vec<Group>> {
     let mut groups = items
         .iter()
-        .map(Group::from_hit)
+        .map(|h| Group::from_hit(h, recurring))
         .collect::<Result<Vec<_>>>()?;
     let mut subjects = [HashSet::new(), HashSet::new()];
     for (g, h) in groups.iter().zip(items).filter(|(g, _)| g.answer > 0) {
@@ -203,29 +204,40 @@ impl Plan {
     }
 }
 
-// At most 12 public hits. Fixing the first yields at most 2^11 subsets.
+pub(super) const MAX_GROUPS: usize = 12;
+
+#[derive(Clone, Copy)]
+pub(super) struct Capacity {
+    pub bytes: usize,
+    pub hits: usize,
+}
+
+// At most 12 candidate groups. Fixing the first yields at most 2^11 subsets.
 // All costs are positive, so an over-budget branch can be pruned exactly.
-fn best(groups: &[Group], required: usize, capacity: usize, compact: bool) -> Option<Plan> {
+fn best(groups: &[Group], required: usize, capacity: Capacity, compact: bool) -> Option<Plan> {
     let mut seed = Plan::default();
     for i in 0..groups.len() {
         if required & (1 << i) != 0 {
             seed = seed.with(i, groups);
         }
     }
-    if seed.bytes > capacity {
+    if seed.bytes > capacity.bytes || seed.mask.count_ones() as usize > capacity.hits {
         return None;
     }
     let mut best = seed;
     fn extend(
         groups: &[Group],
-        capacity: usize,
+        capacity: Capacity,
         compact: bool,
         start: usize,
         current: Plan,
         best: &mut Plan,
     ) {
+        if current.mask.count_ones() as usize == capacity.hits {
+            return;
+        }
         for (i, &g) in groups.iter().enumerate().skip(start) {
-            if current.mask & (1 << i) != 0 || current.bytes + g.bytes > capacity {
+            if current.mask & (1 << i) != 0 || current.bytes + g.bytes > capacity.bytes {
                 continue;
             }
             let next = current.with(i, groups);
@@ -242,15 +254,16 @@ fn best(groups: &[Group], required: usize, capacity: usize, compact: bool) -> Op
 pub(super) fn select(
     mut wide: Value,
     ranked: &Value,
-    budget: usize,
+    budget: Capacity,
     compact: bool,
+    recurring: &HashSet<u64>,
 ) -> Result<Option<Value>> {
     let rows = wide["hits"].take();
     let items = rows.as_array().unwrap();
     let Some(session) = items.first().and_then(|h| h["session"].as_str()) else {
         return Ok(None);
     };
-    if !(2..=12).contains(&items.len())
+    if !(2..=MAX_GROUPS).contains(&items.len())
         || items[0] != ranked["hits"][0]
         || items
             .iter()
@@ -258,7 +271,7 @@ pub(super) fn select(
     {
         return Ok(None);
     }
-    let groups = describe(items)?;
+    let groups = describe(items, recurring)?;
     let originals = ranked["hits"].as_array().unwrap();
     // Score both choices against the same pool of questions. In the ranked
     // packet only, a group may have been reduced to a locator.
@@ -266,7 +279,7 @@ pub(super) fn select(
         .iter()
         .map(|h| match items.iter().position(|item| item == h) {
             Some(i) => Ok(groups[i]),
-            None => Group::from_hit(h),
+            None => Group::from_hit(h, recurring),
         })
         .collect::<Result<Vec<_>>>()?;
     let before = (0..prior.len())
@@ -287,7 +300,10 @@ pub(super) fn select(
     }
     // One extra comma per group, with the first comma credited to the header.
     let header = serde_json::to_vec(&wide)?.len() - 1;
-    let capacity = budget.saturating_sub(header);
+    let capacity = Capacity {
+        bytes: budget.bytes.saturating_sub(header),
+        ..budget
+    };
     let Some(mut plan) = best(&groups, required, capacity, compact) else {
         return Ok(None);
     };
@@ -312,7 +328,7 @@ pub(super) fn select(
     wide["hits"] = Value::Array(hits);
     let actual = serde_json::to_vec(&wide)?.len();
     ensure!(
-        actual == header + plan.bytes && actual <= budget,
+        actual == header + plan.bytes && actual <= budget.bytes,
         "inconsistent evidence byte count"
     );
     Ok(Some(wide))
@@ -325,9 +341,9 @@ mod tests {
 
     // Compute the objective from scratch for every mask. Do not reuse the
     // incremental update or the recursive solver's pruning decisions.
-    fn enumerate(groups: &[Group], required: usize, cap: usize, compact: bool) -> Option<usize> {
+    fn enumerate(groups: &[Group], required: usize, cap: Capacity, compact: bool) -> Option<usize> {
         (1usize..1 << groups.len())
-            .filter(|&mask| (mask & required) == required)
+            .filter(|&mask| (mask & required) == required && mask.count_ones() as usize <= cap.hits)
             .filter_map(|mask| {
                 let subset = || {
                     groups
@@ -336,7 +352,7 @@ mod tests {
                         .filter(|(i, _)| mask & (1 << i) != 0)
                 };
                 let bytes = subset().map(|(_, g)| g.bytes).sum::<usize>();
-                if bytes > cap {
+                if bytes > cap.bytes {
                     return None;
                 }
                 let weight = subset().map(|(i, _)| 4096 / (i + 1)).sum::<usize>();
@@ -406,11 +422,14 @@ mod tests {
                 let max = groups.iter().map(|g| g.bytes).sum::<usize>();
                 for compact in [false, true] {
                     for cap in [min - 1, min, (min + max) / 2, max - 1, max] {
-                        let got = best(&groups, required, cap, compact);
-                        assert_eq!(
-                            got.map(|p| p.mask),
-                            enumerate(&groups, required, cap, compact)
-                        );
+                        for hits in [1, n.div_ceil(2), n] {
+                            let budget = Capacity { bytes: cap, hits };
+                            let got = best(&groups, required, budget, compact);
+                            assert_eq!(
+                                got.map(|p| p.mask),
+                                enumerate(&groups, required, budget, compact)
+                            );
+                        }
                     }
                 }
             }
@@ -430,18 +449,22 @@ mod tests {
         let expected = json!({"hits":[decision,fail],"budget_limited":true});
         let cap = serde_json::to_vec(&ranked)?.len();
         assert!(serde_json::to_vec(&expected)?.len() <= cap);
+        let cap = Capacity {
+            bytes: cap,
+            hits: 2,
+        };
         for compact in [false, true] {
             assert_eq!(
-                select(wide.clone(), &ranked, cap, compact)?,
+                select(wide.clone(), &ranked, cap, compact, &HashSet::new())?,
                 Some(expected.clone())
             );
         }
         let mut other = wide.clone();
         other["hits"][2]["session"] = "different".into();
-        assert!(select(other, &ranked, cap, true)?.is_none());
+        assert!(select(other, &ranked, cap, true, &HashSet::new())?.is_none());
         let mut child = wide;
         child["hits"][1]["subagent"] = true.into();
-        assert!(select(child, &ranked, cap, true)?.is_none());
+        assert!(select(child, &ranked, cap, true, &HashSet::new())?.is_none());
         Ok(())
     }
 }

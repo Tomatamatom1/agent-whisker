@@ -523,3 +523,181 @@ fn compact_preserves_standalone_revisions_and_conflicting_reports() -> Result<()
     );
     Ok(())
 }
+
+#[test]
+fn a_single_session_cache_cannot_answer_for_a_sibling_or_an_old_generation() -> Result<()> {
+    let f = Logs::new()?;
+    f.log(
+        "one",
+        &[
+            ("user", "琥珀 harbor alpha"),
+            ("assistant", "harbor 琥珀 first"),
+        ],
+    )?;
+    f.log(
+        "two",
+        &[
+            ("user", "琥珀 harbor beta"),
+            ("assistant", "harbor 琥珀 second"),
+        ],
+    )?;
+    f.sync()?;
+    let mut reader = f.store.reader()?;
+    let call = |r: &mut agent_whisker_core::Reader, args: Value| -> Result<Value> {
+        let scoped = r.call(&f.ctx, Tool::Retrieve, args.clone())?;
+        assert_eq!(scoped, f.get(args)?);
+        Ok(scoped)
+    };
+    let query = "harbor 琥珀";
+    let first = json!({"query":query,"session":"one","windows":true});
+    let other = json!({"query":query,"session":"two","windows":true});
+    let both = json!({"query":query,"corpus":"sessions","windows":true});
+    let a = call(&mut reader, first.clone())?;
+    assert!(has(&a, "alpha") && !has(&a, "beta"));
+    let ab = call(&mut reader, both.clone())?;
+    assert!(has(&ab, "alpha") && has(&ab, "beta"));
+    let b = call(&mut reader, other.clone())?;
+    assert!(has(&b, "beta") && !has(&b, "alpha"));
+    let user = call(
+        &mut reader,
+        json!({"query":query,"session":"two","role":"user"}),
+    )?;
+    assert!(has(&user, "beta") && !has(&user, "second"));
+    let phrase = call(
+        &mut reader,
+        json!({"query":"\"harbor beta\"","session":"one"}),
+    )?;
+    assert_eq!(phrase["hits"], json!([]));
+    let new = [
+        ("user", "琥珀 harbor alpha"),
+        ("assistant", "harbor 琥珀 first"),
+        ("user", "琥珀 harbor appended"),
+    ];
+    f.log("one", &new)?;
+    f.sync()?;
+    let changed = call(&mut reader, both)?;
+    assert_ne!(changed["generation"], ab["generation"]);
+    assert!(has(&changed, "appended"));
+    assert!(!has(&call(&mut reader, other)?, "appended"));
+    assert!(has(&call(&mut reader, first)?, "appended"));
+    Ok(())
+}
+
+#[test]
+fn a_buried_exchange_survives_progress_without_changing_the_anchor() -> Result<()> {
+    let f = Logs::new()?;
+    let mut lines = vec![
+        (
+            "user",
+            "Could you arrange a morning review for BIRD_400 log archive by Friday?".to_owned(),
+        ),
+        ("assistant", "Should we use the blue disk?".into()),
+        ("user", "Yes, only that disk.".into()),
+        ("assistant", "Noted.".into()),
+        (
+            "user",
+            "BIRD_400 log archive. Correction. Use the green disk only after the dry run.".into(),
+        ),
+        ("assistant", "Noted.".into()),
+        (
+            "assistant",
+            "BIRD_400 log archive. The green disk failed the final verification in the dry run."
+                .into(),
+        ),
+        ("assistant", "Noted.".into()),
+    ];
+    for i in 0..630 {
+        lines.push((
+            "assistant",
+            format!("BIRD_400 log archive. Still running {i}."),
+        ));
+    }
+    lines.push((
+        "user",
+        "BIRD_401 log archive. Correction. Never include this ticket.".into(),
+    ));
+    let borrowed = lines
+        .iter()
+        .map(|(k, t)| (*k, t.as_str()))
+        .collect::<Vec<_>>();
+    f.log("busy", &borrowed)?;
+    f.sync()?;
+    let args = json!({"query":"BIRD_400 log archive","evidence":true,"windows":true,
+                      "session":"busy","max_bytes":2048,"limit":4});
+    let ranked = f.get(args.clone())?;
+    assert_eq!(ranked["window_limited"], true);
+    assert!(!has(&ranked, "blue disk"));
+    for policy in ["balanced", "compact"] {
+        let mut request = args.clone();
+        request["packing"] = policy.into();
+        let result = f.get(request.clone())?;
+        assert_eq!(ranked["hits"][0], result["hits"][0]);
+        assert_eq!(result["window_limited"], true);
+        assert!(result["hits"].as_array().unwrap().len() <= 4);
+        for required in [
+            "blue disk",
+            "only that disk",
+            "green disk only",
+            "failed the final",
+        ] {
+            assert!(has(&result, required), "{required}: {result}");
+        }
+        assert!(!has(&result, "BIRD_401"));
+        for q in quotes(&result) {
+            let (role, source) = borrowed[q["at"].as_u64().unwrap() as usize];
+            assert_eq!(q["who"], role);
+            let start = q["offset"].as_u64().unwrap() as usize;
+            assert!(source[start..].starts_with(q["text"].as_str().unwrap()));
+        }
+        let mut scope = request.clone();
+        scope["since"] = "2023-11-14T22:13:30Z".into();
+        let filtered = f.get(scope)?;
+        assert!(!has(&filtered, "green disk") && !has(&filtered, "blue disk"));
+        request["role"] = "assistant".into();
+        assert!(!has(&f.get(request)?, "only that disk"));
+    }
+    Ok(())
+}
+
+#[test]
+fn overlapping_ticket_topics_do_not_form_a_single_timeline() -> Result<()> {
+    let f = Logs::new()?;
+    let mut turns = vec![
+        (
+            "user",
+            "FORK_73 copper relay. Decide the release.".to_owned(),
+        ),
+        ("assistant", "May I publish it?".into()),
+        ("user", "Wait for the next build.".into()),
+        ("assistant", "Noted.".into()),
+    ];
+    for i in 0..20 {
+        turns.push((
+            "assistant",
+            format!("FORK_74 copper relay. Still running {i}."),
+        ));
+    }
+    turns.push((
+        "assistant",
+        "FORK_74 copper relay. Published successfully.".into(),
+    ));
+    f.log(
+        "split",
+        &turns
+            .iter()
+            .map(|(who, text)| (*who, text.as_str()))
+            .collect::<Vec<_>>(),
+    )?;
+    f.sync()?;
+    let args = json!({"query":"copper relay","session":"split","windows":true,"evidence":true,"max_bytes":2048,"limit":3});
+    let ranked = f.get(args.clone())?;
+    for policy in ["balanced", "compact"] {
+        let mut call = args.clone();
+        call["packing"] = policy.into();
+        assert_eq!(ranked, f.get(call)?);
+    }
+    let exact =
+        f.get(json!({"query":"FORK_73 copper relay","packing":"balanced","windows":true}))?;
+    assert!(has(&exact, "next build") && !has(&exact, "FORK_74"));
+    Ok(())
+}

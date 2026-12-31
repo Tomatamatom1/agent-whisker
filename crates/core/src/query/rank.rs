@@ -1,10 +1,12 @@
+mod cache;
 use super::{Args, Selection, Tool, View, entry, metadata, store::unit_row};
 use crate::{
     Unit, iso,
-    lexical::{Focus, Query, excerpt, han},
+    lexical::{Focus, Query, excerpt},
 };
 use anyhow::{Context, Result, ensure};
-use duckdb::{Connection, params_from_iter};
+pub(super) use cache::Cache;
+use duckdb::params_from_iter;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -20,104 +22,14 @@ struct Posting {
     speaker: u8,
 }
 
-#[derive(Default)]
-pub(super) struct Cache {
-    terms: HashMap<String, Rc<Vec<Posting>>>,
-    count: usize,
-    summaries: Option<Rc<HashSet<i64>>>,
+impl Posting {
+    fn slot(&self) -> u32 {
+        (self.uid >> 32) as u32
+    }
 }
 
 fn slots(n: usize) -> String {
     std::iter::repeat_n("?", n).collect::<Vec<_>>().join(",")
-}
-
-// Equality filters let DuckDB skip sorted row groups independently for each key.
-fn load_postings<K: duckdb::ToSql>(
-    db: &Connection,
-    table: &str,
-    keys: &mut [(K, &mut Vec<Posting>)],
-) -> Result<()> {
-    for batch in keys.chunks_mut(16) {
-        let sql = (0..batch.len())
-            .map(|i| {
-                format!("SELECT {i},uid,tf,words,field,speaker,ts_ms FROM {table} WHERE term=?")
-            })
-            .collect::<Vec<_>>()
-            .join(" UNION ALL ");
-        let mut stmt = db.prepare_cached(&sql)?;
-        let mut rows = stmt.query(params_from_iter(batch.iter().map(|(key, _)| key)))?;
-        while let Some(row) = rows.next()? {
-            let i: u32 = row.get(0)?;
-            batch[i as usize].1.push(Posting {
-                uid: row.get(1)?,
-                tf: row.get(2)?,
-                words: row.get(3)?,
-                field: row.get(4)?,
-                speaker: row.get(5)?,
-                ts: row.get(6)?,
-            });
-        }
-    }
-    Ok(())
-}
-
-impl Cache {
-    pub(super) fn summaries(&mut self, db: &Connection) -> Result<Rc<HashSet<i64>>> {
-        if let Some(ids) = &self.summaries {
-            return Ok(Rc::clone(ids));
-        }
-        let ids = Rc::new(
-            db.prepare("SELECT uid FROM units WHERE origin='summary'")?
-                .query_map([], |row| row.get(0))?
-                .collect::<duckdb::Result<HashSet<_>>>()?,
-        );
-        self.summaries = Some(Rc::clone(&ids));
-        Ok(ids)
-    }
-
-    fn get(
-        &mut self,
-        db: &Connection,
-        queries: &[Query],
-    ) -> Result<HashMap<String, Rc<Vec<Posting>>>> {
-        const BUDGET: usize = 500_000;
-        let mut result = HashMap::new();
-        let mut missing = HashMap::new();
-        for key in queries.iter().flat_map(|q| q.terms.iter()) {
-            if let Some(list) = self.terms.get(key) {
-                result.insert(key.clone(), Rc::clone(list));
-            } else {
-                missing.entry(key.clone()).or_insert_with(Vec::new);
-            }
-        }
-        if missing.is_empty() {
-            return Ok(result);
-        }
-        let mut chinese = Vec::new();
-        let mut words = Vec::new();
-        for (key, hits) in &mut missing {
-            if han::starts(key) {
-                chinese.push((han::key(key), hits));
-            } else {
-                words.push((key, hits));
-            }
-        }
-        load_postings(db, "postings", &mut words)?;
-        load_postings(db, "han_postings", &mut chinese)?;
-        for (key, list) in missing {
-            let list = Rc::new(list);
-            if list.len() <= BUDGET {
-                if self.count + list.len() > BUDGET || self.terms.len() >= 2048 {
-                    self.terms.clear();
-                    self.count = 0;
-                }
-                self.count += list.len();
-                self.terms.insert(key.clone(), Rc::clone(&list));
-            }
-            result.insert(key, list);
-        }
-        Ok(result)
-    }
 }
 
 #[derive(Default)]
@@ -151,7 +63,8 @@ struct Score {
     score: f64,
     weight: f64,
     matched: u64,
-    required: usize,
+    required: u8,
+    speaker: u8,
     ts: i64,
 }
 
@@ -169,24 +82,95 @@ pub(super) struct Candidate {
     queries: Vec<usize>,
 }
 
+#[derive(Default)]
+pub(super) struct Probes {
+    pub head: Vec<Candidate>,
+    pub tail: Vec<Candidate>,
+}
+
+impl Candidate {
+    fn single(uid: i64, score: &Score, query: &Query, position: usize) -> Self {
+        Self {
+            uid,
+            score: 1.0 / (RRF_K + position as f64),
+            ts: score.ts,
+            weight: score.weight,
+            matched: score.matched,
+            all_keys: score.matched.count_ones() as usize == query.terms.len(),
+            covered: query.complete(score.matched),
+            queries: Vec::new(),
+        }
+    }
+}
+
+// A long run of short, equally ranked progress messages can hide a unique
+// exchange below the scan cutoff. Sample both ends of different scoring
+// strata using only metadata already computed for a single conversation.
+fn tail_probes(
+    ranked: &[(i64, Score)],
+    query: &Query,
+    offset: usize,
+    limit: usize,
+) -> Vec<Candidate> {
+    let mut tail = Vec::new();
+    if limit == 0
+        || ranked.len() <= offset
+        || query.quoted()
+        || !ranked.iter().all(|(uid, _)| uid >> 32 == ranked[0].0 >> 32)
+    {
+        return tail;
+    }
+    let mut strata = [HashSet::new(), HashSet::new()];
+    let mut used = HashSet::new();
+    let range = offset..ranked.len();
+    for (start, end) in range.clone().zip(range.rev()) {
+        for (seen, index) in strata.iter_mut().zip([start, end]) {
+            let (uid, score) = &ranked[index];
+            if matches!(score.speaker, 1 | 2)
+                && query.complete(score.matched)
+                && seen.insert((score.speaker, score.matched, score.score.to_bits()))
+                && used.insert(*uid)
+            {
+                tail.push(Candidate::single(*uid, score, query, index + 1));
+                if tail.len() == limit {
+                    return tail;
+                }
+            }
+        }
+    }
+    tail
+}
+
 fn rank(
     query: &Query,
     lists: &HashMap<String, Rc<Vec<Posting>>>,
     selection: &Selection,
     freq: &mut Frequencies,
     avg: f64,
-    depth: usize,
+    (depth, probes): (usize, usize),
     mut keep: impl FnMut(i64) -> bool,
 ) -> Vec<(i64, Score)> {
     let mut scores = HashMap::<i64, Score>::new();
     let required = query.mandatory();
-    let visible = |p: &&Posting| {
-        selection.slots.contains(&((p.uid >> 32) as u32)) && selection.accepts(p.speaker, p.ts)
+    let slot = (selection.slots.len() == 1).then(|| *selection.slots.iter().next().unwrap());
+    // Both scoped and global lists are in slot order. Slice a cached global
+    // list in place without allocating a second copy of the conversation.
+    let postings = |term: &str| {
+        let list = lists[term].as_slice();
+        if let Some(slot) = slot {
+            let start = list.partition_point(|p| p.slot() < slot);
+            let end = list.partition_point(|p| p.slot() <= slot);
+            &list[start..end]
+        } else {
+            list
+        }
     };
+    let visible =
+        |p: &&Posting| selection.slots.contains(&p.slot()) && selection.accepts(p.speaker, p.ts);
     // The rarest required term bounds the score table even for a query like
     // "request AW2343" where nearly every entry mentions "request".
-    if let Some(first) = required.iter().min_by_key(|t| lists[*t].len()) {
-        for p in lists[first].iter().filter(visible) {
+    if let Some(first) = required.iter().min_by_key(|t| postings(t).len()) {
+        for p in postings(first).iter().filter(visible) {
             scores.insert(p.uid, Score::default());
         }
         if scores.is_empty() {
@@ -195,7 +179,7 @@ fn rank(
     }
     for (i, term) in query.terms.iter().enumerate() {
         let mandatory = required.contains(term);
-        let matched = lists[term].iter().filter(visible).collect::<Vec<_>>();
+        let matched = postings(term).iter().filter(visible).collect::<Vec<_>>();
         freq.matches[i] = matched.len();
         if matched.is_empty() {
             continue;
@@ -226,22 +210,31 @@ fn rank(
             hit.score += idf * normalized * boost * role;
             hit.matched |= 1 << i;
             hit.weight += weight;
-            hit.required += usize::from(mandatory);
+            hit.required += u8::from(mandatory);
+            hit.speaker = p.speaker;
             hit.ts = p.ts;
         }
     }
     // Large compaction summaries often contain all the words in unrelated
     // sections. Keep room for the actual dialogue before truncating the pool.
     if let Some(ids) = &selection.summaries {
-        for id in ids.iter() {
-            if let Some(hit) = scores.get_mut(id) {
-                hit.weight *= 0.35;
+        if scores.len() < ids.len() {
+            for (id, hit) in &mut scores {
+                if ids.contains(id) {
+                    hit.weight *= 0.35;
+                }
+            }
+        } else {
+            for id in ids.iter() {
+                if let Some(hit) = scores.get_mut(id) {
+                    hit.weight *= 0.35;
+                }
             }
         }
     }
     let mut ranked = scores
         .into_iter()
-        .filter(|(_, score)| score.required == required.len())
+        .filter(|(_, score)| usize::from(score.required) == required.len())
         .collect::<Vec<_>>();
     let compare = |(aid, a): &(i64, Score), (bid, b): &(i64, Score)| {
         b.weight
@@ -252,8 +245,8 @@ fn rank(
     };
     // Select a prefix only if it still contains enough distinct sources after the cap.
     // Phrase order is checked against the text later and can exhaust any prefix.
-    if required.is_empty() && ranked.len() > depth * 4 {
-        let cut = depth * 2;
+    let cut = (depth * 2).max(probes);
+    if !query.quoted() && ranked.len() > cut * 2 {
         ranked.select_nth_unstable_by(cut, compare);
         if ranked[..cut]
             .iter()
@@ -316,6 +309,22 @@ impl View<'_> {
         depth: usize,
         cap: usize,
     ) -> Result<(Vec<Candidate>, Frequencies)> {
+        let (ranked, freq, _) = self.candidate_pools(queries, sel, depth, cap, (0, 0))?;
+        Ok((ranked, freq))
+    }
+
+    // A single lexical order serves both the source-capped shortlist and
+    // the broader window scan. Both count positions *after* phrase checks.
+    pub(super) fn candidate_pools(
+        &mut self,
+        queries: &[Query],
+        sel: &Selection,
+        depth: usize,
+        cap: usize,
+        (probes, reserve): (usize, usize),
+    ) -> Result<(Vec<Candidate>, Frequencies, Probes)> {
+        debug_assert!(probes == 0 || queries.len() == 1);
+        let mut scan = Probes::default();
         ensure!(
             self.han || !queries.iter().any(|q| q.han),
             "Chinese search requires a one-time index upgrade. Run agent-whisker index upgrade"
@@ -328,7 +337,9 @@ impl View<'_> {
         let lists = if n == 0 {
             HashMap::new()
         } else {
-            self.reader.cache.get(self.db, queries)?
+            let slot = (sel.slots.len() == 1 && self.sources.len() > 1)
+                .then(|| *sel.slots.iter().next().unwrap());
+            self.reader.cache.get(self.db, queries, slot)?
         };
         let mut fused = HashMap::<i64, Candidate>::new();
         let mut first = Frequencies {
@@ -349,16 +360,20 @@ impl View<'_> {
                 sel,
                 &mut freq,
                 avg,
-                depth,
+                (depth, probes),
                 self.quota(cap, usize::MAX),
             );
             if qno == 0 {
                 first = freq;
             }
+            if probes > 0 && ranked.len() >= probes {
+                scan.tail = tail_probes(&ranked, query, probes - 1, reserve);
+            }
             let mut keep = self.quota(cap, usize::MAX);
             let mut position = 0;
             let mut found = 0;
-            for page in ranked.chunks(128) {
+            'pages: for page in ranked.chunks(128) {
+                ensure!(!(self.cancelled)(), "request cancelled");
                 let bodies = if query.quoted() {
                     self.bodies(&page.iter().map(|(id, _)| *id).collect::<Vec<_>>())?
                 } else {
@@ -378,37 +393,41 @@ impl View<'_> {
                         }
                     }
                     position += 1;
-                    if !keep(*uid) {
-                        continue;
+                    let reciprocal = 1.0 / (RRF_K + position as f64);
+                    let all_keys = score.matched.count_ones() as usize == query.terms.len();
+                    if scan.head.len() < probes {
+                        scan.head
+                            .push(Candidate::single(*uid, score, query, position));
                     }
-                    let hit = fused.entry(*uid).or_default();
-                    hit.uid = *uid;
-                    hit.score += 1.0 / (RRF_K + position as f64);
-                    hit.ts = score.ts;
-                    hit.all_keys |= score.matched.count_ones() as usize == query.terms.len();
-                    hit.covered |= query.complete(score.matched);
-                    hit.matched = score.matched;
-                    hit.weight = score.weight;
-                    hit.queries.push(qno);
-                    found += 1;
-                    if found >= depth {
-                        break;
+                    if found < depth && keep(*uid) {
+                        let hit = fused.entry(*uid).or_default();
+                        hit.uid = *uid;
+                        hit.score += reciprocal;
+                        hit.ts = score.ts;
+                        hit.all_keys |= all_keys;
+                        hit.covered |= query.complete(score.matched);
+                        hit.matched = score.matched;
+                        hit.weight = score.weight;
+                        hit.queries.push(qno);
+                        found += 1;
                     }
-                }
-                if found >= depth {
-                    break;
+                    if found >= depth && scan.head.len() == probes {
+                        break 'pages;
+                    }
                 }
             }
         }
         let mut order = fused.into_values().collect::<Vec<_>>();
-        order.sort_unstable_by(|a, b| {
+        let compare = |a: &Candidate, b: &Candidate| {
             b.all_keys
                 .cmp(&a.all_keys)
                 .then_with(|| b.score.total_cmp(&a.score))
                 .then_with(|| b.ts.cmp(&a.ts))
                 .then_with(|| a.uid.cmp(&b.uid))
-        });
-        Ok((order, first))
+        };
+        order.sort_unstable_by(compare);
+        scan.head.sort_unstable_by(compare);
+        Ok((order, first, scan))
     }
 
     pub(super) fn search(&mut self, tool: Tool, args: &Args, sel: &Selection) -> Result<Value> {

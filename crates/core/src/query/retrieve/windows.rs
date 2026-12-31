@@ -1,11 +1,24 @@
 //! On-demand session windows. Keep original postings, frequencies and locators.
 //! The second pass has a finite work budget and never replaces the original pool.
-use super::{Candidate, Focus, Result, Selection, View, ensure, slice};
-use crate::lexical::Window;
+use super::super::rank::Probes;
+use super::{Candidate, Focus, Result, View, ensure};
+use crate::{Unit, lexical::Window};
 use std::collections::{HashMap, HashSet};
 
 const SCAN: usize = 512;
+pub(super) const PROBES: usize = SCAN + 1;
+pub(super) const RESERVE: usize = 16;
 const BYTE_LIMIT: usize = 2 * 1024 * 1024;
+
+/// Local to one focus, excerpt width and DuckDB snapshot. Cache both misses
+/// and hits so that the final pass need not tokenize a passage twice.
+#[derive(Default)]
+pub(super) struct Scanned {
+    pub units: HashMap<i64, Unit>,
+    pub locations: HashMap<i64, Option<Window>>,
+    pub remaining: Vec<Candidate>,
+    pub limited: bool,
+}
 
 fn boundaries(body: &str, budget: usize) -> Vec<usize> {
     // Break at blank lines and section headings. For unbroken long prose,
@@ -69,34 +82,44 @@ pub(super) fn locate(focus: &Focus, body: &str, budget: usize) -> Option<Window>
 
 impl View<'_> {
     pub(super) fn supplement(
-        &mut self,
+        &self,
         focus: &Focus,
-        sel: &Selection,
+        probes: Probes,
         primary: &mut Vec<Candidate>,
         budget: usize,
         depth: usize,
         cap: usize,
-    ) -> Result<bool> {
-        if focus.query.terms.len() < 2 || sel.slots.is_empty() {
-            return Ok(false);
+    ) -> Result<Scanned> {
+        let mut scan = Scanned::default();
+        let mut candidates = probes.head;
+        let seen = primary.iter().map(|c| c.uid).collect::<HashSet<_>>();
+        if candidates.iter().all(|c| seen.contains(&c.uid)) {
+            return Ok(scan);
         }
-        let (candidates, _) =
-            self.candidates(slice::from_ref(&focus.query), sel, SCAN + 1, SCAN + 1)?;
-        let mut limited = candidates.len() > SCAN;
+        scan.limited = candidates.len() > SCAN;
+        candidates.truncate(SCAN);
+        // Only ordinary probes are allowed to affect the original ranking.
+        let mut ids = candidates.iter().map(|c| c.uid).collect::<HashSet<_>>();
+        candidates.extend(probes.tail.into_iter().filter(|c| ids.insert(c.uid)));
         let mut bytes = 0;
         let mut scored = Vec::new();
-        for batch in candidates[..candidates.len().min(SCAN)].chunks(64) {
+        for (page, batch) in candidates.chunks(64).enumerate() {
             ensure!(!(self.cancelled)(), "request cancelled");
             let ids = batch.iter().map(|c| c.uid).collect::<Vec<_>>();
-            let units = self.bodies(&ids)?;
-            for c in batch {
-                let u = &units[&c.uid];
+            let mut units = self.bodies(&ids)?;
+            for (index, c) in batch.iter().enumerate() {
+                let u = units
+                    .remove(&c.uid)
+                    .ok_or_else(|| anyhow::anyhow!("missing window candidate"))?;
                 bytes += u.body.len();
                 if bytes > BYTE_LIMIT {
-                    limited = true;
+                    scan.limited = true;
                     break;
                 }
-                if let Some(w) = locate(focus, &u.body, budget) {
+                let window = locate(focus, &u.body, budget);
+                if page * 64 + index < SCAN
+                    && let Some(w) = &window
+                {
                     let weight = if u.origin == "summary" {
                         w.weight * 0.35
                     } else {
@@ -104,6 +127,8 @@ impl View<'_> {
                     };
                     scored.push((c.uid, weight, w.span, c.score));
                 }
+                scan.locations.insert(c.uid, window);
+                scan.units.insert(c.uid, u);
             }
             if bytes > BYTE_LIMIT {
                 break;
@@ -125,12 +150,16 @@ impl View<'_> {
             })
             .take(depth)
             .collect::<HashSet<_>>();
-        let seen = primary.iter().map(|c| c.uid).collect::<HashSet<_>>();
-        primary.extend(
-            candidates
-                .into_iter()
-                .filter(|c| keep.contains(&c.uid) && !seen.contains(&c.uid)),
-        );
-        Ok(limited)
+        for c in candidates {
+            if seen.contains(&c.uid) {
+                continue;
+            }
+            if focus.query.terms.len() >= 2 && keep.contains(&c.uid) {
+                primary.push(c);
+            } else if scan.locations.contains_key(&c.uid) {
+                scan.remaining.push(c);
+            }
+        }
+        Ok(scan)
     }
 }

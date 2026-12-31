@@ -116,6 +116,8 @@ The MCP arguments are `evidence: true`, `windows: true` and `rephrase: "整理�
 
 Use `session` to focus on one conversation or MCP `cwd` for an absolute directory and its descendants. The `evidence` and `jev` profiles use `packing: "balanced"` to keep related exchanges and later updates together when space runs short. Try `"compact"` to omit extra context, or `"ranked"` to keep the original order of selection. The first quote stays fixed. A later update may concern a different task.
 
+In long conversations the enhanced profiles look for original requests, changes and later results beyond the first page. The public `limit` still bounds returned groups. A very small limit can leave out a change or a result even with spare bytes. Try six groups for a decision history. See [candidate selection](docs/native.md#candidate-selection-and-cost).
+
 Set the MCP server environment variable `AGENT_WHISKER_MCP_PROFILE=evidence` for both local enhancements by default. The optional `jev` profile also lets `retrieve` send a short search topic and up to six candidate assistant questions to TypeSafe. This can include private text. Enable it separately for each collection you want to use with the service. Pass `jev: false` to keep a search offline. See [credentials, filters and fallback](docs/native.md#optional-jev-review). CLI searches and collection stay offline in every profile.
 
 ## One call from pi

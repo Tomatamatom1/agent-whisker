@@ -116,6 +116,8 @@ MCP 参数为 `evidence: true`、`windows: true` 和 `rephrase: "整理照片"`�
 
 用 `session` 锁定一个会话，或用 MCP 的 `cwd` 指定绝对目录及其子目录。`evidence` 和 `jev` 配置默认用 `packing: "balanced"`，空间不足时尽量把问答和后续进展放在一起。想省去额外上下文可以用 `"compact"`，按原排序依次选取可用 `"ranked"`。首条引文保持不变，后来的消息可能讲的是另一件事。
 
+长会话里，增强配置会从首批命中之外找原始请求、改口和后续结果。返回组数仍受 `limit` 限制。条数设得太低，即使字节还有余量也可能漏掉更正或结果。查决策历史可保留默认六组。详见[候选选择与开销](docs/native.zh-CN.md#候选选择与开销)。
+
 在 MCP 服务的环境里设置 `AGENT_WHISKER_MCP_PROFILE=evidence` 可默认开启两项本地增强。可选的 `jev` 配置还允许 `retrieve` 把短检索主题和最多六条候选助手追问发给 TypeSafe，其中可能包含私密内容。请按资料库单独开启。敏感查询传 `jev: false` 可全程离线。详见[凭据、过滤与回退](docs/native.zh-CN.md#可选的-jev-复核)。所有配置下，命令行检索和采集都保持离线。
 
 ## 在 pi 中调用一次
