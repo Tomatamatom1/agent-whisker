@@ -111,10 +111,10 @@ def evaluate(binary, cases, program):
         listing = eng.cli("sessions", "search", "--limit", "100")
         ids = {s["session"]: s["nativeId"] for s in listing["sessions"]}
         assert len(ids) == len(cases)
-        eng.open({"AGENT_WHISKER_MCP_PROFILE": "jev"})
+        eng.open({"AGENT_WHISKER_MCP_PROFILE": "evidence"})
         try:
             for n, task in enumerate(cases):
-                args = dict(query=task["query"], corpus="sessions", jev=False)
+                args = dict(query=task["query"], corpus="sessions")
                 if task["mode"] in ("topic", "phrase", "reason"):
                     args["session"] = f"row{n}"
                 for limit, budget in [(6, 4096), (6, 2048), (3, 2048)]:

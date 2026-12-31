@@ -114,11 +114,13 @@ Enable these options per `retrieve` call. They work on existing sessions without
 
 The MCP arguments are `evidence: true`, `windows: true` and `rephrase: "整理照片"`. The first two add dialogue and possible corrections, and compare adjacent passages within messages. The third fills spare space with session matches for wording supplied by the caller. Check the speakers, dates and [scope of each link](docs/native.md#session-evidence-experiments).
 
-Use `session` to focus on one conversation or MCP `cwd` for an absolute directory and its descendants. The `evidence` and `jev` profiles use `packing: "balanced"` to keep related exchanges and later updates together when space runs short. Try `"compact"` to omit extra context, or `"ranked"` to keep the original order of selection. The first quote stays fixed. A later update may concern a different task.
+Use `session` to focus on one conversation or MCP `cwd` for an absolute directory and its descendants. The `evidence` and `decision` profiles use `packing: "balanced"` to keep related exchanges and later updates together when space runs short. Try `"compact"` to omit extra context, or `"ranked"` to keep the original order of selection. The first quote stays fixed. A later update may concern a different task.
 
 In long conversations the enhanced profiles look for original requests, changes and later results beyond the first page. The public `limit` still bounds returned groups. A very small limit can leave out a change or a result even with spare bytes. Try six groups for a decision history. See [candidate selection](docs/native.md#candidate-selection-and-cost).
 
-Set the MCP server environment variable `AGENT_WHISKER_MCP_PROFILE=evidence` for both local enhancements by default. The optional `jev` profile also lets `retrieve` send a short search topic and up to six candidate assistant questions to TypeSafe. This can include private text. Enable it separately for each collection you want to use with the service. Pass `jev: false` to keep a search offline. See [credentials, filters and fallback](docs/native.md#optional-jev-review). CLI searches and collection stay offline in every profile.
+Set `AGENT_WHISKER_MCP_PROFILE=evidence` for both local enhancements. For optional review, set `AGENT_WHISKER_MCP_PROFILE=decision`, `AGENT_WHISKER_DECISION_URL` (full endpoint) and `AGENT_WHISKER_DECISION_MODEL` (model or route name) per collection. `retrieve` may send a short search topic and up to six assistant questions to the [configured Decision gateway](docs/native.md#decision-gateway). These may contain personal information. Pass `decision: false` for sensitive searches. CLI searches and collection always stay offline.
+
+Pass `trace: true` to `retrieve` to find possible user corrections after a direct answer. Pass the same flag to `session_failures` for file operations and retries with identical arguments. Both accept `--trace` on the CLI. Check the original entries before inferring a change of decision or a successful fix.
 
 ## One call from pi
 

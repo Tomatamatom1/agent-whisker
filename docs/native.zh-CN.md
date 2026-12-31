@@ -23,7 +23,7 @@
 
 数据库仅在初始化时创建。符合 [DuckDB 的进程并发模型](https://www.duckdb.org/docs/current/connect/concurrency)，Unix 上的 `service run` 独占读写连接，其他进程通过权限为 0600 的 `run/db.sock` 提交类型固定的请求。只有命令行能提交写操作。读取走独立连接，查询版本号和取回正文共用同一次事务。提交时原地更新数据与版本号。失败的事务回滚。客户端空闲时不持有数据库锁。没有服务时仍可单独运行命令。
 
-服务为 grep 和按文件名检索会话的扫描请求分配独立的读取连接和有上限的队列。在标准输入输出端，扫描和可能需要 Jev 复核的请求各有一个工作线程，各自最多排队八个请求。只含工单号的检索和其他不符合复核条件的普通检索不进入这两个队列。后发的请求可能先完成，请按 JSON-RPC ID 匹配回复。扫描按互不重叠的条目编号范围读取，按展示顺序保留优先级最高的结果。数量限制只影响返回的行数，计数仍覆盖所有可见命中。
+服务为 grep 和按文件名检索会话的扫描请求分配独立的读取连接和有上限的队列。在标准输入输出端，扫描和可能需要 Decision 复核的请求各有一个工作线程，各自最多排队八个请求。只含工单号的检索和其他不符合复核条件的普通检索不进入这两个队列。后发的请求可能先完成，请按 JSON-RPC ID 匹配回复。扫描按互不重叠的条目编号范围读取，按展示顺序保留优先级最高的结果。数量限制只影响返回的行数，计数仍覆盖所有可见命中。
 
 发送带原始 `requestId` 的 `notifications/cancelled` 可取消正在排队或执行的 grep。读取线程分批检查取消信号，本机套接字报告客户端断开时也会停止对应的扫描。写入仍由采集进程提交或回滚。
 
@@ -93,7 +93,7 @@ python3 -I -B scripts/bench-evidence.py --binary target/release/agent-whisker
 
 时间线扩展用于同时开启证据和窗口的 `balanced` 与 `compact`，限主会话对话，且返回上限至少两组。只有一个查询词时需指定会话或含必需键。非引号检索的已排名记录集中于同一会话且超过窗口上限时，按说话人、匹配词集合和词法分数分层，从每层两端抽取，额外最多 16 条只竞争后续位置。常规窗口超限仍会标记 `window_limited`。这是近似召回。泛搜跨多个工单时跳过时间线。反复出现、只有计数变化的助手模板不作结果信号，归一化仅用于选择，不改写或删除留存正文。
 
-[长会话基准](../scripts/bench-recall.py)统计取齐的题数、原本取齐后来漏掉的题数，以及由必需块和固定首块的数量得到的上限。该上限未计字节成本。[开销基准](../scripts/bench-paths.py)在同一合成库上按旧、新、新、旧的次序启动服务，除同步时间和数据版本外，逐项检查结果一致。将 `OLD` 指向旧程序。两个脚本只使用合成数据，选用 Jev 配置并传入 `jev=false`。
+[长会话基准](../scripts/bench-recall.py)统计取齐的题数、原本取齐后来漏掉的题数，以及由必需块和固定首块的数量得到的上限。该上限未计字节成本。[开销基准](../scripts/bench-paths.py)在同一合成库上按旧、新、新、旧的次序启动服务，除同步时间和数据版本外，逐项检查结果一致。通过 `--baseline` 指定旧版可执行文件。两项测试都用离线 `evidence` 配置和合成数据。
 
 ```sh
 new=target/release/agent-whisker
@@ -105,11 +105,11 @@ python3 -I -B scripts/bench-paths.py --binary "$new" --baseline "$OLD" --repeats
 
 ### 按字节预算选择证据
 
-`packing` 可选 `ranked`（命令行和标准 MCP 默认）、`balanced`（evidence 和 Jev 配置默认）或 `compact`（显式选择）。后两种会开启 `evidence: true`。单独传 `evidence: false` 即可恢复按原排序选择。均衡模式仅在字节或候选位置不足且证据评分提高时换组。紧凑模式在空间充足时也会尝试缩短返回结果。问答没有后续进展时，保留均衡模式的上下文。`budget_limited` 表示遇到字节限制，因此紧凑模式没有这个标记时也可能省略部分材料。
+`packing` 可选 `ranked`（命令行和标准 MCP 默认）、`balanced`（evidence 和 Decision 配置默认）或 `compact`（显式选择）。后两种会开启 `evidence: true`。单独传 `evidence: false` 即可恢复按原排序选择。均衡模式仅在字节或候选位置不足且证据评分提高时换组。紧凑模式在空间充足时也会尝试缩短返回结果。问答没有后续进展时，保留均衡模式的上下文。`budget_limited` 表示遇到字节限制，因此紧凑模式没有这个标记时也可能省略部分材料。
 
 [选择器](../crates/core/src/query/retrieve/packing.rs)从同一份读取快照选取最多 12 个候选组，调用方可以要求更少的返回组。它仅处理单个主会话，首条需覆盖全部有效查询词且未因预算丢失上下文。混合来源、通知和子会话保留原排序策略。首组、已完整展示且识别出的更正和直接问答固定保留。固定首组后，至多检查 2,048 个组合，必须同时满足 `limit` 和 `max_bytes`。成本计入 UTF-8 JSON 转义、分隔符和元数据。保留组的相对顺序不变，补充候选可进入后续位置，引文保留原字节及出处。
 
-评分优先考虑最近的更正、直接问答、其他更正，以及在答复和更正之后出现的进展。英文词干和中文词对用来识别旁支话题。证据同分时，均衡模式优先保留原排名靠前的内容，紧凑模式优先节约字节。不同任务可能用相同的词，进展也可能没有验证结论。评分规则下的精确最优无法保证语义判断正确。Jev 复核和补充改写仍可能改变最终返回。
+评分优先考虑最近的更正、直接问答、其他更正，以及在答复和更正之后出现的进展。英文词干和中文词对用来识别旁支话题。证据同分时，均衡模式优先保留原排名靠前的内容，紧凑模式优先节约字节。不同任务可能用相同的词，进展也可能没有验证结论。评分规则下的精确最优无法保证语义判断正确。Decision 复核和补充改写仍可能改变最终返回。
 
 [离线对照](../scripts/bench-packing.py)固定首条、候选数量和引文宽度，检索结束后才用标注独立穷举，求出覆盖全部指定原话所需的最少字节。默认忽略首尾空白，每一段引文仍按原位置逐字节核对。`--strict` 还要求保留首尾空白。`--iterations` 检查重试、反转与未完成任务。`--stress` 改变顺序、长度、格式，去掉工单号，改用会话编号限定范围。变体复用了合成题材。
 
@@ -125,24 +125,40 @@ python3 -I -B scripts/bench-packing.py --binary target/release/agent-whisker --s
 python3 -I -B scripts/bench-semantic.py --binary target/release/agent-whisker --model-dir "$MODEL_DIR" --precision fp32
 ```
 
-## 可选的 Jev 复核
+## Decision 网关
 
-在 stdio 进程的环境中设置 `AGENT_WHISKER_MCP_PROFILE`。默认的 `standard` 保留原有离线行为。`evidence` 和 `jev` 都默认启用 `windows=true`、`evidence=true` 和 `packing=balanced`，单次查询可覆盖。用 `AGENT_WHISKER_MCP_LABEL` 在工具说明中标明资料库，用 `--home /绝对路径 mcp` 固定库路径。改完后重新连接。
+在 stdio 进程的环境中设置 `AGENT_WHISKER_MCP_PROFILE`。默认的 `standard` 保留原有离线行为。`evidence` 和 `decision` 都默认启用 `windows=true`、`evidence=true` 和 `packing=balanced`，单次查询可覆盖。用 `AGENT_WHISKER_MCP_LABEL` 在工具说明中标明资料库，用 `--home /绝对路径 mcp` 固定库路径。改完后重新连接。
 
-仅 `jev` 配置为 `retrieve` 增加默认开启的 `jev` 参数。**主题和候选问句可能带有个人信息。** 敏感查询请关闭。可通过服务环境提供 `TYPESAFE_API_KEY`，也可设置 `AGENT_WHISKER_JEV_AUTH=magpie`，请求时从本机 Magpie 的供应商文件读取已有的 TypeSafe 密钥。Unix 下文件必须仅本人可读写。请求直接发送至 [TypeSafe API](https://api.typesafe.ai/docs) 的固定 HTTPS 地址，不跟随重定向。采集器、命令行检索和其余工具均不调用 Jev。
+`decision` 配置的 `retrieve` 默认允许复核。**检索主题和追问可能带有个人信息。** 传 `decision: false` 即可离线。只在 MCP 进程的环境里配置网关。工具参数不能修改地址、模型或凭据。命令行检索、采集和其他工具都保持离线。
+
+| 变量 | 含义 |
+| --- | --- |
+| `AGENT_WHISKER_DECISION_URL` | 完整的 POST 地址。使用 HTTPS，明文 HTTP 仅允许 `127.0.0.1` 或 `[::1]`。不允许用户信息、查询参数、片段或重定向。 |
+| `AGENT_WHISKER_DECISION_MODEL` | 网关接受的模型或路由标识。地址和模型都没有内置值。缺一项就保留本地结果。 |
+| `AGENT_WHISKER_DECISION_API_KEY` | 可选的 Bearer 令牌。按服务器进程注入。 |
+| `AGENT_WHISKER_DECISION_PROTOCOL` | 默认 `systemone` 使用 `state`。`decisions` 使用 `input`。两者都要求下面的键值映射协议。 |
+| `AGENT_WHISKER_DECISION_CACHE_SECS` | 默认 0，下一次请求即可跟随路由切换。固定模型可设为 1 至 60 秒。 |
+
+请求是 JSON 对象，包含 `model`、文本和 `questions`。问题以 `q1` 等命名，每项有 `type: choice`、`instructions` 和 `criteria`。多候选时另有 `pick`。响应的 `answers` 须按相同名称逐项返回 `type: choice`、所选的 `choice` 和包含全部标签的 `probabilities`。响应的 `model` 可省略，也可以是路由解析后的模型名。仅支持这种结构化选择，普通聊天接口或列表形式的响应无法直接使用。旧 `jev` 配置名仅用于兼容，迁移时请换成 `decision` 并提供网关。旧版密钥和供应商文件不会被读取。旧客户端的 `jev: false` 仍会关闭复核。
 
 1. 仅复核首条完整命中的主会话用户发言。改写检索、包含通知或子会话、指定非对话角色、关闭证据、仅查文档时跳过。读取事务在同一来源、同一版本和时间范围内取得本地结果与候选问答。双语台词 JSON 中可唯一定位的最后一句中文字幕也可以作为追问，字节偏移指向原记录。
 2. stdio 进程从查询中去掉工单号，过滤明显的凭据、路径和标识符。这些过滤不能识别所有隐私。一次请求只包含剩余主题（最多 96 个 UTF-8 字节）和一至六条助手问句（每条最多 240 字节）。用户答复、原始请求记录、会话 ID、索引中的文件名、工具记录及文档正文留在本机。追问本身可能复述私密信息。网络等待前已结束数据库事务。
-3. `jev-1.16.0` 逐项判断是否继续原操作。多候选时同一请求另做一次可选“都不符合”的单选。首项同操作概率至少 0.60，次项低于 0.60，差距至少 0.15。多项单选还须选中同一项且概率至少 0.80。这些阈值来自实验，模型仍可能混淆同一对象的不同操作。历史内容不能用作授权。
-4. 命中后在原字节预算内成对加入两条留存引文。空间允许时 `jev` 会报告 `matched`、`abstained` 或 `unavailable`。弃选可以移除较弱的字面关联。缺少凭据、响应异常或网络失败时保留本地结果。HTTP 超时设为 1.8 秒。进程用库版本、会话、位置和请求的摘要识别重复查询，60 秒内可复用最近 16 次有效选择或弃选。评分和摘要均不落盘。
+3. Decision 逐项判断是否继续原操作。多候选时同一请求另做一次可选“都不符合”的单选。首项同操作概率至少 0.60，次项低于 0.60，差距至少 0.15。多项单选还须选中同一项且概率至少 0.80。这些阈值来自实验，模型仍可能混淆同一对象的不同操作。历史内容不能用作授权。
+4. 命中后在原字节预算内成对加入两条留存引文。空间允许时 `decision` 会报告 `matched`、`abstained` 或 `unavailable`。弃选可以移除较弱的字面关联。网关未配置、响应异常或网络失败时保留本地结果。HTTP 超时为 1.8 秒，响应上限为 32 KiB。启用缓存后，单个连接可按库版本、会话、位置和请求的摘要复用最近 16 次有效选择或弃选。评分和摘要均不落盘。
 
-运行 `python3 -I -B scripts/bench-jev.py --nana` 可用合成会话检查离线回退。在环境中提供密钥并加 `--live` 将发送固定的合成主题与追问。不加 `--nana` 时使用 Claude 日志，加上后使用 Codex 双语台词。脚本在临时库中核对测试原文、`session_read` 和最终引文。
+用 `python3 -I -B scripts/bench-decision.py --nana` 检查离线回退。加 `--live` 并通过环境或 `--url`、`--model` 配置网关，可发送合成的主题和追问。省略 `--nana` 使用 Claude 日志，加上则使用 Codex 双语台词。`--transfer` 使用另一组不同语言和候选数量的样例。脚本在临时库中核对测试原文、`session_read` 和最终引文。
+
+## 追踪用户更正
+
+`retrieve` 的 `trace: true` 会启用 `evidence`。限主会话对话，不与改写、通知、子会话或纯文档检索合用。首条命中覆盖全部查询词后，在已选中的最多三组直接问答后各检查 24 个位置。每组 `revisions` 最多包含三条明确以更正词开头的短用户原话。`revises_at` 指向同一会话前一条答复或更正，`possible_revision` 表示可能有关。遇到新问题、普通用户发言、明显的主题变化或范围边界即停止。保留原答复，空间不足时尽量标记 `trace_limited`。间隔较远的候选问答不参与追踪。
 
 ## 会话分析
 
 `session_tools`、`session_files`、`session_failures` 和 `session_sql` 共用一次读取事务内的范围筛选。可传 `harness`、`session`、`parent`、`except_session`、`cwd` 或 `project`、`subagents`、`since` 和 `until`。默认为所有启用的宿主，包含子会话。时间区间左闭右开，按对应记录的时间筛选。会话表使用与区间相交的会话。相邻消息也受时间筛选。
 
 这四个 MCP 工具在 `structuredContent` 和文本结果中返回同一份 JSON，取其中一份即可。前三个工具支持 `tool` 精确名称筛选，忽略大小写。默认返回 20 条，最多 100 条。把 `next_skip` 传给 `skip` 继续，跨页时库有变化可检查 `generation` 并重查。工具调用和失败从新到旧，文件历史从旧到新。失败默认返回后续 3 条可见记录，`context` 可设为 0 到 5。用 `session_read` 在 `call_at` 回看参数，在 `failure_at` 看失败信息。
+
+在 `session_failures` 传 `trace: true` 或运行 `agent-whisker sessions failures --trace --json`。同一轮内根据唯一调用 ID 配对，在失败记录前后各最多查 64 个位置。重试须具有相同的完整留存请求和路径操作集合。`attempts` 和 `changes` 各最多六项。`same_path` 表示同一路径，原请求没有结构化路径时用 `intervening` 表示期间的文件操作。`retry_returned` 仅表示重试有返回且未记录错误。`failed_again` 表示再次失败，`no_retry_observed` 表示范围内没看到相同重试，`inconclusive` 或 `unlinked` 表示证据不足。不能据此证明具体改动修好了故障。[分页基准](../scripts/bench-failures.py) 用 `--baseline` 和 `--binary` 分别指定旧版和新版，核对默认行和重试位置。
 
 文件名按调用所在工作目录解析，查询时相对路径按当前目录解析，不跟随符号链接。支持路径参数、补丁中的增删改和移动，单次调用最多 256 条路径和动作组合。只在对话里提到的路径仍用 `session_search` 的 `file` 筛选。新记录在裁剪文本前提取路径，不保留正常返回正文。`returned` 表示收到了未标记为失败的返回，`failed` 表示明确记录的错误，`unknown` 表示证据不足，`ambiguous` 表示 ID 重复。不能据此证明文件确实被修改。
 

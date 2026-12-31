@@ -1,0 +1,12 @@
+{"dataset":"transfer","topic":"深夜自动关灯","options":["Should the lights switch off at midnight?"],"gold":0}
+{"dataset":"transfer","topic":"清理旧快照","options":["每天夜里再保存一份备份吗？"],"gold":null}
+{"dataset":"transfer","topic":"extend the loan","options":["要把书架挪到客厅吗？","借来的书多留两周再还可以吗？"],"gold":1}
+{"dataset":"transfer","topic":"翻译产品手册","options":["按页码打印这份说明书吗？","书里的插图要换颜色吗？"],"gold":null}
+{"dataset":"transfer","topic":"restore yesterday's database","options":["要从前一天的备份还原整个数据仓库吗？","要检查明天的备份安排吗？","保留这份说明吗？"],"gold":0}
+{"dataset":"transfer","topic":"reduce image dimensions","options":["把照片改成黑白吗？","首页换一张图吗？","按日期给相册排序吗？"],"gold":null}
+{"dataset":"transfer","topic":"把周会改到下午","options":["周报要用中文吗？","Should I move our weekly meeting to three pm?","需要加上新的参会人吗？","下次聚餐订在哪里？","这样行吗？"],"gold":1}
+{"dataset":"transfer","topic":"禁用邮件提醒","options":["Do you want a daily digest?","改一下收信人的名字吗？","保留每次变更的通知吗？","要暂停手机推送吗？","那这个也一样吗？"],"gold":null}
+{"dataset":"transfer","topic":"compress the build logs","options":["打开运行记录看一下吗？","把输出拷贝到桌面吗？","要保留测试产物吗？","每天清理一次吗？","需要调整编译顺序吗？","要把编译时的输出记录打成一个压缩包吗？"],"gold":5}
+{"dataset":"transfer","topic":"撤销上次合并","options":["下一个功能在哪个分支上开发？","这几个提交需要签名吗？","把两个目录合起来吗？","这个也要一起吗？","要我重新跑测试吗？","还要开一个评审吗？"],"gold":null}
+{"dataset":"transfer","topic":"夜间静音","options":["现在调大一点音量吗？","需要保留录音吗？","晚上十点以后自动关闭声音可以吗？"],"gold":2}
+{"dataset":"transfer","topic":"renew a train pass","options":["换个座位吗？","明天坐早班车吗？","把上周的车票发票打出来吗？"],"gold":null}

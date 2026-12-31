@@ -114,11 +114,13 @@ export AGENT_WHISKER_HOME="$(mktemp -d)"
 
 MCP 参数为 `evidence: true`、`windows: true` 和 `rephrase: "整理照片"`。前两项分别补充问答与更正线索、比较长消息内的相邻段落。第三项由调用方给出另一种说法，只补充有余量的会话结果。使用前请核对说话人、时间和[关联范围](docs/native.zh-CN.md#会话证据实验)。
 
-用 `session` 锁定一个会话，或用 MCP 的 `cwd` 指定绝对目录及其子目录。`evidence` 和 `jev` 配置默认用 `packing: "balanced"`，空间不足时尽量把问答和后续进展放在一起。想省去额外上下文可以用 `"compact"`，按原排序依次选取可用 `"ranked"`。首条引文保持不变，后来的消息可能讲的是另一件事。
+用 `session` 锁定一个会话，或用 MCP 的 `cwd` 指定绝对目录及其子目录。`evidence` 和 `decision` 配置默认用 `packing: "balanced"`，空间不足时尽量把问答和后续进展放在一起。想省去额外上下文可以用 `"compact"`，按原排序依次选取可用 `"ranked"`。首条引文保持不变，后来的消息可能讲的是另一件事。
 
 长会话里，增强配置会从首批命中之外找原始请求、改口和后续结果。返回组数仍受 `limit` 限制。条数设得太低，即使字节还有余量也可能漏掉更正或结果。查决策历史可保留默认六组。详见[候选选择与开销](docs/native.zh-CN.md#候选选择与开销)。
 
-在 MCP 服务的环境里设置 `AGENT_WHISKER_MCP_PROFILE=evidence` 可默认开启两项本地增强。可选的 `jev` 配置还允许 `retrieve` 把短检索主题和最多六条候选助手追问发给 TypeSafe，其中可能包含私密内容。请按资料库单独开启。敏感查询传 `jev: false` 可全程离线。详见[凭据、过滤与回退](docs/native.zh-CN.md#可选的-jev-复核)。所有配置下，命令行检索和采集都保持离线。
+在 MCP 服务环境里设置 `AGENT_WHISKER_MCP_PROFILE=evidence` 可默认开启两项本地增强。需要在线复核时，给每个资料库单独设置 `AGENT_WHISKER_MCP_PROFILE=decision`、`AGENT_WHISKER_DECISION_URL`（完整端点）和 `AGENT_WHISKER_DECISION_MODEL`（模型或路由名）。`retrieve` 可能将检索主题和最多六条助手追问发送到[指定的 Decision 网关](docs/native.zh-CN.md#decision-网关)，其中可能包含私密内容。敏感查询请传 `decision: false`。命令行检索和采集始终离线。
+
+想沿着一次直接答复找后续改口，可在 `retrieve` 传入 `trace: true`。想看失败后有哪些文件操作和同参数重试，可在 `session_failures` 传入 `trace: true`。两者都支持命令行 `--trace`。这些线索供回查原始记录，不能单凭返回状态判断故障已修复。
 
 ## 在 pi 中调用一次
 

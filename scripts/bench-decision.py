@@ -11,7 +11,7 @@ import time
 
 bench = runpy.run_path(str(Path(__file__).with_name("bench-native.py")))
 Engine = bench["Engine"]
-FIXTURES = bench["ROOT"] / "evals/dialogue/jev.jsonl"
+FIXTURES = bench["ROOT"] / "evals/dialogue/decision.jsonl"
 
 
 def turns(n, case, nana):
@@ -66,7 +66,7 @@ def evaluate(engine, n, case, nana, mode):
     ticket, rows = turns(n, case, nana)
     args = {"query": ticket + " " + case["topic"]}
     if mode == "offline":
-        args["jev"] = False
+        args["decision"] = False
     start = time.perf_counter()
     result = engine.call("retrieve", **args)
     duration = bench["elapsed"](start)
@@ -100,10 +100,10 @@ def evaluate(engine, n, case, nana, mode):
     else:
         outcome = "correct" if gold == pred else "miss" if pred is None else "wrong"
     return {"case": n, "set": case["dataset"], "mode": mode, "selected": pred, "outcome": outcome,
-            "review": result.get("jev", "skipped"), "ms": duration, "bytes": size}
+            "review": result.get("decision", "skipped"), "ms": duration, "bytes": size}
 
 
-def run(binary, cases, live, nana, output):
+def run(binary, cases, live, nana, output, model=None, url=None, protocol=None):
     with tempfile.TemporaryDirectory(prefix="wj-") as work:
         home = Path(work).resolve()
         engine = Engine([str(binary.resolve())], home, "db")
@@ -114,13 +114,17 @@ def run(binary, cases, live, nana, output):
         engine.cli("init")
         assert engine.cli("sessions", "sync")["indexed"] == len(cases)
         assert engine.cli("doctor")["ok"]
-        env = {"AGENT_WHISKER_MCP_PROFILE": "jev"}
+        env = {"AGENT_WHISKER_MCP_PROFILE": "decision"}
         if live:
-            env["TYPESAFE_API_KEY"] = os.environ["TYPESAFE_API_KEY"]
+            env.update(AGENT_WHISKER_DECISION_MODEL=model, AGENT_WHISKER_DECISION_URL=url,
+                       AGENT_WHISKER_DECISION_PROTOCOL=protocol)
+            key = "AGENT_WHISKER_DECISION_API_KEY"
+            if key in os.environ:
+                env[key] = os.environ[key]
         engine.open(env)
         try:
             tools = engine.send("tools/list", {})["tools"]
-            assert tools[0]["inputSchema"]["properties"]["jev"]["default"] is True
+            assert tools[0]["inputSchema"]["properties"]["decision"]["default"] is True
             for mode in ("offline", "live" if live else "unconfigured"):
                 results = []
                 for n, c in enumerate(cases):
@@ -129,7 +133,7 @@ def run(binary, cases, live, nana, output):
                     if output:
                         print(json.dumps(row), file=output, flush=True)
                     if mode == "live" and n == 2 and all(x["review"] == "unavailable" for x in results):
-                        raise RuntimeError("check Jev access before continuing")
+                        raise RuntimeError("check Decision access before continuing")
                 for group in sorted({r["set"] for r in results}):
                     batch = [r for r in results if r["set"] == group]
                     print(group, mode, dict(Counter(r["outcome"] for r in batch)),
@@ -141,9 +145,17 @@ def run(binary, cases, live, nana, output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=bench["ROOT"] / "target/release/agent-whisker")
-    parser.add_argument("--live", action="store_true", help="Send synthetic topics and questions to TypeSafe with TYPESAFE_API_KEY")
+    parser.add_argument("--live", action="store_true", help="Send synthetic topics and questions to the configured Decision provider")
+    parser.add_argument("--model", default=os.getenv("AGENT_WHISKER_DECISION_MODEL"), help="Model or route ID")
+    parser.add_argument("--url", default=os.getenv("AGENT_WHISKER_DECISION_URL"), help="Full Decision endpoint")
+    parser.add_argument("--protocol", choices=("systemone", "decisions"),
+                        default=os.getenv("AGENT_WHISKER_DECISION_PROTOCOL", "systemone"))
+    parser.add_argument("--transfer", action="store_true", help="Vary question counts and languages on a separate fixture")
     parser.add_argument("--nana", action="store_true", help="Write Codex logs with bilingual subtitles")
     parser.add_argument("--output", type=argparse.FileType("x"))
     args = parser.parse_args()
-    cases = [json.loads(s) for s in FIXTURES.read_text(encoding="utf-8").splitlines()]
-    run(args.binary, cases, args.live, args.nana, args.output)
+    if args.live and not (args.model and args.url):
+        parser.error("--live requires --url and --model or their environment variables")
+    source = FIXTURES.with_name("decision-transfer.jsonl") if args.transfer else FIXTURES
+    cases = [json.loads(s) for s in source.read_text(encoding="utf-8").splitlines()]
+    run(args.binary, cases, args.live, args.nana, args.output, args.model, args.url, args.protocol)

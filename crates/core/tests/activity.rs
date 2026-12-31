@@ -427,3 +427,119 @@ fn legacy_extra_web_results_keep_original_ordinals_and_ambiguous_events_stay_unl
     assert_eq!(r.check(&ctx)?["ok"], true);
     Ok(())
 }
+
+fn request(id: &str, tool: &str, path: &str, t: i64) -> Value {
+    json!({"type":"assistant","sessionId":"trace","cwd":"/work","timestamp":t,
+        "message":{"content":[{"type":"tool_use","id":id,"name":tool,"input":{"file_path":path}}]}})
+}
+fn response(id: &str, bad: bool, t: i64) -> Value {
+    json!({"type":"user","timestamp":t,"message":{"content":[{"type":"tool_result","tool_use_id":id,
+    "is_error":bad,"content":if bad {"missing"}else{"private success payload"}}]}})
+}
+
+#[test]
+fn trace_preserves_failure_order_and_observed_changes_only() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (store, ctx, dir) = setup(&tmp.path().canonicalize()?)?;
+    let p = dir.path.join("trace.jsonl");
+    let mut events = vec![
+        request("one", "Read", "a.rs", 1000),
+        response("one", true, 2000),
+        request("other", "Edit", "b.rs", 3000),
+        response("other", false, 4000),
+        request("two", "Read", "a.rs", 5000),
+        response("two", true, 6000),
+        request("modify", "Edit", "a.rs", 7000),
+        response("modify", false, 8000),
+        request("r", "Read", "a.rs", 9000),
+    ];
+    fs::write(&p, lines(&events))?;
+    store.sync(std::slice::from_ref(&dir))?;
+    let mut reader = store.reader()?;
+    let ask =
+        |args: Value| -> Result<Value> { store.reader()?.call(&ctx, Tool::SessionFailures, args) };
+    let options = json!({"trace":true,"session":"trace","context":0});
+    let before = reader.call(&ctx, Tool::SessionFailures, options.clone())?;
+    assert_eq!(
+        before["rows"][1]["trace"]["state"], "inconclusive",
+        "{before}"
+    );
+    events.push(response("r", false, 10000));
+    fs::write(&p, lines(&events))?;
+    store.sync(std::slice::from_ref(&dir))?;
+    let got = reader.call(&ctx, Tool::SessionFailures, options)?;
+    assert_ne!(before["generation"], got["generation"]);
+    assert_eq!(got["rows"][0]["at"], 4);
+    assert_eq!(got["rows"][1]["context"], json!([]));
+    assert_eq!(
+        got["rows"][1]["trace"],
+        json!({
+           "state":"retry_returned",
+           "attempts":[{"call_at":3,"result_ms":6000,"status":"failed","failure_at":4},
+                       {"call_at":6,"result_ms":10000,"status":"returned"}],
+           "changes":[{"call_at":5,"result_ms":8000,"action":"edit","link":"same_path","file_path":"/work/a.rs"}]
+        })
+    );
+    assert!(!got.to_string().contains("private success payload"));
+    assert!(ask(json!({}))?["rows"][0].get("trace").is_none());
+    let early = ask(json!({"trace":true,"until":"1970-01-01T00:00:09Z"}))?;
+    assert_eq!(early["rows"][1]["trace"]["state"], "failed_again");
+    let late = ask(json!({"trace":true,"since":"1970-01-01T00:00:02Z"}))?;
+    assert_eq!(late["rows"][1]["trace"]["state"], "unlinked");
+    Ok(())
+}
+
+#[test]
+fn trace_never_pairs_a_nearby_tool_or_a_new_turn() -> Result<()> {
+    let user = json!({"type":"user","timestamp":4000,"message":{"content":"a different request"}});
+    for (tail, expected) in [
+        (
+            vec![
+                request("b", "Read", "sibling", 3000),
+                response("b", false, 4000),
+            ],
+            "no_retry_observed",
+        ),
+        (
+            vec![
+                user.clone(),
+                request("b", "Read", "a", 5000),
+                response("b", false, 6000),
+            ],
+            "no_retry_observed",
+        ),
+        (
+            vec![
+                request("b", "Read", "a", 3000),
+                user,
+                response("b", false, 6000),
+            ],
+            "inconclusive",
+        ),
+        (
+            vec![
+                request("b", "Read", "a", 3000),
+                request("b", "Read", "a", 4000),
+                response("b", false, 5000),
+            ],
+            "inconclusive",
+        ),
+        (
+            vec![request("a", "Read", "a", 3000), response("a", false, 4000)],
+            "unlinked",
+        ),
+    ] {
+        let tmp = tempfile::tempdir()?;
+        let (store, ctx, dir) = setup(&tmp.path().canonicalize()?)?;
+        let p = dir.path.join("trace.jsonl");
+        let mut entries = vec![request("a", "Read", "a", 1000), response("a", true, 2000)];
+        entries.extend(tail);
+        fs::write(&p, lines(&entries))?;
+        store.sync(std::slice::from_ref(&dir))?;
+        let got = store
+            .reader()?
+            .call(&ctx, Tool::SessionFailures, json!({"trace":true}))?;
+        assert_eq!(got["rows"][0]["trace"]["state"], expected, "{got}");
+    }
+    Ok(())
+}

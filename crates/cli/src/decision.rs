@@ -1,17 +1,17 @@
-//! A single optional System One call, made only by the stdio process.
-//! The local collector never receives credentials or waits on a network call.
+//! Optional decision review. Only short, filtered questions and the topic
+//! reach the selected provider. Database reads finish before any network call.
+mod gateway;
+mod protocol;
 use crate::operation::Cancellation;
+use gateway::Gateway;
 use regex::Regex;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    env, fs,
     sync::{LazyLock, Mutex},
     time::{Duration, Instant},
 };
 
-const MODEL: &str = "jev-1.16.0";
-const ENDPOINT: &str = "https://api.typesafe.ai/v1/systemone";
 const MAX_QUESTIONS: usize = 6;
 
 static TICKET: LazyLock<Regex> =
@@ -26,7 +26,7 @@ static SENSITIVE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 // Conservative filter for brief natural language. This cannot identify every
-// proper name or private fact. Sensitive searches should always set jev=false.
+// proper name or private fact. Sensitive searches should always set decision=false.
 fn plain(text: &str) -> bool {
     !text.is_empty()
         && text.chars().filter(|c| c.is_numeric()).count() < 6
@@ -37,7 +37,7 @@ fn plain(text: &str) -> bool {
 }
 
 pub fn topic(args: &Value) -> Option<String> {
-    // The Jev profile defaults evidence on. The stdio dispatcher also calls
+    // The decision profile defaults evidence on. The stdio dispatcher also calls
     // this filter before the defaults have been added.
     if args.get("evidence").is_some_and(|v| v != true)
         || args["corpus"] == "library"
@@ -62,7 +62,9 @@ pub fn topic(args: &Value) -> Option<String> {
 }
 
 pub struct Reviewer {
-    agent: ureq::Agent,
+    gateway: Option<Gateway>,
+    legacy: bool,
+    ttl: Duration,
     recent: Mutex<Vec<Decision>>,
 }
 
@@ -74,52 +76,31 @@ struct Decision {
     pick: Option<usize>,
 }
 
-// The Magpie source must be selected explicitly by the server operator.
-// Use the existing TypeSafe entry in place. Never accept a host from it.
-fn credential() -> Option<String> {
-    let key = match env::var("AGENT_WHISKER_JEV_AUTH").as_deref() {
-        Ok("magpie") => {
-            let path = env::home_dir()?.join(".config/magpie/providers.json");
-            let meta = fs::symlink_metadata(&path).ok()?;
-            if !meta.is_file() || meta.len() > 4 * 1024 * 1024 {
-                return None;
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if meta.permissions().mode() & 0o077 != 0 {
-                    return None;
-                }
-            }
-            let config: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-            let mut entries = config["providers"].as_array()?.iter().filter(|row| {
-                row["id"] == "typesafe" && row["decide"] == "https://api.typesafe.ai/v1"
-            });
-            let row = entries.next()?;
-            if entries.next().is_some() {
-                return None;
-            }
-            row.get("key")?.as_str()?.to_owned()
-        }
-        Ok("env") | Err(env::VarError::NotPresent) => env::var("TYPESAFE_API_KEY").ok()?,
-        _ => return None,
-    };
-    (key.len() <= 1024 && !key.is_empty() && key.bytes().all(|b| b.is_ascii_graphic()))
-        .then_some(key)
-}
-
 impl Reviewer {
-    pub fn new() -> Self {
-        Self {
+    pub fn load(legacy: bool) -> anyhow::Result<Self> {
+        let ttl = std::env::var("AGENT_WHISKER_DECISION_CACHE_SECS").unwrap_or_else(|_| "0".into());
+        let seconds = ttl
+            .parse::<u64>()
+            .ok()
+            .filter(|s| *s <= 60)
+            .ok_or_else(|| anyhow::anyhow!("Decision cache seconds must be 0 through 60"))?;
+        Ok(Self {
+            gateway: Gateway::load()?,
+            legacy,
+            ttl: Duration::from_secs(seconds),
             recent: Mutex::default(),
-            agent: ureq::Agent::config_builder()
-                .https_only(true)
-                .max_redirects(0)
-                .proxy(None)
-                .timeout_global(Some(Duration::from_millis(1800)))
-                .build()
-                .into(),
-        }
+        })
+    }
+
+    pub fn field(&self) -> &'static str {
+        if self.legacy { "jev" } else { "decision" }
+    }
+
+    pub fn disclosure(&self) -> String {
+        format!(
+            "For unresolved follow-ups the search topic and short assistant questions may go to the configured Decision gateway. Set {}=false for local only.",
+            self.field()
+        )
     }
 
     pub fn apply(
@@ -132,32 +113,16 @@ impl Reviewer {
         let scope = &result["packet"];
         let source = &scope["hits"][0];
         let identity = json!([scope["generation"], source["session"], source["at"]]);
-        attach(result, task, budget, |payload, count| {
+        attach(result, task, budget, self.field(), |options| {
             if signal.is_some_and(Cancellation::stopped) {
                 return None;
             }
+            let gateway = self.gateway.as_ref()?;
+            let payload = protocol::request(&gateway.model, gateway.input, task, options);
             let body = serde_json::to_vec(&payload).ok()?;
-            self.decide(&identity, &body, count, || {
-                let key = credential()?;
-                let request = self
-                    .agent
-                    .post(ENDPOINT)
-                    .header("Content-Type", "application/json")
-                    .header("Authorization", format!("Bearer {key}"));
-                if signal.is_some_and(Cancellation::stopped) {
-                    return None;
-                }
-                let mut response = request.send(body.as_slice()).ok()?;
-                if response.status().as_u16() != 200 {
-                    return None;
-                }
-                let bytes = response
-                    .body_mut()
-                    .with_config()
-                    .limit(32768)
-                    .read_to_vec()
-                    .ok()?;
-                serde_json::from_slice(&bytes).ok()
+            self.decide(&identity, &body, || {
+                let reply = gateway.send(&body)?;
+                protocol::choose(&reply, options.len())
             })
         })
     }
@@ -166,9 +131,11 @@ impl Reviewer {
         &self,
         identity: &Value,
         body: &[u8],
-        count: usize,
-        send: impl FnOnce() -> Option<Value>,
+        send: impl FnOnce() -> Option<Option<usize>>,
     ) -> Option<Option<usize>> {
+        if self.ttl.is_zero() {
+            return send();
+        }
         let digest = Sha256::new()
             .chain_update(identity.to_string())
             .chain_update(body)
@@ -177,11 +144,11 @@ impl Reviewer {
         if let Ok(recent) = self.recent.lock()
             && let Some(d) = recent
                 .iter()
-                .find(|d| d.digest == digest && d.at.elapsed() < Duration::from_secs(60))
+                .find(|d| d.digest == digest && d.at.elapsed() < self.ttl)
         {
             return Some(d.pick);
         }
-        let pick = choose(&send()?, count)?;
+        let pick = send()?;
         if let Ok(mut recent) = self.recent.lock() {
             if recent.len() == 16 {
                 recent.remove(0);
@@ -204,7 +171,8 @@ fn attach(
     mut result: Value,
     task: &str,
     budget: usize,
-    decide: impl FnOnce(Value, usize) -> Option<Option<usize>>,
+    field: &str,
+    decide: impl FnOnce(&[&str]) -> Option<Option<usize>>,
 ) -> Value {
     let packet = result["packet"].take();
     let hit = &packet["hits"][0];
@@ -284,15 +252,15 @@ fn attach(
             .as_array_mut()
             .unwrap()
             .extend([row[0].clone(), row[1].clone()]);
-        out["jev"] = "matched".into();
+        out[field] = "matched".into();
         out
     };
     if !pairs.iter().any(|row| fits(&add(row), budget)) {
         return packet;
     }
-    let Some(decision) = decide(request(task, &options), options.len()) else {
+    let Some(decision) = decide(&options) else {
         let mut fallback = packet.clone();
-        fallback["jev"] = "unavailable".into();
+        fallback[field] = "unavailable".into();
         return if fits(&fallback, budget) {
             fallback
         } else {
@@ -300,9 +268,12 @@ fn attach(
         };
     };
     let reviewed = if let Some(i) = decision {
-        add(pairs[i])
+        match pairs.get(i) {
+            Some(pair) => add(pair),
+            None => return packet,
+        }
     } else {
-        base["jev"] = "abstained".into();
+        base[field] = "abstained".into();
         base
     };
     if fits(&reviewed, budget) {
@@ -310,37 +281,6 @@ fn attach(
     } else {
         packet
     }
-}
-
-fn request(task: &str, options: &[&str]) -> Value {
-    let mut state = if options.len() > 1 {
-        format!("原任务：{task}")
-    } else {
-        format!("Task: {task}")
-    };
-    let mut questions = json!({});
-    if options.len() > 1 {
-        let mut choices = json!({"none":"没有一条追问能明确地延续原任务的具体动作。"});
-        for n in 1..=options.len() {
-            choices[format!("q{n}")] = format!("Q{n}").into();
-        }
-        questions["pick"] = json!({"type":"choice","instructions":"找出直接落实原任务的追问，允许同义表达和跨语言。若仅涉及同一对象的其他操作、话题相关、缺少具体指代，请选 none。","criteria":choices});
-    }
-    for (i, q) in options.iter().enumerate() {
-        let n = i + 1;
-        let sep = if options.len() > 1 { "：" } else { ": " };
-        state.push_str(&format!("\nQ{n}{sep}{q}"));
-        questions[format!("q{n}")] = json!({
-            "type":"choice",
-            "instructions":format!("Compare Q{n} alone with the Task. Does it directly advance that specific operation? Do not assume missing context."),
-            "criteria":{
-                "related":"Shared object or theme, but a different action, project or goal.",
-                "unclear":"Unrelated, or missing a specific action or object. A vague reference like this or it is insufficient.",
-                "same":"A concrete decision about performing this very task. The purpose and action agree even if rephrased or translated."
-            }
-        });
-    }
-    json!({"model":MODEL,"state":state,"questions":questions})
 }
 
 fn choice(answer: &Value, labels: &[&str]) -> Option<usize> {
@@ -368,42 +308,13 @@ fn choice(answer: &Value, labels: &[&str]) -> Option<usize> {
     Some(selected)
 }
 
-// The outer Option represents a valid service response. A valid but ambiguous
-// set of scores is a deliberate abstention. Never use generated text as a quote.
-fn choose(reply: &Value, count: usize) -> Option<Option<usize>> {
-    if !(1..=MAX_QUESTIONS).contains(&count)
-        || reply["model"] != MODEL
-        || reply["answers"].as_object()?.len() != count + usize::from(count > 1)
-    {
-        return None;
-    }
-    let mut best = (0., 0);
-    let mut runner_up: f64 = 0.;
-    for i in 0..count {
-        let answer = &reply["answers"][format!("q{}", i + 1)];
-        choice(answer, &["same", "related", "unclear"])?;
-        let same = answer["probabilities"]["same"].as_f64()?;
-        if same > best.0 {
-            runner_up = best.0;
-            best = (same, i);
-        } else {
-            runner_up = runner_up.max(same);
-        }
-    }
-    if count > 1 {
-        let pick = &reply["answers"]["pick"];
-        let labels = &["none", "q1", "q2", "q3", "q4", "q5", "q6"][..=count];
-        let index = choice(pick, labels)?;
-        if index != best.1 + 1 || pick["probabilities"][labels[index]].as_f64()? < 0.8 {
-            return Some(None);
-        }
-    }
-    Some((best.0 >= 0.60 && runner_up < 0.60 && best.0 - runner_up >= 0.15).then_some(best.1))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    const MODEL: &str = "synthetic-v1";
+    fn choose(reply: &Value, count: usize) -> Option<Option<usize>> {
+        protocol::choose(reply, count)
+    }
 
     fn review(
         result: Value,
@@ -411,23 +322,32 @@ mod tests {
         budget: usize,
         send: impl FnOnce(Value) -> Option<Value>,
     ) -> Value {
-        attach(result, task, budget, |payload, n| {
-            choose(&send(payload)?, n)
+        attach(result, task, budget, "decision", |options| {
+            choose(
+                &send(protocol::request(MODEL, "state", task, options))?,
+                options.len(),
+            )
         })
     }
 
     #[test]
     fn short_retries_only_reuse_the_same_request_and_source_generation() {
-        let r = Reviewer::new();
+        let mut r = Reviewer {
+            gateway: None,
+            legacy: false,
+            ttl: Duration::ZERO,
+            recent: Mutex::default(),
+        };
         let scope = json!([8, "one", 1]);
         let body = b"query one";
-        assert_eq!(r.decide(&scope, body, 1, || None), None);
+        assert_eq!(r.decide(&scope, body, || Some(Some(0))), Some(Some(0)));
+        assert_eq!(r.decide(&scope, body, || None), None);
+        assert!(r.recent.lock().unwrap().is_empty());
+        r.ttl = Duration::from_secs(60);
+        assert_eq!(r.decide(&scope, body, || None), None);
+        assert_eq!(r.decide(&scope, body, || Some(Some(0))), Some(Some(0)));
         assert_eq!(
-            r.decide(&scope, body, 1, || Some(scores(&[1.0]))),
-            Some(Some(0))
-        );
-        assert_eq!(
-            r.decide(&scope, body, 1, || panic!("sent twice")),
+            r.decide(&scope, body, || panic!("sent twice")),
             Some(Some(0))
         );
         for other in [
@@ -435,11 +355,11 @@ mod tests {
             json!([8, "two", 1]),
             json!([8, "one", 3]),
         ] {
-            assert_eq!(r.decide(&other, body, 1, || None), None);
+            assert_eq!(r.decide(&other, body, || None), None);
         }
-        assert_eq!(r.decide(&scope, b"new question", 1, || None), None);
+        assert_eq!(r.decide(&scope, b"new question", || None), None);
         r.recent.lock().unwrap()[0].at -= Duration::from_secs(61);
-        assert_eq!(r.decide(&scope, body, 1, || None), None);
+        assert_eq!(r.decide(&scope, body, || None), None);
     }
 
     fn envelope() -> Value {
@@ -518,7 +438,7 @@ mod tests {
             reply["text"] = "Never quote remote text".into();
             Some(reply)
         });
-        assert_eq!(out["jev"], "matched");
+        assert_eq!(out["decision"], "matched");
         assert!(!out.to_string().contains("remote text"));
         assert_eq!(out["hits"][0]["context"][1]["at"], 9);
         assert_eq!(out["hits"][0]["context"][2]["text"], "private answer");
@@ -579,7 +499,7 @@ mod tests {
         let mut malformed = scores(&[0.9, 0.1]);
         malformed["answers"]["q1"]["probabilities"]["related"] = 0.9.into();
         let mut wrong_model = scores(&[0.9, 0.1]);
-        wrong_model["model"] = "unexpected".into();
+        wrong_model["model"] = "invalid model".into();
         for response in [
             None,
             Some(malformed),
@@ -589,7 +509,7 @@ mod tests {
             Some(json!({"error":"private error"})),
         ] {
             let mut expected = envelope()["packet"].take();
-            expected["jev"] = "unavailable".into();
+            expected["decision"] = "unavailable".into();
             assert_eq!(review(envelope(), "backup", 4096, |_| response), expected);
         }
         let mut e = envelope();
@@ -601,7 +521,7 @@ mod tests {
         let offline = review(e.clone(), "backup", 4096, |_| None);
         assert_eq!(offline["hits"][0]["context"][2]["at"], 56);
         let skipped = review(e.clone(), "backup", 4096, |_| Some(scores(&[0.2, 0.4])));
-        assert_eq!(skipped["jev"], "abstained");
+        assert_eq!(skipped["decision"], "abstained");
         assert_eq!(skipped["hits"][0]["context"].as_array().unwrap().len(), 1);
         let corrected = review(e, "backup", 4096, |_| Some(scores(&[0.99, 0.2])));
         assert_eq!(corrected["hits"][0]["context"][2]["at"], 10);

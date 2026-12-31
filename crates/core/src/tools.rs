@@ -108,7 +108,7 @@ impl Tool {
                 "Trace file paths from structured tool arguments and patch headers. Actions are requests, not proof of a change. Oldest first."
             }
             SessionFailures => {
-                "List recorded errors with linked calls when unambiguous and the following visible entries. Newest first."
+                "List recorded errors, linked calls and following entries. Set trace=true for bounded retry and change evidence. Newest first."
             }
             SessionSql => {
                 "Read-only session metadata analysis. One restricted SELECT from sessions, messages, tool_calls, file_history or failures. No joins, subqueries, external data or raw text. Use SELECT * FROM tool_calls LIMIT 1 to see columns."
@@ -197,6 +197,9 @@ impl Tool {
                     "Absolute working directory and descendants. Restricts retrieval to sessions.",
                 );
                 props["packing"] = choices(&["ranked", "balanced", "compact"]);
+                props["trace"] = flag(
+                    "Look for explicit user corrections after a direct answer in main dialogue. Check revisions against the original quotes. Implies evidence.",
+                );
                 props["packing"]["description"] = "Session quotes. Ranked fills in order. Balanced favors intact exchanges and later reports under pressure. Compact seeks the smallest set for a decision and a later report. Check the quotes yourself.".into();
                 props["evidence"] = flag(
                     "Experimental session context. Include relevant question/answer pairs and possible changes with separate source offsets. These are leads, not verified conclusions.",
@@ -281,6 +284,9 @@ impl Tool {
                 }
                 if self == SessionFailures {
                     props["context"] = number(0, 5, "Following visible entries. Default 3.");
+                    props["trace"] = flag(
+                        "Follow exact repeated tool requests and intervening file actions within the same turn. Returned does not prove a fix.",
+                    );
                 } else {
                     props["status"] = choices(&["failed", "returned", "unknown", "ambiguous"]);
                 }
@@ -323,11 +329,26 @@ impl Tool {
         if self == Tool::SessionFailures && args.get("context").is_none() {
             args["context"] = 3.into();
         }
-        if self == Tool::Retrieve
-            && matches!(args["packing"].as_str(), Some("balanced" | "compact"))
-        {
-            ensure!(args["evidence"] != false, "packing requires evidence");
-            args["evidence"] = true.into();
+        if self == Tool::Retrieve {
+            if args["trace"] == true {
+                ensure!(
+                    args["corpus"] != "library"
+                        && !args["rephrase"].is_string()
+                        && args["include_notices"] != true
+                        && args["subagents"] != true
+                        && matches!(args["role"].as_str(), None | Some("dialogue")),
+                    "trace requires main session dialogue without rephrase"
+                );
+            }
+            if args["trace"] == true
+                || matches!(args["packing"].as_str(), Some("balanced" | "compact"))
+            {
+                ensure!(
+                    args["evidence"] != false,
+                    "packing and trace require evidence"
+                );
+                args["evidence"] = true.into();
+            }
         }
         let args: Args = serde_json::from_value(args)?;
         ensure!(
@@ -457,6 +478,8 @@ pub(crate) struct Args {
     pub ignore_case: Option<bool>,
     pub word: bool,
     pub context: usize,
+    #[serde(skip_serializing)]
+    pub trace: bool,
     pub list: Option<String>,
     pub per_document: Option<usize>,
     pub per_session: Option<usize>,

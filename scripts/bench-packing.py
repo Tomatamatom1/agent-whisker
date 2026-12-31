@@ -166,10 +166,10 @@ def measure(binary, data, output, strict, budgets):
             write_log(eng, f"job{i}", c["turns"])
         eng.cli("init")
         assert eng.cli("sessions", "sync")["indexed"] == len(data)
-        eng.open({"AGENT_WHISKER_MCP_PROFILE": "jev"})
+        eng.open({"AGENT_WHISKER_MCP_PROFILE": "evidence"})
         try:
             for i, c in enumerate(data):
-                kwargs = dict(query=c["query"], corpus="sessions", jev=False, limit=6)
+                kwargs = dict(query=c["query"], corpus="sessions", limit=6)
                 if c.get("scoped"):
                     kwargs["session"] = f"job{i}"
                 wide = eng.call("retrieve", **kwargs, max_bytes=16384, packing="ranked")

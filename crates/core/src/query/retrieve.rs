@@ -352,7 +352,7 @@ impl View<'_> {
                 .retain(|p| units[&p.uid].role.is_empty() || evidence::topical(&focus, p.matched));
         }
         // First score exactly the original candidates. New anchors may compete
-        // for spare positions but never become the initial hit or Jev request.
+        // for spare positions but never become the initial hit or decision review.
         let mut extras = Vec::new();
         if !timeline.extra.is_empty() {
             (passages, extras) = passages
@@ -400,7 +400,8 @@ impl View<'_> {
             );
         let initial = consider.then(|| result.clone());
         let mut lookahead = consider.then(HashMap::new);
-        let ranked = packet.fill(result, &passages, limit, bytes, review, lookahead.as_mut())?;
+        let mut ranked =
+            packet.fill(result, &passages, limit, bytes, review, lookahead.as_mut())?;
         let compact = policy == "compact";
         let expanded = !extras.is_empty() || (use_timeline && passages.len() > limit);
         if let Some(initial) = initial
@@ -430,8 +431,11 @@ impl View<'_> {
             if let Some(selected) =
                 packing::select(candidates, &ranked, capacity, compact, &timeline.recurring)?
             {
-                return Ok(selected);
+                ranked = selected;
             }
+        }
+        if args.trace && ranked["coverage"] == "all_terms" {
+            self.revisions(&packet, &mut ranked, bytes)?;
         }
         Ok(ranked)
     }

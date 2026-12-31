@@ -701,3 +701,94 @@ fn overlapping_ticket_topics_do_not_form_a_single_timeline() -> Result<()> {
     assert!(has(&exact, "next build") && !has(&exact, "FORK_74"));
     Ok(())
 }
+
+#[test]
+fn trace_keeps_direct_answer_and_locates_consecutive_user_revisions() -> Result<()> {
+    let f = Logs::new()?;
+    let turns = [
+        ("user", "安排 WREN_42 的月报归档。"),
+        ("assistant", "两台机器都启用吗？"),
+        ("user", "两台都启用。"),
+        ("assistant", "我会处理。"),
+        ("user", "更正，先只开笔记本。"),
+        ("assistant", "收到。"),
+        ("user", "Scratch that, keep both off."),
+        ("user", "看看文档。"),
+        ("user", "改成绿色。"),
+    ];
+    f.log("revision", &turns)?;
+    f.sync()?;
+    let q = "WREN_42";
+    let plain = f.get(json!({"query":q,"evidence":true}))?;
+    let traced = f.get(json!({"query":q,"trace":true,"packing":"balanced"}))?;
+    assert!(plain["hits"][0].get("revisions").is_none());
+    let hit = &traced["hits"][0];
+    assert_eq!(hit["context"], plain["hits"][0]["context"]);
+    assert_eq!(hit["context"][1]["at"], 2);
+    let steps = hit["revisions"].as_array().unwrap();
+    assert_eq!(steps.len(), 2, "{traced}");
+    for (i, step) in steps.iter().enumerate() {
+        let pos = 4 + i * 2;
+        assert_eq!(step["relation"], "possible_revision");
+        assert_eq!(step["revises_at"], pos - 2);
+        assert_eq!(step["at"], pos);
+        assert_eq!(step["who"], "user");
+        assert_eq!(step["offset"], 0);
+        assert_eq!(step["text"], turns[pos].1);
+    }
+    let early = f.get(json!({"query":q,"trace":true,"until":"2023-11-14T22:13:26Z"}))?;
+    assert_eq!(early["hits"][0]["revisions"].as_array().unwrap().len(), 1);
+    for bytes in [768, 850, 950, 1024, 1100, 1200] {
+        let limited = f.get(json!({"query":q,"trace":true,"max_bytes":bytes}))?;
+        if let Some(items) = limited["hits"][0]["revisions"].as_array() {
+            assert_eq!(&steps[..items.len()], items);
+            assert_eq!(limited["hits"][0]["context"][1]["at"], 2);
+        }
+    }
+    for mut args in [
+        json!({"role":"user"}),
+        json!({"subagents":true}),
+        json!({"rephrase":"other"}),
+        json!({"evidence":false}),
+        json!({"corpus":"library"}),
+        json!({"include_notices":true}),
+    ] {
+        args["query"] = q.into();
+        args["trace"] = true.into();
+        assert!(f.get(args).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn trace_stops_at_different_requests_and_intervening_questions() -> Result<()> {
+    let f = Logs::new()?;
+    let cases = [
+        ("assistant", "是否在手机上启用？"),
+        ("assistant", "换个话题，谈谈成本。"),
+        ("user", "更正 WREN_43 的方案。"),
+        ("user", "收到。"),
+        ("user", "Use a different program."),
+        ("user", "改成单机吗？"),
+        ("user", "更正，另一个项目需要两个。"),
+    ];
+    for (i, row) in cases.iter().enumerate() {
+        f.log(
+            &format!("barrier{i}"),
+            &[
+                ("user", "WREN_42"),
+                ("assistant", "确认在两台都启用吗？"),
+                ("user", "两台都启用。"),
+                *row,
+                ("user", "改成蓝色。"),
+            ],
+        )?;
+    }
+    f.sync()?;
+    for i in 0..cases.len() {
+        let out = f.get(json!({"session":format!("barrier{i}"),"query":"WREN_42","trace":true}))?;
+        assert_eq!(out["hits"][0]["context"][1]["at"], 2, "{out}");
+        assert!(out["hits"][0].get("revisions").is_none(), "{out}");
+    }
+    Ok(())
+}

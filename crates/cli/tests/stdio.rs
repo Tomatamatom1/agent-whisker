@@ -37,8 +37,12 @@ impl Client {
         Self::with_profile(home, "standard")
     }
     fn with_profile(home: &Path, profile: &str) -> Self {
+        Self::configured(home, profile, &[])
+    }
+    fn configured(home: &Path, profile: &str, env: &[(&str, &str)]) -> Self {
         let mut child = cmd(home)
             .env("AGENT_WHISKER_MCP_PROFILE", profile)
+            .envs(env.iter().copied())
             .arg("mcp")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -299,14 +303,14 @@ fn a_pending_grep_does_not_block_the_same_mcp_connection() {
             }
         }
     };
-    let mut c = Client::with_profile(root, "jev");
+    let mut c = Client::with_profile(root, "decision");
     c.rpc("initialize", json!({}));
     // Hold the first reply until the other request finishes, independent of machine speed.
     c.send(r#"{"jsonrpc":"2.0","id":"slow","method":"tools/call","params":{"name":"library_grep","arguments":{"pattern":"rank"}}}"#);
     let mut slow = accept();
     c.send(r#"{"jsonrpc":"2.0","id":"review","method":"tools/call","params":{"name":"retrieve","arguments":{"query":"coffee filters"}}}"#);
     let mut review = accept();
-    // A ticket has no topic for Jev. Both the scan and the potential review
+    // A ticket has no topic for review. Both the scan and the potential review
     // are still outstanding and must not delay it.
     c.send(r#"{"jsonrpc":"2.0","id":"ticket","method":"tools/call","params":{"name":"retrieve","arguments":{"query":"ABC_123"}}}"#);
     accept().write_all(br#"{"Ok":{"hits":[]}}"#).unwrap();
@@ -503,6 +507,12 @@ fn history_and_select_are_read_only_and_backup_is_cli_only() {
         c.call("session_failures", json!({"context":0}))["rows"][0]["error"],
         "File missing."
     );
+    let traced = c.call("session_failures", json!({"trace":true,"context":0}));
+    assert_eq!(
+        traced["rows"],
+        cli(home, &["sessions", "failures", "--trace", "--context", "0"])["rows"]
+    );
+    assert_eq!(traced["rows"][0]["trace"]["state"], "no_retry_observed");
     let out = home.join("out.awz");
     assert_eq!(
         cli(
@@ -534,10 +544,7 @@ fn history_and_select_are_read_only_and_backup_is_cli_only() {
     );
 }
 
-#[test]
-fn jev_is_an_operator_choice_and_without_a_key_stays_local() {
-    let tmp = tempfile::tempdir().unwrap();
-    let home = tmp.path();
+fn decision_fixture(home: &Path) {
     cli(home, &["init"]);
     let project = home.join(".claude/projects/fixture");
     fs::create_dir_all(&project).unwrap();
@@ -557,7 +564,15 @@ fn jev_is_an_operator_choice_and_without_a_key_stays_local() {
         cli(home, &["sessions", "sync", "--harness", "claude"])["indexed"],
         1
     );
-    for profile in ["standard", "evidence", "jev"] {
+}
+
+#[test]
+fn decision_is_an_operator_choice_and_without_a_gateway_stays_local() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    decision_fixture(home);
+    for profile in ["standard", "evidence", "decision", "jev"] {
+        let reviewed = matches!(profile, "decision" | "jev");
         let mut client = Client::with_profile(home, profile);
         client.rpc("initialize", json!({}));
         let defs = client.rpc("tools/list", json!({}));
@@ -570,11 +585,13 @@ fn jev_is_an_operator_choice_and_without_a_key_stays_local() {
                 json!("balanced")
             }
         );
-        assert_eq!(tool["annotations"]["openWorldHint"], profile == "jev");
-        assert_eq!(
-            tool["inputSchema"]["properties"].get("jev").is_some(),
-            profile == "jev"
-        );
+        assert_eq!(tool["annotations"]["openWorldHint"], reviewed);
+        for flag in ["decision", "jev"] {
+            assert_eq!(
+                tool["inputSchema"]["properties"].get(flag).is_some(),
+                profile == flag
+            );
+        }
         let call = |client: &mut Client, args: Value| {
             client.rpc("tools/call",json!({"name":"retrieve","arguments":args}))["result"]["isError"].clone()
         };
@@ -592,13 +609,35 @@ fn jev_is_an_operator_choice_and_without_a_key_stays_local() {
         let mut packet = client.call("retrieve", json!({"query":"清晨闹钟"}));
         assert!(packet.get("pairs").is_none());
         assert!(!packet.to_string().contains("叫你起床"));
-        if profile == "jev" {
-            assert_eq!(packet["jev"], "unavailable");
-            packet.as_object_mut().unwrap().remove("jev");
+        if reviewed {
+            assert_eq!(packet[profile], "unavailable");
+            packet.as_object_mut().unwrap().remove(profile);
             let off = client.call("retrieve", json!({"query":"清晨闹钟","jev":false}));
             assert_eq!(packet, off);
+            assert_eq!(
+                packet,
+                client.call("retrieve", json!({"query":"清晨闹钟","decision":false}))
+            );
+            assert_eq!(
+                packet,
+                client.call(
+                    "retrieve",
+                    json!({"query":"清晨闹钟","decision":true,"jev":false})
+                )
+            );
+            assert_eq!(
+                call(&mut client, json!({"query":"清晨闹钟","decision":123})),
+                true
+            );
+            if profile == "decision" {
+                assert!(tool["inputSchema"]["properties"].get("jev").is_none());
+                assert_eq!(
+                    call(&mut client, json!({"query":"清晨闹钟","jev":true})),
+                    true
+                );
+            }
             let users = client.call("retrieve", json!({"query":"清晨闹钟","role":"user"}));
-            assert!(users.get("jev").is_none());
+            assert!(users.get(profile).is_none());
         } else {
             assert_eq!(
                 call(&mut client, json!({"query":"清晨闹钟","jev":true})),
@@ -606,5 +645,110 @@ fn jev_is_an_operator_choice_and_without_a_key_stays_local() {
             );
             assert!(packet.get("jev").is_none());
         }
+    }
+}
+
+#[test]
+fn operator_gateway_handles_routes_and_filters_without_provider_files() {
+    use std::{
+        io::Read,
+        net::TcpListener,
+        time::{Duration, Instant},
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    decision_fixture(home);
+    for (protocol, field) in [("systemone", "state"), ("decisions", "input")] {
+        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let url = format!("http://{}/custom/choose", socket.local_addr().unwrap());
+        let token = if field == "state" {
+            "synthetic-token"
+        } else {
+            ""
+        };
+        let mut c = Client::configured(
+            home,
+            "decision",
+            &[
+                ("AGENT_WHISKER_DECISION_MODEL", "my/route"),
+                ("AGENT_WHISKER_DECISION_PROTOCOL", protocol),
+                ("AGENT_WHISKER_DECISION_URL", &url),
+                ("AGENT_WHISKER_DECISION_API_KEY", token),
+            ],
+        );
+        let init = c.rpc("initialize", json!({}));
+        let schema = c.rpc("tools/list", json!({})).to_string();
+        assert!(schema.contains("decision") && !schema.contains("jev"));
+        for hidden in ["synthetic-token", "my/route", "/custom/choose"] {
+            assert!(!schema.contains(hidden) && !init.to_string().contains(hidden));
+        }
+        let local = c.call("retrieve", json!({"query":"清晨闹钟","decision":false}));
+        assert_eq!(
+            local,
+            c.call("retrieve", json!({"query":"清晨闹钟","jev":false}))
+        );
+        assert!(!local.to_string().contains("六点"));
+        assert!(socket.accept().is_err());
+        let server = std::thread::spawn(move || {
+            for accepted in [true, false] {
+                let start = Instant::now();
+                let mut conn = loop {
+                    if let Ok((stream, _)) = socket.accept() {
+                        break stream;
+                    }
+                    assert!(start.elapsed() < Duration::from_secs(5));
+                    std::thread::sleep(Duration::from_millis(4));
+                };
+                conn.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut reader = BufReader::new(&conn);
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    assert!(reader.read_line(&mut headers).unwrap() > 0);
+                }
+                let headers = headers.to_ascii_lowercase();
+                assert!(headers.starts_with("post /custom/choose "));
+                assert_eq!(headers.contains("authorization:"), !token.is_empty());
+                if !token.is_empty() {
+                    assert!(headers.contains("authorization: bearer synthetic-token"));
+                }
+                let n = headers
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length: "))
+                    .unwrap()
+                    .parse::<usize>()
+                    .unwrap();
+                let mut data = vec![0u8; n];
+                reader.read_exact(&mut data).unwrap();
+                let body: Value = serde_json::from_slice(&data).unwrap();
+                assert_eq!(body.as_object().unwrap().len(), 3);
+                assert_eq!(body["model"], "my/route");
+                assert_eq!(body[field], "Task: 清晨闹钟\nQ1: 明天要六点叫你起床吗？");
+                assert!(!body.to_string().contains("好呀"));
+                let reply = if accepted {
+                    json!({"model":"resolved-v3","answers":{"q1":{"type":"choice","choice":"same",
+                        "probabilities":{"same":1.0,"related":0,"unclear":0}}}})
+                    .to_string()
+                } else {
+                    json!({"error":"hidden failure"}).to_string()
+                };
+                write!(
+                    conn,
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                    reply.len(),
+                    reply
+                )
+                .unwrap();
+            }
+            assert!(socket.accept().is_err());
+        });
+        let matched = c.call("retrieve", json!({"query":"清晨闹钟"}));
+        assert_eq!(matched["decision"], "matched", "{matched}");
+        assert!(matched.to_string().contains("好呀"));
+        let mut lost = c.call("retrieve", json!({"query":"清晨闹钟"}));
+        assert_eq!(lost["decision"], "unavailable");
+        lost.as_object_mut().unwrap().remove("decision");
+        assert_eq!(local, lost);
+        server.join().unwrap();
     }
 }

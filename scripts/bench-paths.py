@@ -29,11 +29,11 @@ def run(home, binary, repeats, create):
         engine.cli("init")
         assert engine.cli("sessions", "sync")["units"] == 100000
     ids = [s["session"] for s in engine.cli("sessions", "search", "--limit", "12")["sessions"]]
-    engine.open({"AGENT_WHISKER_MCP_PROFILE": "jev"})
+    engine.open({"AGENT_WHISKER_MCP_PROFILE": "evidence"})
     try:
         for kind, params in trials(repeats, ids):
             t = perf_counter()
-            reply = engine.call("retrieve", **params, corpus="sessions", jev=False)
+            reply = engine.call("retrieve", **params, corpus="sessions")
             ms = bench["elapsed"](t)
             for key in ("generation", "synced"):
                 reply.pop(key, None)

@@ -1,5 +1,6 @@
 //! All four entry points share the same filtered snapshot and projections.
 mod select;
+mod trace;
 
 use super::{Args, Context, Selection, Tool, View, entry, store};
 use crate::{activity, iso, prefix};
@@ -310,9 +311,6 @@ impl View<'_> {
             }
             if tool != Tool::SessionSql {
                 record["time"] = iso(record["ts_ms"].as_i64().context("missing time")?).into();
-                if tool == Tool::SessionFailures {
-                    self.failure_context(sel, &mut record, args.context)?;
-                }
             }
             bytes += serde_json::to_vec(&record)?.len();
             if bytes > 65536 {
@@ -324,6 +322,20 @@ impl View<'_> {
                 break;
             }
             records.push(record);
+        }
+        drop(rows);
+        if tool == Tool::SessionFailures && !records.is_empty() {
+            self.failure_details(sel, &mut records, args.context, args.trace)?;
+            let mut total = 0;
+            for (i, row) in records.iter().enumerate() {
+                total += serde_json::to_vec(row)?.len();
+                if total > 65536 {
+                    ensure!(i > 0, "row exceeds 64 KiB, select fewer fields");
+                    records.truncate(i);
+                    more = true;
+                    break;
+                }
+            }
         }
         let mut result = json!({"generation":self.generation,"rows":records,"truncated":more});
         if tool == Tool::SessionSql {

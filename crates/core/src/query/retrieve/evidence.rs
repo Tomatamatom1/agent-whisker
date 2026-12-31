@@ -8,7 +8,11 @@ use crate::{
 };
 use anyhow::Result;
 use regex::Regex;
-use std::{collections::HashSet, ops::Range, sync::LazyLock};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+    sync::LazyLock,
+};
 
 pub(super) static CHANGE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
@@ -430,5 +434,177 @@ impl Packet<'_> {
             out.extend(self.later_pair(p, seen, review)?);
         }
         Ok(out)
+    }
+}
+
+// Only follow an intact, direct question and answer. A distant candidate
+// could still be replaced or removed by the optional gateway after the read.
+fn direct_answer(hit: &Value) -> Option<u32> {
+    let context = hit["context"].as_array()?;
+    let answer = if context
+        .iter()
+        .any(|q| q["relation"] == "preceding_question")
+    {
+        hit
+    } else {
+        context.iter().find(|q| {
+            q["relation"] == "possible_answer" && q.get("reply_to").is_none()
+                || (q["relation"] == "possible_change"
+                    && q["at"] != hit["at"]
+                    && (context.iter().any(|c| c["relation"] == "question")
+                        || (hit["who"] == "assistant"
+                            && question(hit["text"].as_str().unwrap_or_default()))))
+        })?
+    };
+    (answer["who"] == "user"
+        && answer["more"] != true
+        && answer.get("cut").is_none()
+        && answer["offset"] == 0)
+        .then(|| answer["at"].as_u64().map(|n| n as u32))?
+}
+
+static REVISION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)^(?:更正|纠正|刚才说错|上条作废|上次作废|撤回刚才|改成|改为|改用|还是用|",
+        r"(?:correction|actually|scratch that|cancel that|instead|i take that back)\b)"
+    ))
+    .unwrap()
+});
+
+impl super::View<'_> {
+    pub(super) fn revisions(
+        &self,
+        packet: &Packet<'_>,
+        result: &mut Value,
+        bytes: usize,
+    ) -> Result<()> {
+        let Some(sel) = &packet.sessions else {
+            return Ok(());
+        };
+        let hits = result["hits"].as_array().unwrap();
+        // Restrict lookup to sources already loaded for this packet.
+        let sources = packet
+            .units
+            .keys()
+            .filter_map(|uid| {
+                let slot = (*uid >> 32) as u32;
+                let s = &self.sources[&slot];
+                (sel.slots.contains(&slot) && !s.child).then_some((s.id.as_str(), s))
+            })
+            .collect::<HashMap<_, _>>();
+        let mut anchors = Vec::new();
+        let mut seen = HashSet::new();
+        for (i, hit) in hits.iter().enumerate() {
+            let Some(session) = hit["session"].as_str() else {
+                continue;
+            };
+            if hit["subagent"] == true || hit.get("origin").is_some() {
+                continue;
+            }
+            let Some(source) = sources.get(session) else {
+                continue;
+            };
+            for row in std::iter::once(hit).chain(hit["context"].as_array().into_iter().flatten()) {
+                if let Some(at) = row["at"].as_u64() {
+                    seen.insert(source.uid(at as u32));
+                }
+            }
+            if let Some(at) = direct_answer(hit)
+                && anchors.len() < 3
+            {
+                let uid = source.uid(at);
+                anchors.push((i, uid, source.uid(source.total - 1).min(uid + 24)));
+            }
+        }
+        let mut ids = anchors
+            .iter()
+            .flat_map(|&(_, start, end)| start..=end)
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        ids.dedup();
+        let units = self.bodies(&ids)?;
+        for (index, start, end) in anchors {
+            let Some(answer) = units.get(&start) else {
+                continue;
+            };
+            if answer.clipped || !short_response(&answer.body) || !answer.origin.is_empty() {
+                continue;
+            }
+            let mut previous = start;
+            let mut last_time = answer.ts_ms;
+            let mut revisions = Vec::new();
+            let mut subjects = vec![
+                result["hits"][index]["text"].as_str().unwrap(),
+                answer.body.as_str(),
+            ];
+            for uid in start + 1..=end {
+                let Some(row) = units.get(&uid) else { break };
+                if row.ts_ms < last_time || row.ts_ms >= sel.until {
+                    break;
+                }
+                last_time = row.ts_ms;
+                if row.role == "tool" {
+                    continue;
+                }
+                if !sel.accepts(row.speaker(), row.ts_ms)
+                    || !row.origin.is_empty()
+                    || row.clipped
+                    || row.body.len() > 4096
+                    || new_subject(&row.body)
+                    || packet.focus.conflicting_ticket(&row.body)
+                    || question_range(&row.body).is_some()
+                    || row.body.contains(['?', '？'])
+                {
+                    break;
+                }
+                subjects.push(row.body.as_str());
+                if packet.focus.spans_tickets(subjects.iter().copied()) {
+                    break;
+                }
+                if row.role == "assistant" {
+                    continue;
+                }
+                if row.role != "user"
+                    || !short_response(&row.body)
+                    || !REVISION.is_match(&han::fold(row.body.trim_start()))
+                    || !seen.insert(uid)
+                {
+                    break;
+                }
+                let mut item = session_quote(uid, row, 0..row.body.len());
+                item["relation"] = "possible_revision".into();
+                item["revises_at"] = (previous as u32).into();
+                revisions.push(item);
+                previous = uid;
+                if revisions.len() == 3 {
+                    break;
+                }
+            }
+            if revisions.is_empty() {
+                continue;
+            }
+            let mut candidate = result.clone();
+            candidate["hits"][index]["revisions"] = revisions.into();
+            while serde_json::to_vec(&candidate)?.len() > bytes {
+                let items = candidate["hits"][index]["revisions"]
+                    .as_array_mut()
+                    .unwrap();
+                items.pop();
+                if items.is_empty() {
+                    candidate["hits"][index]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("revisions");
+                }
+                candidate["trace_limited"] = true.into();
+                if !candidate["hits"][index]["revisions"].is_array() {
+                    break;
+                }
+            }
+            if serde_json::to_vec(&candidate)?.len() <= bytes {
+                *result = candidate;
+            }
+        }
+        Ok(())
     }
 }
